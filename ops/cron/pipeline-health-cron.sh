@@ -3033,12 +3033,12 @@ check_published_prs() {
 #   one factory-gap issue on FAILURE_SIGNATURE_REPO, found again by a hidden
 #   signature marker; any later run it does not list yet, however few share
 #   the signature in the window by then, becomes a comment on the open one.
-#   A rate-limit, quota or overload error (token_limit_error, the markers
-#   check_progress reads) is no signature, as the ship circuit breaker does
-#   not count a rate-limit failure (a quota pause never writes that line at
-#   all), and a run older than the last close of its signature's escalation
-#   is not counted again. Errors are redacted (ship_breaker_redact) before
-#   they are quoted.
+#   A rate-limit error is no signature, as the ship circuit breaker does not
+#   count one (ship_breaker_rate_limited, the breaker's own patterns; a quota
+#   pause never writes that line at all). A quota, overload or credit error the
+#   breaker counts is a signature like any other. A run older than the last
+#   close of its signature's escalation is not counted again. Errors are
+#   redacted (ship_breaker_redact) before they are quoted.
 # ----------------------------------------------------------------------------
 FAILURE_SIGNATURE_REPO="alexsiri7/interstellarai.net"
 FAILURE_SIGNATURE_MIN_RUNS="${FAILURE_SIGNATURE_MIN_RUNS:-3}"
@@ -3065,7 +3065,7 @@ run_failure_signature() {
       fi ;;
   esac
   [ -n "$msg" ] || return 0
-  token_limit_error <<<"$msg" && return 0
+  ship_breaker_rate_limited <<<"$msg" && return 0
   msg=$(ship_breaker_redact <<<"$msg" | sed -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/\b[0-9a-f]{7,40}\b/<id>/g' \

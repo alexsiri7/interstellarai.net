@@ -1595,7 +1595,7 @@ load_trust() {
     [ -f "$STALL_MARKER" ]
 }
 
-@test "check_progress holds the diagnostic on a quota error, not on a number that reads 429" {
+@test "check_progress holds the diagnostic on a status 429 or a quota error, not on a number that reads 429" {
     setup_progress_env
     ISSUE_LIST_FIXTURE='[{"number":7,"author":{"login":"alexsiri7"},"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"archon:queued"}]}]'
     stub_gh_for_progress
@@ -1610,6 +1610,14 @@ load_trust() {
     [ -f "$STALL_MARKER" ]
 
     rm -f "$STALL_MARKER" "$STALL_SET"
+    echo "HTTP 429 Too Many Requests" \
+        > "$BASE_DIR/test-project/.archon-logs/cron-issue-8-20261011-094656.log"
+
+    run check_progress
+
+    [[ "$output" == *"token-limit markers found"* ]]
+    [ ! -f "$STALL_MARKER" ]
+
     echo "Claude API error (rate_limit): You've hit your weekly limit · resets 3pm (Europe/London)" \
         > "$BASE_DIR/test-project/.archon-logs/cron-issue-8-20261011-094656.log"
 

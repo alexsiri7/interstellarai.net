@@ -44,7 +44,7 @@ setup() {
 
     D="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
     # shellcheck disable=SC1090
-    source <(awk '/^ship_breaker_redact\(\)/{p=1} p{print} p && /^}$/{p=0}' "$D/lib/ship-breaker.sh")
+    source <(awk '/^ship_breaker_(redact|rate_limited)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$D/lib/ship-breaker.sh")
     # shellcheck disable=SC1090
     source <(awk '/^(token_limit_error|run_failure_signature|node_failure_error|check_failure_signatures|escalate_failure_signature)\(\)/{p=1}
                   p{print} p && /^}$/{p=0}' "$D/pipeline-health-cron.sh")
@@ -246,14 +246,24 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
         failed_run annie "$i" "Claude Code returned an error result: rate_limit_error (request $i)"
     done
     for i in 8 9 10; do
-        failed_run reli "$i" "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}"
-        failed_run filmduel "$i" "API Error: 429 quota exceeded"
+        failed_run reli "$i" "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"
         failed_run annie "$i" "Claude API error (rate_limit): You've hit your weekly limit · resets 3pm (Europe/London)"
     done
 
     check_failure_signatures
 
     [ "$(issues)" -eq 0 ]
+}
+
+@test "an overload or quota error the ship circuit breaker counts is a signature" {
+    for i in 1 2 3; do
+        failed_run reli "$i" "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}"
+        failed_run filmduel "$i" "HTTP 429 quota exceeded"
+    done
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 2 ]
 }
 
 @test "runs older than the signature's closed escalation are not filed again" {

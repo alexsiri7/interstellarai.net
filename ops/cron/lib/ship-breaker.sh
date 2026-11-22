@@ -82,6 +82,13 @@ ship_breaker_db() {
 SHIP_BREAKER_RATE_LIMITED="e.event_type IN ('node_failed', 'workflow_failed')
   AND (e.data LIKE '%rate_limit%' OR e.data LIKE '%hit your%limit%')"
 
+# ship_breaker_rate_limited — whether the error text on stdin is one
+# SHIP_BREAKER_RATE_LIMITED's LIKE patterns match (case-insensitive, as
+# SQLite's LIKE is for ASCII; `_` is any one character).
+ship_breaker_rate_limited() {
+  grep -qiE 'rate.limit|hit your.*limit'
+}
+
 SHIP_BREAKER_HOST_WIDE_REPOS="${SHIP_BREAKER_HOST_WIDE_REPOS:-3}"
 SHIP_BREAKER_HOST_WIDE_HOURS="${SHIP_BREAKER_HOST_WIDE_HOURS:-24}"
 
