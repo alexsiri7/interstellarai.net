@@ -3021,10 +3021,11 @@ check_published_prs() {
 #   comes from the node's dag_node_failed record): the failing node and its
 #   error, with uuids, SHAs and numbers replaced by <id>. A run with no error
 #   to quote (a "completed with no successful nodes" run, where nothing
-#   failed) is no signature. Once FAILURE_SIGNATURE_MIN_RUNS runs share one, it files
+#   failed, or a failed node whose record quotes nothing, which is logged) is
+#   no signature. Once FAILURE_SIGNATURE_MIN_RUNS runs share one, it files
 #   one factory-gap issue on FAILURE_SIGNATURE_REPO, found again by a hidden
-#   signature marker; a run it does not list yet becomes a comment on the open
-#   one. A rate-limit, quota or overload error (check_progress's token-limit
+#   signature marker; any later run it does not list yet, however few share
+#   the signature in the window by then, becomes a comment on the open one. A rate-limit, quota or overload error (check_progress's token-limit
 #   words) is no signature, as the ship circuit breaker does not count one (a
 #   quota pause never writes that line at all), and a run
 #   older than the last close of its signature's escalation is not counted
@@ -3048,7 +3049,11 @@ run_failure_signature() {
     *)
       node=${line#*\' failed: node}; node=${node#s}; node=${node# }
       node=${node%% failed. *}; node=${node%%, *}
-      msg=$(node_failure_error "$1" "$node") ;;
+      msg=$(node_failure_error "$1" "$node")
+      if [ -z "$msg" ]; then
+        log "failure-signatures: $node failed in $1 with no error to quote — not counted" >&2
+        return 0
+      fi ;;
   esac
   [ -n "$msg" ] || return 0
   grep -qiE 'rate.?limit|hit your.*limit|\b429\b|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' \
@@ -3073,7 +3078,7 @@ node_failure_error() {
 
 check_failure_signatures() {
   local project f sig key
-  local -A nodes=() errors=() runs=() counts=()
+  local -A nodes=() errors=() runs=()
   for project in "${REPOS[@]}"; do
     [ -d "$BASE_DIR/$project/.archon-logs" ] || continue
     while IFS= read -r f; do
@@ -3083,16 +3088,11 @@ check_failure_signatures() {
       nodes[$key]=${sig%%$'\t'*}
       errors[$key]=${sig#*$'\t'}
       runs[$key]+="$(stat -c %Y "$f") $project $f"$'\n'
-      counts[$key]=$(( ${counts[$key]:-0} + 1 ))
     done < <(find "$BASE_DIR/$project/.archon-logs" -maxdepth 1 -type f \
                -name 'cron-issue-*.log' -mmin -"$FAILURE_SIGNATURE_WINDOW_MINUTES")
   done
 
-  local due=0
-  for key in "${!counts[@]}"; do
-    [ "${counts[$key]}" -ge "$FAILURE_SIGNATURE_MIN_RUNS" ] && due=1
-  done
-  [ "$due" = 1 ] || return 0
+  [ "${#nodes[@]}" -gt 0 ] || return 0
 
   local issues
   if ! issues=$(gh issue list --repo "$FAILURE_SIGNATURE_REPO" --state all --label factory-gap \
@@ -3100,8 +3100,7 @@ check_failure_signatures() {
     log "failure-signatures: could not list factory-gap issues — nothing filed, retrying next tick"
     return 0
   fi
-  for key in "${!counts[@]}"; do
-    [ "${counts[$key]}" -ge "$FAILURE_SIGNATURE_MIN_RUNS" ] || continue
+  for key in "${!nodes[@]}"; do
     escalate_failure_signature "$key" "${nodes[$key]}" "${errors[$key]}" "${runs[$key]}" "$issues"
   done
 }

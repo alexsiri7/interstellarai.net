@@ -116,6 +116,38 @@ comments() { jq '[.[].comments | length] | add // 0' "$T/issues.json"; }
     [ "$(tail -n1 <<<"$comment")" = "<!-- lachesis:automated -->" ]
 }
 
+@test "a later run is a comment on the open escalation after the runs that filed it age out" {
+    failed_run reli 11 "$(publish_error 1)"
+    failed_run filmduel 22 "$(publish_error 2)"
+    failed_run annie 33 "$(publish_error 3)"
+    check_failure_signatures
+    touch -d '30 hours ago' "$BASE_DIR"/*/.archon-logs/cron-issue-*.log
+    failed_run reli 44 "$(publish_error 4)"
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 1 ]
+    [ "$(comments)" -eq 1 ]
+    [[ "$(jq -r '.[0].comments[0].body' "$T/issues.json")" == *"cron-issue-44-20261114-101010.log"* ]]
+}
+
+@test "two signatures due in one tick file one escalation each" {
+    failed_run reli 11 "$(publish_error 1)"
+    failed_run filmduel 22 "$(publish_error 2)"
+    failed_run annie 33 "$(publish_error 3)"
+    for i in 44 55 66; do
+        printf '%s\n' "❌ DAG workflow 'archon-ship' completed with failures: 'deliver': gh: not authenticated (run $i)" \
+            > "$BASE_DIR/reli/.archon-logs/cron-issue-$i-20261114-101010.log"
+    done
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 2 ]
+    titles=$(jq -r '.[].title' "$T/issues.json" | sort)
+    [ "$titles" = "factory-gap: 3 runs failed at deliver with the same error
+factory-gap: 3 runs failed at review__publish with the same error" ]
+}
+
 first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     printf '%s\n' \
         '{"level":50,"time":1794743233050,"nodeId":"'"$3"'",'"$4"',"msg":"dag_node_failed"}' \
@@ -150,7 +182,10 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     check_failure_signatures
 
     [ "$(issues)" -eq 0 ]
-    [ ! -s "$T/gh-calls" ]
+    ! grep -qE '^issue (create|comment)' "$T/gh-calls"
+    grep -q "forge failed in $BASE_DIR/reli/.archon-logs/cron-issue-4-20261114-101010.log with no error to quote" "$T/log"
+    grep -q "forge failed in $BASE_DIR/filmduel/.archon-logs/cron-issue-5-20261114-101010.log with no error to quote" "$T/log"
+    ! grep -q 'cron-issue-[678]-' "$T/log"
 }
 
 @test "different messages, or fewer than three matches, file nothing" {
@@ -161,7 +196,7 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     check_failure_signatures
 
     [ "$(issues)" -eq 0 ]
-    [ ! -s "$T/gh-calls" ]
+    ! grep -qE '^issue (create|comment)' "$T/gh-calls"
 }
 
 @test "the same error at a different node is a different signature" {
