@@ -82,6 +82,8 @@ pg_backup_every_hours() {
     case "$every" in
         *[!0-9]*) echo "pg_backup_every_hours: $name's interval '$every' in PG_BACKUP_EVERY_HOURS is not a whole number of hours" >&2; return 1 ;;
     esac
+    # Base 10: bash arithmetic reads a leading zero as octal, so '08' would end the run.
+    [ -z "$every" ] || every=$((10#$every))
     printf '%s' "$every"
 }
 

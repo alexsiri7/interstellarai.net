@@ -292,6 +292,17 @@ archives() { find "$T/backups/reli" -name '*.sql.gz' 2>/dev/null; }
     [[ "$output" == *"OK: reli backed up"* ]]
 }
 
+@test "a leading-zero interval is read as decimal, not octal (#318 R1)" {
+    export PG_BACKUP_EVERY_HOURS="reli=08"
+    mkdir -p "$T/backups/reli"
+    echo x | gzip > "$T/backups/reli/reli-recent.sql.gz"
+    touch -d '-9 hours' "$T/backups/reli/reli-recent.sql.gz"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"value too great for base"* ]]
+    [[ "$output" == *"OK: reli backed up"* ]]
+}
+
 @test "musenmingle backs up daily by default; other projects every run" {
     unset PG_BACKUP_EVERY_HOURS
     grep -q ': "${PG_BACKUP_EVERY_HOURS=musenmingle=24}"' "$CRON_DIR/lib/pg-backup.sh"

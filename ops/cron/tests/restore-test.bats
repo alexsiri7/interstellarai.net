@@ -245,6 +245,15 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     [[ "$output" == *"restore test FAILED for: reli"* ]]
 }
 
+@test "a leading-zero interval is read as decimal, not octal (#318 R1)" {
+    export PG_BACKUP_EVERY_HOURS="reli=08"
+    touch -d '13 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"value too great for base"* ]]
+    [[ "$output" == *"OK: reli restored"* ]]
+}
+
 @test "musenmingle's default 24h interval: a 10h-old archive restores (#314)" {
     unset PG_BACKUP_EVERY_HOURS
     only_configured 'MUSENMINGLE_DB_URL=postgresql://u:p@h/d'
