@@ -16,8 +16,9 @@
 #      story/PENDING.md), opens a PR, and files one implementation issue for the
 #      factory when the settled story changed what the game must do.
 #   4. Once an export has been handed over (this run, or an earlier one when
-#      it is unchanged), mark its `open` snapshot annotations `sent` through
-#      Annie's API with a `mark-sent` personal token (ANNIE_MARK_SENT_TOKEN).
+#      it is unchanged), mark its `open` snapshot annotations that are still
+#      open `sent` through Annie's API with a `mark-sent` personal token
+#      (ANNIE_MARK_SENT_TOKEN).
 #      This script never writes to Annie's database.
 # The hash is recorded only when the workflow succeeded, so a failed run is
 # retried the next day.
@@ -118,23 +119,29 @@ export_markdown() {
     python3 -I "$SCRIPT_DIR/lib/annie_export.py" "$@"
 }
 
-# mark_sent <project-id> <export.json> — mark the export's open annotations
-# sent in Annie, at most 500 ids a request (Annie's limit). The token goes in a
+# mark_sent <project-id> <export.json>... — mark sent in Annie the annotations
+# open in every given export, at most 500 ids a request (Annie's limit). Annie
+# refuses a whole request naming an id it no longer has. The token goes in a
 # header file, never on a command line, and curl follows no redirect with it.
 mark_sent() {
-  local project="$1" json="$2" body
-  jq -e '[.annotations[]? | select(.status == "open")] | length > 0' <<<"$json" >/dev/null || return 0
+  local project="$1" ids bodies body; shift
+  ids=$(printf '%s\n' "$@" | jq -cs 'map([.annotations[]? | select(.status == "open") | .id])
+    | reduce .[1:][] as $now (.[0]; . - (. - $now))') || return 1
+  [ "$ids" != "[]" ] || return 0
   [ -n "${ANNIE_MARK_SENT_TOKEN:-}" ] || { log "ANNIE_MARK_SENT_TOKEN not set"; return 1; }
+  bodies=$(jq -c '_nwise(500) | {ids: .}' <<<"$ids") || return 1
   while read -r body; do
     curl -fsS --max-time 60 --proto =https -o /dev/null -X POST \
       -H @<(printf 'Authorization: Bearer %s\n' "$ANNIE_MARK_SENT_TOKEN") -H 'Content-Type: application/json' \
       --data-binary "$body" "$ANNIE_URL/api/projects/$project/snapshot-annotations/sent" || return 1
-  done < <(jq -c '[.annotations[]? | select(.status == "open") | .id] | _nwise(500) | {ids: .}' <<<"$json")
+  done <<<"$bodies"
 }
 
-# hand_over_annotations <name> <project-id> <export.json>
+# hand_over_annotations <name> <project-id> <export.json> — the export may be
+# hours old, so only what Annie still has open now is marked.
 hand_over_annotations() {
-  mark_sent "$2" "$3" && return 0
+  local now
+  now=$(export_json "$2") && mark_sent "$2" "$3" "$now" && return 0
   log "$1: could not mark the exported annotations sent in Annie"
   notify "Story sync: $1" "Could not mark the exported annotations of Annie project $2 sent" high warning
   return 1

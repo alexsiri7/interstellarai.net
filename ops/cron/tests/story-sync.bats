@@ -33,6 +33,7 @@ echo "$PWD $*" >> "$HOME/archon-calls"
 env | grep '^ANNIE_' >> "$HOME/archon-env"
 cat "$4/README.md" > /dev/null || exit 9
 cp -r "$4" "$HOME/last-export"
+[ -z "${STORY_JSON_AFTER_RUN:-}" ] || cp "$STORY_JSON_AFTER_RUN" "$STORY_JSON"
 echo "STORY_SYNC_PR: https://github.com/alexsiri7/game/pull/1"
 exit "${ARCHON_EXIT:-0}"
 STUB
@@ -171,6 +172,27 @@ annotations_json() {
     [ "$status" -eq 0 ]
     [ ! -f "$HOME/archon-calls" ]
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
+}
+
+@test "annotations deleted or resolved in Annie during the run are not sent, the rest are" {
+    annotations_json
+    cp "$STORY_JSON" "$TEST_TMP/after.json"
+    jq '.annotations += [.annotations[0] | .id = "a3"]' "$TEST_TMP/after.json" > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    STORY_JSON_AFTER_RUN="$TEST_TMP/after.json" run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
+}
+
+@test "a hand-over jq cannot compute is a failure with an ntfy, not nothing to send" {
+    annotations_json
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    printf '#!/usr/bin/env bash\ncase "$*" in *annotations*) exit 5 ;; esac\nexec /usr/bin/jq "$@"\n' > "$HOME/.local/bin/jq"
+    chmod +x "$HOME/.local/bin/jq"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q 'Could not mark the exported annotations of Annie project proj1 sent' "$HOME/curl-calls"
 }
 
 @test "open annotations without a mark-sent token are a failure with an ntfy" {

@@ -207,8 +207,9 @@ class ExportTest(unittest.TestCase):
                 return io.BytesIO(HALL_SKETCH)
 
         with mock.patch.dict("os.environ", R2_ENV, clear=True), \
-                mock.patch.object(ae.urllib.request, "build_opener", return_value=Opener()):
+                mock.patch.object(ae.urllib.request, "build_opener", return_value=Opener()) as build_opener:
             self.assertEqual(ae.download("p/hall sketch/full.webp"), HALL_SKETCH)
+        build_opener.assert_called_once_with(ae._NoRedirect)
         request = opened[0]
         self.assertEqual(request.get_method(), "GET")
         self.assertEqual(request.full_url,
