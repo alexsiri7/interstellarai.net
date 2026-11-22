@@ -280,6 +280,30 @@ outcome_row() {
     [ "$status" -eq 0 ]
 }
 
+@test "ship_breaker_rate_limited agrees with SHIP_BREAKER_RATE_LIMITED" {
+    local msg sql shell
+    while IFS= read -r msg; do
+        sql=$(sqlite3 :memory: "CREATE TABLE ev (event_type TEXT, data TEXT);
+          INSERT INTO ev VALUES ('node_failed', '${msg//\'/\'\'}');
+          SELECT COUNT(*) FROM ev e WHERE $SHIP_BREAKER_RATE_LIMITED;")
+        shell=0; ship_breaker_rate_limited <<<"$msg" && shell=1
+        [ "$sql" = "$shell" ] || { echo "disagree on: $msg (sql=$sql shell=$shell)"; return 1; }
+    done <<'CORPUS'
+Claude API error (rate_limit): You have hit your weekly limit
+RATE_LIMIT reached
+rate-limit exceeded
+You've hit your weekly limit
+You have hit your session limit · resets 5pm
+HTTP 429 Too Many Requests
+API Error: 529 overloaded_error
+quota exceeded
+credit exhausted
+usage limit reached
+Process completed with exit code 1
+PR #429 failed checks
+CORPUS
+}
+
 @test "one run refused a push for lack of the Workflows permission parks at once" {
     run_row failed 10 '{"node_output":"! [remote rejected] (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)"}'
     run ship_breaker_check testproj 5
