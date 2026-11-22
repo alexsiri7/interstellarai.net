@@ -398,7 +398,7 @@ crash_group_counts() {
     awk '
         /: ◀ / { n = index($0, ":"); groups[substr($0, 1, n - 1)]++ }
         /: Ran [0-9]+ tests? across [0-9]+ files?\./ { n = index($0, ":"); ran[substr($0, 1, n - 1)]++ }
-        END { for (p in groups) print (groups[p] - ran[p]), p }
+        END { for (p in groups) { c = groups[p] - ran[p]; if (c < 0) c = 0; print c, p } }
     ' "$1" 2>/dev/null
 }
 
@@ -440,9 +440,19 @@ crash_group_regressions() {
 # discover a different number of test files for a package (added/removed/
 # renamed tests), not a truncated run — the two sides are still compared
 # merge-vs-pristine, as a second guard against relying on that alone.
+# A group counts as run when it printed either its "◀" line or its own "Ran"
+# summary: interleaved output can drop one "◀" line from a log whose every
+# group reported Ran (v0.14.0 pristine, 2026-11-22), which must not read as
+# a different number of groups.
 group_counts() {
-    grep -E ': ◀ ' "$1" 2>/dev/null | sed -E 's/^([^:]+):.*$/\1/' | sort | uniq -c \
-        | awk '{print $2, $1}' | sort
+    awk '
+        /: ◀ / { n = index($0, ":"); done_[substr($0, 1, n - 1)]++ }
+        /: Ran [0-9]+ tests? across [0-9]+ files?\./ { n = index($0, ":"); ran[substr($0, 1, n - 1)]++ }
+        END {
+            for (p in done_) { c = done_[p]; if (ran[p] > c) c = ran[p]; print p, c }
+            for (p in ran) if (!(p in done_)) print p, ran[p]
+        }
+    ' "$1" 2>/dev/null | sort
 }
 
 # baseline_tests <step> <cmd...>: called after test step <step> failed under the
