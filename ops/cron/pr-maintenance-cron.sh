@@ -749,6 +749,13 @@ for PROJECT in "${PROJECTS[@]}"; do
       continue
     fi
     { [ -n "$MERGE_JSON" ] && [ "$PRECONDITION" = 0 ]; } || continue
+    # GitHub reports CLEAN for a PR with no checks at all (a repo with no CI
+    # yet, or workflows that never triggered): nothing has tested it, so it
+    # never merges unattended (impackto-ops, 2026-11-22: onboarded before CI).
+    if ! jq -e '(.statusCheckRollup // []) | length > 0' <<<"$MERGE_JSON" >/dev/null 2>&1; then
+      log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
+      continue
+    fi
     held_review_merge_gate "$PR" "$SHA" || continue
     [ "$STATE" = CLEAN ] || [ "$HELD_APPROVED" = 1 ] || continue
     log "$PROJECT: PR #$PR is $STATE — merging directly"

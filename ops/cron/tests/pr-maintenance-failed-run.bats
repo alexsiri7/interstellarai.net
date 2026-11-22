@@ -26,7 +26,7 @@ setup() {
 
     export STUB_GH_ARGV="$T/gh-argv"
     : > "$STUB_GH_ARGV"
-    export GH_PR_VIEW='{"title":"stub title","body":"stub body"}'
+    export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export ARCHON_OPEN_RUNS='{"runs": [], "total": 0}'
 
     cat > "$STUB_BIN/gh" <<'STUB'

@@ -32,7 +32,7 @@ setup() {
 
     export STUB_GH_ARGV="$T/gh-argv" STUB_ARCHON_ARGV="$T/archon-argv" STUB_CURL_ARGV="$T/curl-argv"
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"; : > "$STUB_CURL_ARGV"
-    export GH_PR_VIEW='{"title":"stub title","body":"stub body"}'
+    export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export GH_COMMENTS_DIR="$T/comments"
     mkdir -p "$GH_COMMENTS_DIR"
 
@@ -451,7 +451,7 @@ load_trust() {
 
 scoped_pr() { # scoped_pr <check-state or none> [mergeState]
     export GH_PR_LIST="[$(pr 700 false "${2:-CLEAN}" alexsiri7 false archon/task-x 'Add scraper')]"
-    local rollup='[]'
+    local rollup='[{"name":"CI","conclusion":"SUCCESS"}]'
     [ "$1" != none ] && rollup='[{"name":"unsafe-change","conclusion":"'"$1"'"},{"name":"CI","conclusion":"SUCCESS"}]'
     export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","closingIssuesReferences":[{"number":44}],"statusCheckRollup":'"$rollup"'}'
 }

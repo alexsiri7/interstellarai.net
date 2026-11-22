@@ -72,7 +72,7 @@ pr() {
 view() {
     local n="$1" body="$2"
     shift 2
-    jq -nc --arg b "$body" --args '{title: "Split the token", body: $b, statusCheckRollup: [],
+    jq -nc --arg b "$body" --args '{title: "Split the token", body: $b, statusCheckRollup: [{name: "ci", conclusion: "SUCCESS"}],
         closingIssuesReferences: [$ARGS.positional[] | {number: tonumber}]}' "$@" > "$T/view-$n.json"
 }
 
