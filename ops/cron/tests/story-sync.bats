@@ -195,6 +195,17 @@ annotations_json() {
     grep -q 'Could not mark the exported annotations of Annie project proj1 sent' "$HOME/curl-calls"
 }
 
+@test "a jq that cannot batch ids for hand-over is a failure with an ntfy, not nothing to send" {
+    annotations_json
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    printf '#!/usr/bin/env bash\ncase "$*" in *_nwise*) exit 5 ;; esac\nexec /usr/bin/jq "$@"\n' > "$HOME/.local/bin/jq"
+    chmod +x "$HOME/.local/bin/jq"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q 'Could not mark the exported annotations of Annie project proj1 sent' "$HOME/curl-calls"
+}
+
 @test "open annotations without a mark-sent token are a failure with an ntfy" {
     annotations_json
     run "$SCRIPT"
