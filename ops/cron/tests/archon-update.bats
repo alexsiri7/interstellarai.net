@@ -1042,3 +1042,45 @@ LOG
     [ "$status" -ne 0 ]
     [ ! -f "$T/state/archon-update-status" ]
 }
+
+@test "a pristine log missing one ◀ line, whose every group still reported Ran, is no crash and no group-count difference (v0.14.0, 2026-11-22)" {
+    load_fn crash_group_counts
+    load_fn crash_group_regressions
+    load_fn group_counts
+    local merged="$BATS_TEST_TMPDIR/merged.log" pristine="$BATS_TEST_TMPDIR/pristine.log"
+    cat > "$merged" <<'LOG'
+@archon/core test: Ran 3 tests across 1 file. [0.10s]
+@archon/core test: ◀ @archon/core ./src/a.test.ts 0.1s
+@archon/core test: Ran 5 tests across 1 file. [0.20s]
+@archon/core test: ◀ @archon/core ./src/b.test.ts 0.2s
+LOG
+    # Same two groups; interleaved output lost b's ◀ line, its Ran line survived.
+    cat > "$pristine" <<'LOG'
+@archon/core test: Ran 3 tests across 1 file. [0.10s]
+@archon/core test: ◀ @archon/core ./src/a.test.ts 0.1s
+@archon/core test: Ran 5 tests across 1 file. [0.20s]
+LOG
+    [ "$(crash_group_counts "$pristine")" = "0 @archon/core test" ]
+    run crash_group_regressions "$merged" "$pristine"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(group_counts "$merged")" = "$(group_counts "$pristine")" ]
+}
+
+@test "a merged group that crashed (◀ with no Ran) is still a regression against a pristine log missing a ◀ line" {
+    load_fn crash_group_counts
+    load_fn crash_group_regressions
+    local merged="$BATS_TEST_TMPDIR/merged.log" pristine="$BATS_TEST_TMPDIR/pristine.log"
+    cat > "$merged" <<'LOG'
+@archon/core test: Ran 3 tests across 1 file. [0.10s]
+@archon/core test: ◀ @archon/core ./src/a.test.ts 0.1s
+@archon/core test: ◀ @archon/core ./src/b.test.ts 0.2s
+LOG
+    cat > "$pristine" <<'LOG'
+@archon/core test: Ran 3 tests across 1 file. [0.10s]
+@archon/core test: ◀ @archon/core ./src/a.test.ts 0.1s
+@archon/core test: Ran 5 tests across 1 file. [0.20s]
+LOG
+    run crash_group_regressions "$merged" "$pristine"
+    [ "$output" = "@archon/core test" ]
+}
