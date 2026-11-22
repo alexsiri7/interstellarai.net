@@ -39,7 +39,7 @@ setup() {
 
     # What `gh pr view --json title,body` answers with. Phase 1 refuses to
     # merge when this comes back empty, so every merge test needs it set.
-    export GH_PR_VIEW='{"title":"stub title","body":"stub body"}'
+    export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
 
     # Set to make `gh pr merge --auto` fail, so the non---auto fallback runs.
     export GH_MERGE_AUTO_FAILS=""
@@ -190,7 +190,7 @@ review_fired() { # review_fired <pr-number>
 
 @test "maintenance: every merge carries an explicit subject and body, token or not" {
     export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"feat: normal change","body":"nothing special"}'
+    export GH_PR_VIEW='{"title":"feat: normal change","body":"nothing special","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     # The poisoned token lives in an intermediate commit subject, which neither
@@ -201,7 +201,7 @@ review_fired() { # review_fired <pr-number>
 
 @test "maintenance: a skip-ci token in the PR title is stripped from the merge subject" {
     export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"chore: bump deps [skip ci]","body":"routine"}'
+    export GH_PR_VIEW='{"title":"chore: bump deps [skip ci]","body":"routine","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     merge_argv 300 | grep -qF -- '--subject chore: bump deps (#300)'
@@ -210,7 +210,7 @@ review_fired() { # review_fired <pr-number>
 
 @test "maintenance: a skip-ci token in the PR body is stripped from the merge body" {
     export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"feat: thing","body":"closes #12 [ci skip]"}'
+    export GH_PR_VIEW='{"title":"feat: thing","body":"closes #12 [ci skip]","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     merge_argv 300 | grep -qF -- '--body closes #12'
@@ -219,7 +219,7 @@ review_fired() { # review_fired <pr-number>
 
 @test "maintenance: a title that is only a skip-ci token falls back to a generic subject" {
     export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"[skip ci]","body":"nothing to see"}'
+    export GH_PR_VIEW='{"title":"[skip ci]","body":"nothing to see","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     merge_argv 300 | grep -qF -- '--subject Merge pull request #300'
@@ -227,7 +227,7 @@ review_fired() { # review_fired <pr-number>
 
 @test "maintenance: the fallback merge carries the same sanitized subject and body" {
     export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"chore: bump deps [skip ci]","body":"routine [ci skip]"}'
+    export GH_PR_VIEW='{"title":"chore: bump deps [skip ci]","body":"routine [ci skip]","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export GH_MERGE_AUTO_FAILS=1
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
@@ -423,4 +423,13 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     [ "$status" -eq 0 ]
     ! gh_called '^pr merge 300'
     ! grep -q 'workflow abandon' "$STUB_ARCHON_ARGV"
+}
+
+@test "maintenance: a CLEAN PR that reports no CI checks at all is never merged" {
+    export GH_PR_VIEW='{"title":"feat: first commit","body":"no CI yet","statusCheckRollup":[]}'
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR #300 is CLEAN but reports no CI checks — not merging a PR nothing has tested"* ]]
+    ! gh_called '^pr merge 300'
 }
