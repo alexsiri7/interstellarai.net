@@ -9,7 +9,7 @@ setup() {
     export BASE_DIR="$T/base"
     REPOS=(reli filmduel annie)
     for p in "${REPOS[@]}"; do mkdir -p "$BASE_DIR/$p/.archon-logs"; done
-    FAILURE_SIGNATURE_REPO=alexsiri7/interstellarai.net
+    SYSTEM_MAINT_REPO=alexsiri7/interstellarai.net
     FAILURE_SIGNATURE_MIN_RUNS=3 FAILURE_SIGNATURE_WINDOW_MINUTES=1440
     echo '[]' > "$T/issues.json"
     : > "$T/log"; : > "$T/gh-calls"
@@ -30,7 +30,7 @@ setup() {
                 jq --argjson n "$n" --arg t "$title" --arg b "$body" \
                     '. + [{number: $n, state: "OPEN", title: $t, body: $b, closedAt: null, comments: []}]' \
                     "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
-                echo "https://github.com/$FAILURE_SIGNATURE_REPO/issues/$n" ;;
+                echo "https://github.com/$SYSTEM_MAINT_REPO/issues/$n" ;;
             "issue view")
                 jq --argjson n "$3" '.[] | select(.number == $n) | {body, comments}' "$T/issues.json" ;;
             "issue comment")
@@ -44,7 +44,8 @@ setup() {
 
     D="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
     # shellcheck disable=SC1090
-    source <(awk '/^ship_breaker_(redact|rate_limited)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$D/lib/ship-breaker.sh")
+    source <(awk '/^(SHIP_BREAKER_RATE_LIMITED=|ship_breaker_(redact|rate_limited)\(\))/{p=1} p{print}
+                  p && /(^}|")$/{p=0}' "$D/lib/ship-breaker.sh")
     # shellcheck disable=SC1090
     source <(awk '/^(token_limit_error|run_failure_signature|node_failure_error|check_failure_signatures|escalate_failure_signature)\(\)/{p=1}
                   p{print} p && /^}$/{p=0}' "$D/pipeline-health-cron.sh")

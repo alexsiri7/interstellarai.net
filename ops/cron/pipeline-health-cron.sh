@@ -3030,7 +3030,7 @@ check_published_prs() {
 #   to quote (a "completed with no successful nodes" run, where nothing
 #   failed, or a failed node whose record quotes nothing, which is logged) is
 #   no signature. Once FAILURE_SIGNATURE_MIN_RUNS runs share one, it files
-#   one factory-gap issue on FAILURE_SIGNATURE_REPO, found again by a hidden
+#   one factory-gap issue on SYSTEM_MAINT_REPO, found again by a hidden
 #   signature marker; any later run it does not list yet, however few share
 #   the signature in the window by then, becomes a comment on the open one.
 #   A rate-limit error is no signature, as the ship circuit breaker does not
@@ -3040,7 +3040,6 @@ check_published_prs() {
 #   close of its signature's escalation is not counted again. Errors are
 #   redacted (ship_breaker_redact) before they are quoted.
 # ----------------------------------------------------------------------------
-FAILURE_SIGNATURE_REPO="alexsiri7/interstellarai.net"
 FAILURE_SIGNATURE_MIN_RUNS="${FAILURE_SIGNATURE_MIN_RUNS:-3}"
 FAILURE_SIGNATURE_WINDOW_MINUTES="${FAILURE_SIGNATURE_WINDOW_MINUTES:-1440}"
 
@@ -3103,7 +3102,7 @@ check_failure_signatures() {
   [ "${#nodes[@]}" -gt 0 ] || return 0
 
   local issues
-  if ! issues=$(gh issue list --repo "$FAILURE_SIGNATURE_REPO" --state all --label factory-gap \
+  if ! issues=$(gh issue list --repo "$SYSTEM_MAINT_REPO" --state all --label factory-gap \
                   --limit 200 --json number,state,body,closedAt 2>/dev/null); then
     log "failure-signatures: could not list factory-gap issues — nothing filed, retrying next tick"
     return 0
@@ -3127,7 +3126,7 @@ escalate_failure_signature() {
   [[ "$closed_at" =~ ^[0-9]+$ ]] || closed_at=0
 
   local thread=""
-  if [ -n "$open" ] && ! thread=$(gh issue view "$open" --repo "$FAILURE_SIGNATURE_REPO" \
+  if [ -n "$open" ] && ! thread=$(gh issue view "$open" --repo "$SYSTEM_MAINT_REPO" \
                                     --json body,comments 2>/dev/null); then
     log "failure-signatures: could not read escalation #$open — retrying next tick"
     return 0
@@ -3148,7 +3147,7 @@ escalate_failure_signature() {
       log "failure-signatures: escalation #$open already lists every run failing at $node"
       return 0
     fi
-    if gh issue comment "$open" --repo "$FAILURE_SIGNATURE_REPO" --body "$n more run(s) failed with this signature:
+    if gh issue comment "$open" --repo "$SYSTEM_MAINT_REPO" --body "$n more run(s) failed with this signature:
 
 $list
 Added by \`pipeline-health-cron.sh\` (\`check_failure_signatures\`).
@@ -3179,7 +3178,7 @@ Auto-filed by \`pipeline-health-cron.sh\` (\`check_failure_signatures\`, #319): 
 
 $marker
 <!-- lachesis:automated -->"
-  if url=$(gh issue create --repo "$FAILURE_SIGNATURE_REPO" --label factory-gap \
+  if url=$(gh issue create --repo "$SYSTEM_MAINT_REPO" --label factory-gap \
              --title "factory-gap: $n runs failed at $node with the same error" \
              --body "$body" 2>/dev/null | tail -1) && [[ "$url" =~ [0-9]+$ ]]; then
     log "failure-signatures: filed $url for $n runs failing at $node"
