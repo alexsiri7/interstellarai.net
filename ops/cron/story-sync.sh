@@ -119,14 +119,14 @@ export_markdown() {
     python3 -I "$SCRIPT_DIR/lib/annie_export.py" "$@"
 }
 
-# mark_sent <project-id> <export.json>... — mark sent in Annie the annotations
-# open in every given export, at most 500 ids a request (Annie's limit). Annie
-# refuses a whole request naming an id it no longer has. The token goes in a
-# header file, never on a command line, and curl follows no redirect with it.
+# mark_sent <project-id> <handed-over.json> <now.json> — mark sent in Annie the
+# annotations open in both exports, at most 500 ids a request (Annie's limit).
+# Annie refuses a whole request naming an id it no longer has. The token goes in
+# a header file, never on a command line, and curl follows no redirect with it.
 mark_sent() {
-  local project="$1" ids bodies body; shift
-  ids=$(printf '%s\n' "$@" | jq -cs 'map([.annotations[]? | select(.status == "open") | .id])
-    | reduce .[1:][] as $now (.[0]; . - (. - $now))') || return 1
+  local project="$1" ids bodies body
+  ids=$(printf '%s\n' "$2" "$3" | jq -cs 'map([.annotations[]? | select(.status == "open") | .id])
+    | .[0] - (.[0] - .[1])') || return 1
   [ "$ids" != "[]" ] || return 0
   [ -n "${ANNIE_MARK_SENT_TOKEN:-}" ] || { log "ANNIE_MARK_SENT_TOKEN not set"; return 1; }
   bodies=$(jq -c '_nwise(500) | {ids: .}' <<<"$ids") || return 1
