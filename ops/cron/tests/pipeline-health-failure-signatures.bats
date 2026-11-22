@@ -46,7 +46,7 @@ setup() {
     # shellcheck disable=SC1090
     source <(awk '/^ship_breaker_redact\(\)/{p=1} p{print} p && /^}$/{p=0}' "$D/lib/ship-breaker.sh")
     # shellcheck disable=SC1090
-    source <(awk '/^(run_failure_signature|node_failure_error|check_failure_signatures|escalate_failure_signature)\(\)/{p=1}
+    source <(awk '/^(token_limit_error|run_failure_signature|node_failure_error|check_failure_signatures|escalate_failure_signature)\(\)/{p=1}
                   p{print} p && /^}$/{p=0}' "$D/pipeline-health-cron.sh")
 }
 
@@ -167,6 +167,21 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     [[ "$(jq -r '.[0].body' "$T/issues.json")" == *"'forge': gh: not authenticated (run <id>)"* ]]
 }
 
+@test "a node that failed more than once is signed by its last failure, its message before its output" {
+    first_node_failed reli 1 forge '"err":{"message":"spawn timeout"},"msg":"dag_node_failed"}
+{"level":50,"nodeId":"forge","exitCode":1,"err":{"message":"gh: not authenticated"},"stderrTail":"retrying"'
+    first_node_failed filmduel 2 forge '"isTimeout":true,"msg":"dag_node_failed"}
+{"level":50,"nodeId":"forge","err":{"message":"gh: not authenticated"},"isTimeout":true'
+    first_node_failed annie 3 forge '"err":{"message":"gh: not authenticated"}'
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 1 ]
+    body=$(jq -r '.[0].body' "$T/issues.json")
+    [[ "$body" == *"'forge': gh: not authenticated"* ]]
+    [[ "$body" != *"spawn timeout"* && "$body" != *"timed out"* && "$body" != *"retrying"* ]]
+}
+
 @test "runs where no node completed, failing for different reasons or quoting none, file nothing" {
     first_node_failed reli 1 forge '"exitCode":1,"stderrTail":"gh: not authenticated"'
     first_node_failed filmduel 2 forge '"exitCode":128,"stderrTail":"fatal: could not read from remote"'
@@ -199,6 +214,16 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     ! grep -qE '^issue (create|comment)' "$T/gh-calls"
 }
 
+@test "an error that only mentions a 429, not as a status, still counts" {
+    for i in 1 2 3; do
+        failed_run reli "$i" "Script node 'review__publish' failed [exit 1]: publish-review: PR #429 does not read back as written (run $i)"
+    done
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 1 ]
+}
+
 @test "the same error at a different node is a different signature" {
     failed_run reli 11 "$(publish_error 1)"
     failed_run filmduel 22 "$(publish_error 2)"
@@ -223,6 +248,7 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
     for i in 8 9 10; do
         failed_run reli "$i" "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}"
         failed_run filmduel "$i" "API Error: 429 quota exceeded"
+        failed_run annie "$i" "Claude API error (rate_limit): You've hit your weekly limit · resets 3pm (Europe/London)"
     done
 
     check_failure_signatures

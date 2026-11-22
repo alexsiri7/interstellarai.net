@@ -2303,6 +2303,13 @@ ensure_cargo_tmp_build_link() {
   return 0
 }
 
+# token_limit_error [file...]: whether the files, or stdin, carry a Claude
+# rate-limit, quota or overload error. A 429 counts only beside a word that
+# makes it a status code, so a "PR #429" is not one.
+token_limit_error() {
+  grep -sqiE 'rate.?limit|hit your.*limit|(http(/[0-9.]+)?|status|error|code)[ _:]*429\b|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' "$@"
+}
+
 # ----------------------------------------------------------------------------
 # Check 4: Progress detection.
 #   Signal = commits to origin/main across repos + archon log completions since
@@ -2418,9 +2425,9 @@ check_progress() {
   for project in "${REPOS[@]}"; do
     local logdir="$BASE_DIR/$project/.archon-logs"
     [ -d "$logdir" ] || continue
-    if find "$logdir" -name "*.log" -newermt "@$last_ts" 2>/dev/null \
-         -exec grep -liE 'rate.?limit|rate_limit| 429 |http.?429|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' {} \; \
-         2>/dev/null | head -1 | grep -q .; then
+    local logs=()
+    mapfile -d '' logs < <(find "$logdir" -name "*.log" -newermt "@$last_ts" -print0 2>/dev/null)
+    if [ "${#logs[@]}" -gt 0 ] && token_limit_error "${logs[@]}"; then
       token_hint=1; break
     fi
   done
@@ -3025,11 +3032,13 @@ check_published_prs() {
 #   no signature. Once FAILURE_SIGNATURE_MIN_RUNS runs share one, it files
 #   one factory-gap issue on FAILURE_SIGNATURE_REPO, found again by a hidden
 #   signature marker; any later run it does not list yet, however few share
-#   the signature in the window by then, becomes a comment on the open one. A rate-limit, quota or overload error (check_progress's token-limit
-#   words) is no signature, as the ship circuit breaker does not count one (a
-#   quota pause never writes that line at all), and a run
-#   older than the last close of its signature's escalation is not counted
-#   again. Errors are redacted (ship_breaker_redact) before they are quoted.
+#   the signature in the window by then, becomes a comment on the open one.
+#   A rate-limit, quota or overload error (token_limit_error, the markers
+#   check_progress reads) is no signature, as the ship circuit breaker does
+#   not count a rate-limit failure (a quota pause never writes that line at
+#   all), and a run older than the last close of its signature's escalation
+#   is not counted again. Errors are redacted (ship_breaker_redact) before
+#   they are quoted.
 # ----------------------------------------------------------------------------
 FAILURE_SIGNATURE_REPO="alexsiri7/interstellarai.net"
 FAILURE_SIGNATURE_MIN_RUNS="${FAILURE_SIGNATURE_MIN_RUNS:-3}"
@@ -3056,8 +3065,7 @@ run_failure_signature() {
       fi ;;
   esac
   [ -n "$msg" ] || return 0
-  grep -qiE 'rate.?limit|hit your.*limit|\b429\b|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' \
-    <<<"$msg" && return 0
+  token_limit_error <<<"$msg" && return 0
   msg=$(ship_breaker_redact <<<"$msg" | sed -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/\b[0-9a-f]{7,40}\b/<id>/g' \

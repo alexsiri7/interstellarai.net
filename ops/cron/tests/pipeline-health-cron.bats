@@ -1552,6 +1552,7 @@ setup_progress_env() {
     STALL_MARKER="$STATE_DIR/last-stall-diagnostic-ts"
     STALL_SET="$STATE_DIR/last-stall-diagnostic-set"
     load_fn check_progress
+    load_fn token_limit_error
     load_trust
     export DEADLINE_STATE_DIR="$STATE_DIR/deadlines"
     unset _ARCHON_DEADLINES_SH DEADLINE_NOW
@@ -1592,6 +1593,30 @@ load_trust() {
     check_progress
 
     [ -f "$STALL_MARKER" ]
+}
+
+@test "check_progress holds the diagnostic on a quota error, not on a number that reads 429" {
+    setup_progress_env
+    ISSUE_LIST_FIXTURE='[{"number":7,"author":{"login":"alexsiri7"},"createdAt":"2026-01-01T00:00:00Z","labels":[{"name":"archon:queued"}]}]'
+    stub_gh_for_progress
+    mkdir -p "$BASE_DIR/test-project/.archon-logs"
+    log() { echo "$*"; }
+    echo "Script node 'pr__publish' failed [exit 1]: publish-pr: PR #429 does not read back as written" \
+        > "$BASE_DIR/test-project/.archon-logs/cron-issue-7-20261011-094656.log"
+
+    run check_progress
+
+    [[ "$output" != *"token-limit markers found"* ]]
+    [ -f "$STALL_MARKER" ]
+
+    rm -f "$STALL_MARKER" "$STALL_SET"
+    echo "Claude API error (rate_limit): You've hit your weekly limit · resets 3pm (Europe/London)" \
+        > "$BASE_DIR/test-project/.archon-logs/cron-issue-8-20261011-094656.log"
+
+    run check_progress
+
+    [[ "$output" == *"token-limit markers found"* ]]
+    [ ! -f "$STALL_MARKER" ]
 }
 
 @test "check_progress gives no idle verdict when it could not list the PRs" {
