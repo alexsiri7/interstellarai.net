@@ -39,6 +39,15 @@ STUB
     cat > "$bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$HOME/curl-calls"
+case "$*" in *snapshot-annotations/sent*) ;; *) exit 0 ;; esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -H) [[ "$2" == @* ]] && cat "${2#@}" >> "$HOME/mark-sent-headers"; shift ;;
+        --data-binary) echo "$2" >> "$HOME/mark-sent-bodies"; shift ;;
+    esac
+    shift
+done
+exit "${MARK_SENT_EXIT:-0}"
 STUB
     chmod +x "$bin"/*
 }
@@ -98,7 +107,7 @@ teardown() { rm -rf "$TEST_TMP"; }
 }
 
 @test "the storage key reaches the export only, never the archon run" {
-    printf 'ANNIE_SUPABASE_URL=https://annie.supabase.co\nANNIE_SUPABASE_SERVICE_ROLE_KEY=sekrit\n' >> "$ARCHON_CRON_SECRETS"
+    printf 'ANNIE_R2_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nANNIE_R2_ACCESS_KEY_ID=id\nANNIE_R2_SECRET_ACCESS_KEY=sekrit\nANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ -f "$HOME/archon-calls" ]
@@ -124,4 +133,56 @@ teardown() { rm -rf "$TEST_TMP"; }
     [ "$status" -eq 0 ]
     [ "$(cat "$HOME/last-export/location/the-hall/01-sketch.webp")" = "$data" ]
     [ -f "$HOME/.archon/story-sync-state/images/game/$sum.webp" ]
+}
+
+annotations_json() {
+    echo '{"objects":[{"id":"h","type":"LOCATION","name":"The Hall","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"h","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Too dark.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"h","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"}]}' > "$STORY_JSON"
+}
+
+@test "after a successful run the exported open annotations are marked sent through Annie's API" {
+    annotations_json
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q -- '-X POST .*https://annie.interstellarai.net/api/projects/proj1/snapshot-annotations/sent$' "$HOME/curl-calls"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
+    grep -qx 'Authorization: Bearer annie_pat_x' "$HOME/mark-sent-headers"
+    ! grep -q annie_pat_x "$HOME/curl-calls"
+}
+
+@test "a failed run marks nothing sent" {
+    annotations_json
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    export ARCHON_EXIT=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$HOME/mark-sent-bodies" ]
+}
+
+@test "annotations Annie would not mark sent are a failure with an ntfy, and are retried on the unchanged export" {
+    annotations_json
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    MARK_SENT_EXIT=22 run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ -s "$HOME/.archon/story-sync-state/game.sha" ]
+    grep -q 'Could not mark the exported annotations of Annie project proj1 sent' "$HOME/curl-calls"
+    rm "$HOME/archon-calls" "$HOME/mark-sent-bodies"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -f "$HOME/archon-calls" ]
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
+}
+
+@test "open annotations without a mark-sent token are a failure with an ntfy" {
+    annotations_json
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    grep -q 'ANNIE_MARK_SENT_TOKEN not set' <<<"$output"
+    grep -q 'Could not mark the exported annotations' "$HOME/curl-calls"
+}
+
+@test "an export with no open annotations calls Annie for nothing" {
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q snapshot-annotations "$HOME/curl-calls" 2>/dev/null
 }

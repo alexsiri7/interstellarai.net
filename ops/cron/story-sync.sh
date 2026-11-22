@@ -6,8 +6,8 @@
 #      the outline with each node's latest text, location maps and images, and
 #      the open and sent snapshot annotations) with a READ-ONLY psql session on
 #      ANNIE_DB_URL, as Markdown, via lib/annie_export.py. Images come from
-#      Annie's private storage bucket (GET only), downloaded only when their
-#      sha256 is not already cached in $STATE_DIR/images/<repo>.
+#      Annie's private R2 bucket (GET only), downloaded only when their sha256
+#      is not already cached in $STATE_DIR/images/<repo>.
 #   2. Compare it with the export last handed to the factory (a hash in
 #      $STATE_DIR). Unchanged: nothing runs.
 #   3. Changed: run `archon-story-sync` in the repo's clone with the export dir.
@@ -17,10 +17,10 @@
 #      factory when the settled story changed what the game must do.
 # The hash is recorded only when the workflow succeeded, so a failed run is
 # retried the next day.
-#
-# Exported annotations are not marked `sent` in Annie: no Annie token scope may
-# set an annotation's status yet (word-coach-annie#1497), and this script never
-# writes to Annie's database. An annotation is exported until it is done.
+#   4. Once an export has been handed over (this run, or an earlier one when
+#      it is unchanged), mark its `open` snapshot annotations `sent` through
+#      Annie's API with a `mark-sent` personal token (ANNIE_MARK_SENT_TOKEN).
+#      This script never writes to Annie's database.
 #
 # Crontab:
 #   30 6 * * * <repo>/ops/cron/story-sync.sh >> ~/.local/state/archon-cron/logs/story-sync.log 2>&1
@@ -43,13 +43,15 @@ source "$SCRIPT_DIR/lib/quota-pause.sh"
 quota_may_launch "story-sync" || exit 0
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
-secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_SUPABASE_URL ANNIE_SUPABASE_SERVICE_ROLE_KEY
+secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_R2_ACCOUNT_ID ANNIE_R2_ACCESS_KEY_ID ANNIE_R2_SECRET_ACCESS_KEY \
+  ANNIE_MARK_SENT_TOKEN
 : "${NTFY_TOPIC:?NTFY_TOPIC not set}"
 : "${ANNIE_DB_URL:?ANNIE_DB_URL not set}"
 
 BASE_DIR="${STORY_SYNC_BASE_DIR:-/mnt/ext-fast}"
 STATE_DIR="${STORY_SYNC_STATE_DIR:-$HOME/.archon/story-sync-state}"
 LOG_DIR="${STORY_SYNC_LOG_DIR:-$HOME/.archon/logs/story-sync}"
+ANNIE_URL="${STORY_SYNC_ANNIE_URL:-https://annie.interstellarai.net}"
 CONFIG="${STORY_SYNC_CONFIG:-$SCRIPT_DIR/story-sync.txt}"
 LOG_PREFIX="[story-sync]"
 export ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1
@@ -96,7 +98,7 @@ select json_build_object(
     from "LocationMap" m
     join "StoryObject" o on o.id = m."storyObjectId" and o."projectId" = '$id'), '[]'),
   'annotations', coalesce((select json_agg(json_build_object(
-      'id', a.id, 'locationId', a."locationId", 'kind', a.kind, 'thingKey', a."thingKey",
+      'id', a.id, 'locationId', a."locationId", 'kind', a.kind, 'status', a.status, 'thingKey', a."thingKey",
       'thingName', (select t->>'name' from jsonb_array_elements(s.things) t
                     where t->>'key' = a."thingKey" limit 1),
       'region', a.region, 'text', a.text, 'storyObjectId', a."storyObjectId",
@@ -111,8 +113,31 @@ SQL
 # export_markdown <out-dir> <image-cache> < export.json — the storage
 # credentials reach only this child, never the archon run.
 export_markdown() {
-  ANNIE_SUPABASE_URL="${ANNIE_SUPABASE_URL:-}" ANNIE_SUPABASE_SERVICE_ROLE_KEY="${ANNIE_SUPABASE_SERVICE_ROLE_KEY:-}" \
+  ANNIE_R2_ACCOUNT_ID="${ANNIE_R2_ACCOUNT_ID:-}" ANNIE_R2_ACCESS_KEY_ID="${ANNIE_R2_ACCESS_KEY_ID:-}" \
+    ANNIE_R2_SECRET_ACCESS_KEY="${ANNIE_R2_SECRET_ACCESS_KEY:-}" \
     python3 -I "$SCRIPT_DIR/lib/annie_export.py" "$@"
+}
+
+# mark_sent <project-id> <export.json> — mark the export's open annotations
+# sent in Annie, at most 500 ids a request (Annie's limit). The token goes in a
+# header file, never on a command line, and curl follows no redirect with it.
+mark_sent() {
+  local project="$1" json="$2" body
+  jq -e '[.annotations[]? | select(.status == "open")] | length > 0' <<<"$json" >/dev/null || return 0
+  [ -n "${ANNIE_MARK_SENT_TOKEN:-}" ] || { log "ANNIE_MARK_SENT_TOKEN not set"; return 1; }
+  while read -r body; do
+    curl -fsS --max-time 60 --proto =https -o /dev/null -X POST \
+      -H @<(printf 'Authorization: Bearer %s\n' "$ANNIE_MARK_SENT_TOKEN") -H 'Content-Type: application/json' \
+      --data-binary "$body" "$ANNIE_URL/api/projects/$project/snapshot-annotations/sent" || return 1
+  done < <(jq -c '[.annotations[]? | select(.status == "open") | .id] | _nwise(500) | {ids: .}' <<<"$json")
+}
+
+# hand_over_annotations <name> <project-id> <export.json>
+hand_over_annotations() {
+  mark_sent "$2" "$3" && return 0
+  log "$1: could not mark the exported annotations sent in Annie"
+  notify "Story sync: $1" "Could not mark the exported annotations of Annie project $2 sent" high warning
+  return 1
 }
 
 # find_clone <owner/repo> — the repo's local clone, as sweep-audits.sh finds it.
@@ -141,6 +166,7 @@ while read -r project repo _; do
   hash=$(cd "$export_dir/annie" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
   if [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
     log "$name: Annie unchanged since the last sync"
+    hand_over_annotations "$name" "$project" "$json" || failed=1
     rm -rf "$export_dir"; continue
   fi
   if ! clone=$(find_clone "$repo"); then
@@ -155,6 +181,7 @@ while read -r project repo _; do
     summary=$(grep -E '^(STORY_SYNC_PR|STORY_SYNC_ISSUE|STORY_SYNC_NOTHING):' "$logfile" | tr '\n' ' ')
     log "$name: done ${summary:-}"
     notify "Story synced: $name" "${summary:-archon-story-sync finished}" default books
+    hand_over_annotations "$name" "$project" "$json" || failed=1
   else
     log "$name: archon-story-sync failed (see $logfile)"
     notify "Story sync failed: $name" "archon-story-sync failed — $logfile" high x

@@ -16,27 +16,31 @@ content, and only fields that carry story. Annie is the source of truth, so the
 directory is rewritten from scratch every time, and a git diff of it is the
 change.
 
-Images live in Annie's private storage bucket. Each is kept in <image-cache>
-under its sha256 and downloaded only when no cached copy has that sha256: the
-Supabase egress quota is small and the export runs often. A download needs
-ANNIE_SUPABASE_URL and ANNIE_SUPABASE_SERVICE_ROLE_KEY in the environment and
-only ever GETs. Cached images no longer exported are deleted.
+Images live in Annie's private Cloudflare R2 bucket. Each is kept in
+<image-cache> under its sha256 and downloaded only when no cached copy has that
+sha256, since the export runs often. A download is a SigV4-signed GET through
+R2's S3 API and needs ANNIE_R2_ACCOUNT_ID, ANNIE_R2_ACCESS_KEY_ID and
+ANNIE_R2_SECRET_ACCESS_KEY in the environment. Cached images no longer exported
+are deleted.
 
 Usage: python3 -I annie_export.py <out-dir> <image-cache> < export.json
 """
 
+import datetime
 import hashlib
+import hmac
 import html
 import json
 import os
 import re
 import shutil
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-IMAGE_BUCKET = "location-images"
+IMAGE_BUCKET = "annie-location-images"
 
 README = """# Annie mirror (generated: do not edit)
 
@@ -130,16 +134,46 @@ def image_bytes(image: dict, cache: Path) -> bytes:
     return data
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"refusing a redirect to {newurl}", headers, fp)
+
+
+def sigv4_authorization(method: str, path: str, headers: dict[str, str], region: str, service: str,
+                        access_key: str, secret_key: str) -> str:
+    """The AWS Signature Version 4 Authorization header for a request with no query and an empty body.
+
+    `headers` are the headers to sign, lowercase, and must include `host` and `x-amz-date`.
+    """
+    amz_date = headers["x-amz-date"]
+    signed = ";".join(sorted(headers))
+    canonical = "\n".join([method, path, "", "".join(f"{k}:{headers[k].strip()}\n" for k in sorted(headers)),
+                           signed, hashlib.sha256(b"").hexdigest()])
+    scope = f"{amz_date[:8]}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    key = ("AWS4" + secret_key).encode()
+    for part in (amz_date[:8], region, service, "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}"
+
+
 def download(storage_path: str) -> bytes:
-    base = os.environ.get("ANNIE_SUPABASE_URL", "").rstrip("/")
-    key = os.environ.get("ANNIE_SUPABASE_SERVICE_ROLE_KEY", "")
-    if not base or not key:
-        raise SystemExit("ANNIE_SUPABASE_URL and ANNIE_SUPABASE_SERVICE_ROLE_KEY are needed to download location images")
-    if not base.startswith("https://"):
-        raise SystemExit("ANNIE_SUPABASE_URL must be an https:// URL: the storage key is sent with every download")
-    url = f"{base}/storage/v1/object/authenticated/{IMAGE_BUCKET}/{urllib.parse.quote(storage_path)}"
-    request = urllib.request.Request(url, headers={"apikey": key, "Authorization": f"Bearer {key}"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    account = os.environ.get("ANNIE_R2_ACCOUNT_ID", "")
+    access_key = os.environ.get("ANNIE_R2_ACCESS_KEY_ID", "")
+    secret_key = os.environ.get("ANNIE_R2_SECRET_ACCESS_KEY", "")
+    if not account or not access_key or not secret_key:
+        raise SystemExit("ANNIE_R2_ACCOUNT_ID, ANNIE_R2_ACCESS_KEY_ID and ANNIE_R2_SECRET_ACCESS_KEY are needed "
+                         "to download location images")
+    if not re.fullmatch(r"[0-9a-f]{32}", account):
+        raise SystemExit("ANNIE_R2_ACCOUNT_ID must be a 32-character hex Cloudflare account id")
+    host = f"{account}.r2.cloudflarestorage.com"
+    path = "/" + "/".join(urllib.parse.quote(seg, safe="") for seg in [IMAGE_BUCKET, *storage_path.split("/")])
+    headers = {"host": host, "x-amz-content-sha256": hashlib.sha256(b"").hexdigest(),
+               "x-amz-date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")}
+    headers["authorization"] = sigv4_authorization("GET", path, headers, "auto", "s3", access_key, secret_key)
+    request = urllib.request.Request(f"https://{host}{path}", headers=headers)
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=60) as response:
         return response.read()
 
 

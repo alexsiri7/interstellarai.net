@@ -9,6 +9,8 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +20,8 @@ import annie_export as ae
 
 HALL_SKETCH = b"sketch of the hall"
 HALL_MOOD = b"mood of the hall"
+R2_ENV = {"ANNIE_R2_ACCOUNT_ID": "0123456789abcdef0123456789abcdef", "ANNIE_R2_ACCESS_KEY_ID": "key-id",
+          "ANNIE_R2_SECRET_ACCESS_KEY": "secret"}
 STORAGE = {"p/hall-sketch/full.webp": HALL_SKETCH, "p/hall-mood/full.webp": HALL_MOOD}
 
 
@@ -167,20 +171,68 @@ class ExportTest(unittest.TestCase):
             self.export(bad)
         self.assertFalse((self.cache / f"{sha(b'something else')}.webp").exists())
 
+    def test_tied_map_items_export_in_the_same_order_whatever_annie_returns(self) -> None:
+        tied = copy.deepcopy(BIBLE)
+        tied["maps"][0]["items"] = [
+            {"id": "n1", "kind": "note", "label": "", "description": "under the stairs", "x": 2, "y": 2, "w": 1,
+             "h": 1, "rotation": 0},
+            {"id": "n2", "kind": "note", "label": "", "description": "a draught", "x": 2, "y": 2, "w": 1, "h": 1,
+             "rotation": 45},
+        ]
+        reversed_ = copy.deepcopy(tied)
+        reversed_["maps"][0]["items"].reverse()
+        self.assertEqual((self.export(tied, "one") / "location/the-hall.map.json").read_bytes(),
+                         (self.export(reversed_, "two") / "location/the-hall.map.json").read_bytes())
+
     def test_a_download_without_storage_credentials_fails_the_export(self) -> None:
         with mock.patch.dict("os.environ", {}, clear=True), self.assertRaises(SystemExit) as raised, \
                 mock.patch.object(sys, "argv", ["annie_export.py", str(self.tmp / "out"), str(self.cache)]), \
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(BIBLE))):
             ae.main()
-        self.assertIn("ANNIE_SUPABASE_URL", str(raised.exception))
+        self.assertIn("ANNIE_R2_ACCOUNT_ID", str(raised.exception))
 
-    def test_a_storage_url_that_is_not_https_is_refused_before_sending_the_key(self) -> None:
-        env = {"ANNIE_SUPABASE_URL": "http://annie.supabase.co", "ANNIE_SUPABASE_SERVICE_ROLE_KEY": "sekrit"}
-        with mock.patch.dict("os.environ", env, clear=True), mock.patch.object(ae.urllib.request, "urlopen") as urlopen, \
-                self.assertRaises(SystemExit) as raised:
+    def test_an_account_id_that_is_not_one_is_refused_before_any_request(self) -> None:
+        env = {**R2_ENV, "ANNIE_R2_ACCOUNT_ID": "evil.example/"}
+        with mock.patch.dict("os.environ", env, clear=True), \
+                mock.patch.object(ae.urllib.request, "build_opener") as opener, self.assertRaises(SystemExit):
             ae.download("p/hall-sketch/full.webp")
-        urlopen.assert_not_called()
-        self.assertIn("https://", str(raised.exception))
+        opener.assert_not_called()
+
+    def test_a_download_is_a_signed_get_on_the_r2_bucket(self) -> None:
+        opened: list[urllib.request.Request] = []
+
+        class Opener:
+            def open(self, request: urllib.request.Request, timeout: int) -> io.BytesIO:
+                opened.append(request)
+                return io.BytesIO(HALL_SKETCH)
+
+        with mock.patch.dict("os.environ", R2_ENV, clear=True), \
+                mock.patch.object(ae.urllib.request, "build_opener", return_value=Opener()):
+            self.assertEqual(ae.download("p/hall sketch/full.webp"), HALL_SKETCH)
+        request = opened[0]
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.full_url,
+                         f"https://{R2_ENV['ANNIE_R2_ACCOUNT_ID']}.r2.cloudflarestorage.com"
+                         "/annie-location-images/p/hall%20sketch/full.webp")
+        self.assertRegex(request.get_header("Authorization"),
+                         r"^AWS4-HMAC-SHA256 Credential=key-id/\d{8}/auto/s3/aws4_request, "
+                         r"SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$")
+        self.assertNotIn("secret", request.get_header("Authorization"))
+
+    def test_a_redirect_from_storage_is_not_followed(self) -> None:
+        handler = ae._NoRedirect()
+        request = urllib.request.Request("https://bucket.example/p")
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(request, None, 302, "Found", {}, "http://elsewhere.example/p")
+
+    def test_the_signature_matches_the_aws_sigv4_example(self) -> None:
+        # The GET Object example of the AWS S3 Signature Version 4 documentation.
+        headers = {"host": "examplebucket.s3.amazonaws.com", "range": "bytes=0-9",
+                   "x-amz-content-sha256": sha(b""), "x-amz-date": "20130524T000000Z"}
+        self.assertTrue(ae.sigv4_authorization(
+            "GET", "/test.txt", headers, "us-east-1", "s3", "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        ).endswith("Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"))
 
 
 if __name__ == "__main__":
