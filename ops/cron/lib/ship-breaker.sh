@@ -88,12 +88,17 @@ SHIP_BREAKER_HOST_WIDE_HOURS="${SHIP_BREAKER_HOST_WIDE_HOURS:-24}"
 # ship_breaker_host_wide_sql [select] — whether run r (codebase c) failed
 # host-wide (see the header), as a boolean SQL expression. With `select`, a
 # SELECT printing "<node><TAB><error>" for such a run instead, its error
-# repo-normalized, flattened to one line and cut to 500 characters. 2 when a
-# knob is not a number. The unary + on event_type/step_name keeps SQLite off
-# the event_type index for the created_at one: 6-14 s per issue without it,
-# 0.1 s with it, on the live DB.
+# repo-normalized, flattened to one line and cut to 500 characters. A knob
+# that is not a number is logged and no run is host-wide: it must not take the
+# per-issue breaker down with it. The unary + on event_type/step_name keeps
+# SQLite off the event_type index for the created_at one: 6-14 s per issue
+# without it, 0.1 s with it, on the live DB.
 ship_breaker_host_wide_sql() {
-  [[ "$SHIP_BREAKER_HOST_WIDE_REPOS" =~ ^[0-9]+$ && "$SHIP_BREAKER_HOST_WIDE_HOURS" =~ ^[0-9]+$ ]] || return 2
+  if ! [[ "$SHIP_BREAKER_HOST_WIDE_REPOS" =~ ^[0-9]+$ && "$SHIP_BREAKER_HOST_WIDE_HOURS" =~ ^[0-9]+$ ]]; then
+    echo "$(date -Is) [ship-breaker] SHIP_BREAKER_HOST_WIDE_REPOS='$SHIP_BREAKER_HOST_WIDE_REPOS' / SHIP_BREAKER_HOST_WIDE_HOURS='$SHIP_BREAKER_HOST_WIDE_HOURS' is not a whole number: counting host-wide failures too" >&2
+    if [ "${1:-}" = select ]; then printf 'SELECT NULL'; else printf '0'; fi
+    return 0
+  fi
   local sig_e="replace(replace(json_extract(e.data, '\$.error'), c.name, '<repo>'), substr(c.name, instr(c.name, '/') + 1), '<repo>')"
   local sig_p="replace(replace(json_extract(pe.data, '\$.error'), pc.name, '<repo>'), substr(pc.name, instr(pc.name, '/') + 1), '<repo>')"
   local peers="FROM remote_agent_workflow_events pe
@@ -155,7 +160,7 @@ ship_breaker_rows() {
   local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out
   local status rate scope host_wide verdict
   runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") || return 2
-  host=$(ship_breaker_host_wide_sql) || return 2
+  host=$(ship_breaker_host_wide_sql)
   db=$(ship_breaker_db)
   [ -r "$db" ] || return 2
   out=$(sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
@@ -195,8 +200,8 @@ ship_breaker_rows() {
 ship_breaker_diagnosis() {
   local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out started error
   db=$(ship_breaker_db)
-  if runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") && host=$(ship_breaker_host_wide_sql) \
-     && [ -r "$db" ] \
+  host=$(ship_breaker_host_wide_sql)
+  if runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") && [ -r "$db" ] \
      && out=$(sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
     SELECT r.started_at,
       (SELECT substr(replace(replace(json_extract(e.data, '\$.error'), char(10), ' '), char(9), ' '), 1, 300)
@@ -227,7 +232,7 @@ ship_breaker_diagnosis() {
 # escalates these (check_host_wide_failures). 2 when the DB cannot be read.
 ship_breaker_host_wide_runs() {
   local db sig
-  sig=$(ship_breaker_host_wide_sql select) || return 2
+  sig=$(ship_breaker_host_wide_sql select)
   db=$(ship_breaker_db)
   [ -r "$db" ] || return 2
   sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "

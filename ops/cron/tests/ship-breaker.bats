@@ -431,6 +431,36 @@ three_repo_outage() {
     run ! grep -q 'forge metadata' "$GH_ARGV"
 }
 
+@test "a host-wide failure after the diagnose-and-retry comment does not park the issue" {
+    run_row failed 120 '{"error":"plain one"}'
+    run_row failed 110 '{"error":"plain two"}'
+    run_row failed 100 '{"error":"plain three"}'
+    breaker_comment retry 90
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_codebases VALUES ('hw2', 'alexsiri7/other2'), ('hw3', 'alexsiri7/other3');"
+    fail_at o2 hw2 7 45 forge "$FORGE_ERR"
+    fail_at o3 hw3 9 40 forge "$FORGE_ERR"
+    fail_at h2 cb 5 30 forge "$FORGE_ERR"
+    fail_at h3 cb 5 10 forge "$FORGE_ERR"
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    run ! grep -q 'issue ' "$GH_ARGV"
+}
+
+@test "a host-wide knob that is not a number is logged and counts every failure, the breaker still reads" {
+    three_repo_outage
+    export SHIP_BREAKER_HOST_WIDE_HOURS=24h
+    run --separate-stderr ship_breaker_rows testproj 5
+    [ "$status" -eq 0 ]
+    [ "$(cut -f4 <<<"$output" | tr '\n' ' ')" = "0 0 0 " ]
+    [[ "$stderr" == *"SHIP_BREAKER_HOST_WIDE_HOURS='24h' is not a whole number"* ]]
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    grep -qx -- "$SHIP_BREAKER_RETRY_MARKER" "$GH_ARGV"
+    run --separate-stderr ship_breaker_host_wide_runs
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
 @test "ship_breaker_host_wide_runs lists host-wide runs with project and issue, oldest first, not rate-limited ones" {
     three_repo_outage
     fail_at h4 cb 5 5 forge "$FORGE_ERR"
