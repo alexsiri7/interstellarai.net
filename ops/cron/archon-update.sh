@@ -80,10 +80,19 @@
 #      `git checkout upstream-sync-<version>`, `bun install --frozen-lockfile`,
 #      `systemctl --user restart archon-serve.service`, and up to
 #      ARCHON_UPDATE_HEALTH_TIMEOUT s for GET $ARCHON_UPDATE_HEALTH_URL → 200
-#      and `archon --version` naming the new tag. Health failing → roll back:
+#      and `archon --version` naming the new tag. Then the forge check: every
+#      plugin in $ARCHON_UPDATE_REQUIRED_PLUGINS is updated (added when not
+#      installed yet) at the new tag for the user whose engine runs the factory
+#      (the archon user under ARCHON_RUN_AS=archon), and the engine's read-only
+#      archon-forge-check workflow runs in $ARCHON_UPDATE_SMOKE_DIR: its forge
+#      node is the one every ship run starts with (#342: v0.14.0 answered
+#      healthy, but with no forge plugin for the archon user every ship run
+#      failed there for ~33h). Health or the forge check failing → roll back:
 #      checkout the recorded branch, `bun install --frozen-lockfile`, restart,
-#      re-check; ntfy "rolled back", status failed. The pushed branch is left
-#      on the fork for a human, and the next run refuses to re-push over it.
+#      re-check health (after a forge failure also re-pin the plugins at the
+#      old tag, best effort); ntfy "rolled back", status failed
+#      (health-rolled-back / forge-rolled-back). The pushed branch is left on
+#      the fork for a human, and the next run refuses to re-push over it.
 #      Success → ntfy "Archon updated vX → vY", status ok/updated, and every
 #      older tag's open issue is closed as superseded.
 #      Naming: the fork's sync branches are upstream-sync-<version without v>
@@ -105,7 +114,9 @@
 # ARCHON_UPDATE_VALIDATE_DIRS (space-separated; default: every existing
 # $ARCHON_UPDATE_PROJECT_ROOT/<project> from archon-projects.txt),
 # ARCHON_UPDATE_PROJECT_ROOT (/mnt/ext-fast), ARCHON_UPDATE_REQUIRED_WORKFLOWS
-# (space-separated), ARCHON_UPDATE_ISSUE_LABEL, ARCHON_CRON_LOG_DIR,
+# (space-separated), ARCHON_UPDATE_REQUIRED_PLUGINS (space-separated),
+# ARCHON_UPDATE_SMOKE_DIR, ARCHON_UPDATE_SMOKE_TIMEOUT, ARCHON_HOME_DIR,
+# ARCHON_UPDATE_ISSUE_LABEL, ARCHON_CRON_LOG_DIR,
 # ARCHON_CRON_SECRETS / ARCHON_CRON_DOPPLER_TOKEN (lib/secrets.sh).
 
 set -uo pipefail
@@ -141,8 +152,15 @@ HEALTH_URL="${ARCHON_UPDATE_HEALTH_URL:-http://127.0.0.1:3090/}"
 HEALTH_TIMEOUT="${ARCHON_UPDATE_HEALTH_TIMEOUT:-60}"
 PROJECT_ROOT="${ARCHON_UPDATE_PROJECT_ROOT:-/mnt/ext-fast}"
 # What the ops crons launch (issue-pickup, pr-review, pr-maintenance,
-# pipeline-health, sweep-audits) and archon-user/install.sh + verify.sh run.
-REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect archon-security-audit archon-test-audit archon-requirements-audit}"
+# pipeline-health, sweep-audits), archon-user/install.sh + verify.sh run, and
+# archon-update's own forge check.
+REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect archon-security-audit archon-test-audit archon-requirements-audit archon-forge-check}"
+# The plugins the bundled workflows need, installed at the engine's tag: from
+# v0.14.0 the engine reaches GitHub only through forge-github (#339).
+REQUIRED_PLUGINS="${ARCHON_UPDATE_REQUIRED_PLUGINS-coleam00/Archon/plugins/forge-github}"
+SMOKE_DIR="${ARCHON_UPDATE_SMOKE_DIR:-$PROJECT_ROOT/interstellarai.net}"
+SMOKE_TIMEOUT="${ARCHON_UPDATE_SMOKE_TIMEOUT:-300}"
+ARCHON_USER_HOME="${ARCHON_HOME_DIR:-/mnt/ext-fast/archon-home}"
 RUNBOOK="ops/cron/ARCHON-0.10-CUTOVER.md and the 'Archon auto-update' section of ops/cron/README.md (interstellarai.net)"
 
 # shellcheck source=lib/secrets.sh
@@ -630,6 +648,45 @@ swap_live() {
     return 1
 }
 
+# plugin_cli <args...>: `archon plugin <args>` for the user whose engine runs
+# the factory. The archon user's wrapper has no `plugin` verb, so under
+# ARCHON_RUN_AS=archon this goes through the sudo shape lib/gh-factory.sh uses,
+# with the archon user's own PATH: its archon is the live checkout's CLI.
+plugin_cli() {
+    if runas_archon; then
+        timeout "$SMOKE_TIMEOUT" sudo -n -u "$ARCHON_AS_USER" env HOME="$ARCHON_USER_HOME" \
+            PATH="$ARCHON_USER_HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin" archon plugin "$@"
+    else
+        timeout "$SMOKE_TIMEOUT" archon plugin "$@"
+    fi
+}
+
+# ensure_plugins <tag>: every REQUIRED_PLUGINS id at <tag>. `update` refuses a
+# plugin that is not installed and `add` one that is, so a refused update
+# naming that is retried as an add.
+ensure_plugins() {
+    local tag="$1" id rc=0
+    for id in $REQUIRED_PLUGINS; do
+        run_step "plugin-${id##*/}-$tag" / plugin_cli update "$id@$tag" && continue
+        grep -q 'is not installed' "$STEP_LOG" \
+            && run_step "plugin-${id##*/}-$tag-add" / plugin_cli add "$id@$tag" && continue
+        rc=1
+    done
+    return "$rc"
+}
+
+# forge_ready <tag>: the plugins at <tag>, then archon-forge-check, the read-only
+# workflow whose one node is the forge check every ship run starts with: a
+# forge metadata read and a pr.view, with the env and credentials a cron
+# launch gets. ARCHON_QUOTA_OVERRIDE: it spends no Claude tokens, so a quota
+# hold must not fail a good engine.
+forge_ready() {
+    ensure_plugins "$1" || return 1
+    run_step smoke-forge "$SMOKE_DIR" env ARCHON_QUOTA_OVERRIDE=1 timeout "$SMOKE_TIMEOUT" \
+        archon workflow run archon-forge-check --cwd "$SMOKE_DIR" "archon-update $1: forge smoke check" || return 1
+    log "forge: $REQUIRED_PLUGINS at $1 and archon-forge-check in $SMOKE_DIR passed"
+}
+
 # ---------------------------------------------------------------------------
 mkdir -p "$STATE_DIR" "$LOG_DIR"
 exec 9>"$LOCK_FILE"
@@ -735,7 +792,7 @@ remote_sha=$(git -C "$LIVE_DIR" ls-remote --heads "$ORIGIN" "refs/heads/$BRANCH"
 if [ -n "$remote_sha" ]; then
     if [ "$(cat "$ROLLED_BACK_FILE" 2>/dev/null)" = "$remote_sha" ]; then
         fail_run adopt "$ORIGIN/$BRANCH is the build that was rolled back" \
-            "$ORIGIN/$BRANCH is still at $remote_sha, which failed the health check after the swap and was rolled back. Push a fixed commit to $BRANCH on $ORIGIN, or delete that branch there to go back to merging $TAG."
+            "$ORIGIN/$BRANCH is still at $remote_sha, which failed the health or forge check after the swap and was rolled back. Push a fixed commit to $BRANCH on $ORIGIN, or delete that branch there to go back to merging $TAG."
     fi
     log "+ git fetch --no-tags $ORIGIN refs/heads/$BRANCH:refs/remotes/$ORIGIN/$BRANCH"
     if ! git -C "$LIVE_DIR" fetch -q --no-tags "$ORIGIN" "+refs/heads/$BRANCH:refs/remotes/$ORIGIN/$BRANCH" 2>&1 | sed 's/^/    /'; then
@@ -860,35 +917,51 @@ git -C "$LIVE_DIR" worktree prune 2>/dev/null || true
 printf 'previous_sha=%s\nprevious_branch=%s\nnew_branch=%s\nrecorded=%s\n' \
     "$LIVE_SHA" "$LIVE_BRANCH" "$BRANCH" "$(date +%s)" > "$PREVIOUS_FILE"
 log "swapping $LIVE_DIR: $LIVE_BRANCH ($LIVE_SHA) → $BRANCH (rollback record: $PREVIOUS_FILE)"
+ROLLBACK_STEP=health
+ROLLBACK_WHY="failed the health check after the swap"
+ROLLBACK_TITLE="unhealthy after swap, rolled back"
+ROLLBACK_DETAIL="archon-update.sh swapped $LIVE_DIR to $BRANCH ($TAG) but $SERVICE did not answer 200 on $HEALTH_URL with \`archon --version\` naming $TAG within ${HEALTH_TIMEOUT}s."
 if swap_live "$BRANCH" "$TAG"; then
-    write_status ok updated
-    close_superseded_issues "$TAG" "superseded: Archon is now on $TAG"
-    notify "Archon updated $CURRENT → $TAG" \
-        "$LIVE_DIR is on $BRANCH ($(git -C "$LIVE_DIR" rev-parse --short HEAD)), $SERVICE healthy. Previous: $LIVE_BRANCH @ ${LIVE_SHA:0:12} ($PREVIOUS_FILE)." \
-        default rocket
-    log "=== archon update done ($CURRENT → $TAG) ==="
-    exit 0
+    if forge_ready "$TAG"; then
+        write_status ok updated
+        close_superseded_issues "$TAG" "superseded: Archon is now on $TAG"
+        notify "Archon updated $CURRENT → $TAG" \
+            "$LIVE_DIR is on $BRANCH ($(git -C "$LIVE_DIR" rev-parse --short HEAD)), $SERVICE healthy, forge check passed. Previous: $LIVE_BRANCH @ ${LIVE_SHA:0:12} ($PREVIOUS_FILE)." \
+            default rocket
+        log "=== archon update done ($CURRENT → $TAG) ==="
+        exit 0
+    fi
+    ROLLBACK_STEP=forge
+    ROLLBACK_WHY="could not reach the forge after the swap"
+    ROLLBACK_TITLE="forge check failed after swap, rolled back"
+    ROLLBACK_DETAIL="$(printf '%s\n\n%s' \
+        "archon-update.sh swapped $LIVE_DIR to $BRANCH ($TAG) and $SERVICE answered healthy, but installing $REQUIRED_PLUGINS at $TAG or running archon-forge-check in $SMOKE_DIR failed. The last step's log, $STEP_LOG on $(hostname):" \
+        "$(step_tail)")"
 fi
 
-log "ERROR: $BRANCH is not healthy — rolling back to $LIVE_BRANCH ($LIVE_SHA)"
+log "ERROR: $BRANCH ${ROLLBACK_WHY} — rolling back to $LIVE_BRANCH ($LIVE_SHA)"
 NEW_SHA=$(git -C "$LIVE_DIR" rev-parse "$BRANCH" 2>/dev/null)
 [ -n "$NEW_SHA" ] && printf '%s\n' "$NEW_SHA" > "$ROLLED_BACK_FILE"
 if swap_live "$LIVE_BRANCH" "$CURRENT" || swap_live "$LIVE_SHA" "$CURRENT"; then
-    write_status failed failed health-rolled-back
+    repin_note=""
+    if [ "$ROLLBACK_STEP" = forge ] && ! ensure_plugins "$CURRENT"; then
+        repin_note=" Re-pinning $REQUIRED_PLUGINS at $CURRENT failed — see the log."
+    fi
+    write_status failed failed "${ROLLBACK_STEP}-rolled-back"
     notify "Archon update rolled back" \
-        "$TAG failed the health check after the swap; $LIVE_DIR is back on $LIVE_BRANCH @ ${LIVE_SHA:0:12} and healthy. Branch $BRANCH stays on $ORIGIN. See $LOG_DIR/archon-update.log." \
+        "$TAG ${ROLLBACK_WHY}; $LIVE_DIR is back on $LIVE_BRANCH @ ${LIVE_SHA:0:12} and healthy.${repin_note} Branch $BRANCH stays on $ORIGIN. See $LOG_DIR/archon-update.log." \
         high rewind
-    file_issue "Upstream $TAG: unhealthy after swap, rolled back" \
+    file_issue "Upstream $TAG: ${ROLLBACK_TITLE}" \
         "$(printf '%s\n\n%s\n\nRunbook: %s\nLog: %s/archon-update.log on %s\n' \
-            "archon-update.sh swapped $LIVE_DIR to $BRANCH ($TAG) but $SERVICE did not answer 200 on $HEALTH_URL with \`archon --version\` naming $TAG within ${HEALTH_TIMEOUT}s." \
-            "Rolled back to $LIVE_BRANCH @ $LIVE_SHA (healthy). The merged branch is pushed to $ORIGIN as $BRANCH for inspection; delete it there before the next automatic attempt, or finish the upgrade by hand." \
+            "$ROLLBACK_DETAIL" \
+            "Rolled back to $LIVE_BRANCH @ $LIVE_SHA (healthy).${repin_note} The merged branch is pushed to $ORIGIN as $BRANCH for inspection; delete it there before the next automatic attempt, or finish the upgrade by hand." \
             "$RUNBOOK" "$LOG_DIR" "$(hostname)")"
     log "=== archon update FAILED: rolled back to $LIVE_BRANCH ==="
     exit 1
 fi
 write_status failed failed health-rollback-failed
 notify "Archon DOWN: update rollback failed" \
-    "$TAG was unhealthy and rolling $LIVE_DIR back to $LIVE_BRANCH @ ${LIVE_SHA:0:12} did not come back healthy either. $SERVICE needs a human now. See $LOG_DIR/archon-update.log." \
+    "$TAG ${ROLLBACK_WHY} and rolling $LIVE_DIR back to $LIVE_BRANCH @ ${LIVE_SHA:0:12} did not come back healthy either. $SERVICE needs a human now. See $LOG_DIR/archon-update.log." \
     urgent rotating_light
 log "=== archon update FAILED: rollback did not restore health ==="
 exit 1

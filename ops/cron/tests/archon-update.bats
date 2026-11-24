@@ -30,11 +30,13 @@ setup() {
     export ARCHON_RUNS_SNAPSHOT="$T/runs-snapshot"
     export ARCHON_UPDATE_ISSUE_REPO="alexsiri7/Archon"
     export ARCHON_UPDATE_REQUIRED_WORKFLOWS="archon-architect archon-ship"   # what validate-report lists
+    export ARCHON_UPDATE_SMOKE_DIR="$T/projects/reli"
 
     export NTFY_LOG="$T/ntfy"            # "<title> | <body>" per ntfy
     export BUN_ARGV="$T/bun-argv"        # every bun invocation: "<cwd> :: <args>"
     export GH_ARGV="$T/gh-argv"
     export SYSTEMCTL_ARGV="$T/systemctl-argv"
+    export ARCHON_ARGV="$T/archon-argv"  # every archon plugin / workflow run call
     export STUB_TYPECHECK_RC=0
     export STUB_TEST_FAIL=""             # name of a test that fails under the new tree
     export STUB_TEST_FAIL_PRISTINE=""    # name of a test that fails on the pristine release tag
@@ -73,6 +75,8 @@ setup() {
     export STUB_GENERATE_CHANGE=0        # 1: generate:bundled rewrites the generated file
     export STUB_BUN_LOCK_CHANGE=0        # 1: bun install (unfrozen) rewrites bun.lock
     export STUB_HEALTH_FAIL_VERSION=""   # live VERSION for which the health URL answers 500
+    export STUB_FORGE_FAIL_VERSION=""    # live VERSION for which archon-forge-check fails
+    export STUB_PLUGIN_NOT_INSTALLED=0   # 1: `archon plugin update` refuses, the plugin is not installed
     export STUB_ARCHON_RUNNING=""        # workflow_name of a running run in the listing
     export STUB_ARCHON_RUNS_FAIL=0       # 1: the run listing is unreadable
     export STUB_PGREP_HIT=0
@@ -265,6 +269,19 @@ case "$*" in
         fi
         exit 0 ;;
     "validate workflows --cwd "*) validate-report "${*##* --cwd }"; exit 1 ;;
+    "plugin update "*)
+        echo "$*" >> "$ARCHON_ARGV"
+        if [ "$STUB_PLUGIN_NOT_INSTALLED" = 1 ]; then
+            echo "Error: ${3%@*} is not installed. Use: archon plugin add ${3%@*}" >&2; exit 1
+        fi
+        exit 0 ;;
+    "plugin add "*) echo "$*" >> "$ARCHON_ARGV"; exit 0 ;;
+    "workflow run archon-forge-check "*)
+        echo "$* (ARCHON_QUOTA_OVERRIDE=${ARCHON_QUOTA_OVERRIDE:-})" >> "$ARCHON_ARGV"
+        if [ "$(cat "$ARCHON_LIVE_DIR/VERSION")" = "$STUB_FORGE_FAIL_VERSION" ]; then
+            echo "forge-check: github.com/alexsiri7/reli: forge metadata failed: no forge plugin claims github.com" >&2; exit 1
+        fi
+        echo "forge-check: ok"; exit 0 ;;
 esac
 echo "archon stub: unexpected $*" >&2; exit 2
 STUB
@@ -438,6 +455,9 @@ load_fn() {
     grep -q "^$T/live :: install --frozen-lockfile\$" "$BUN_ARGV"
     [ "$(restarts)" -eq 1 ]
     [[ "$output" == *"healthy: http://127.0.0.1:3090/ → 200, Archon CLI v0.11.0"* ]]
+    # the forge check: the plugin at the new tag, then archon-forge-check, past any quota hold
+    [ "$(cat "$ARCHON_ARGV")" = "plugin update coleam00/Archon/plugins/forge-github@v0.11.0
+workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: forge smoke check (ARCHON_QUOTA_OVERRIDE=1)" ]
     # rollback record, status, ntfy, worktree gone
     grep -q "^previous_sha=$old_sha\$" "$T/state/archon-update-previous"
     grep -q "^previous_branch=upstream-sync-0.10\$" "$T/state/archon-update-previous"
@@ -445,7 +465,7 @@ load_fn() {
     [ "$(status_field outcome)" = "updated" ]
     [ "$(status_field latest)" = "v0.11.0" ]
     [ "$(grep -c '' "$NTFY_LOG")" -eq 1 ]
-    grep -q '^Archon updated v0.10.1 → v0.11.0 |' "$NTFY_LOG"
+    grep -q '^Archon updated v0.10.1 → v0.11.0 |.*archon-serve.service healthy, forge check passed' "$NTFY_LOG"
     [ ! -d "$wt" ]
     [ "$(git -C "$T/live" worktree list | wc -l)" -eq 1 ]
     [ "$(issues_filed)" -eq 0 ]
@@ -895,6 +915,7 @@ LOG
     [ "$(grep -c "^$T/live :: install --frozen-lockfile\$" "$BUN_ARGV")" -eq 2 ]
     [ "$(status_field last_run_status)" = "failed" ]
     [ "$(status_field last_run_failed)" = "health-rolled-back" ]
+    [ ! -f "$ARCHON_ARGV" ]                              # no forge check on an unhealthy engine
     grep -q "^Archon update rolled back | v0.11.0 failed the health check after the swap; $T/live is back on upstream-sync-0.10 @ ${old_sha:0:12} and healthy" "$NTFY_LOG"
     [ "$(issues_filed)" -eq 1 ]
     grep -q -- '--title Upstream v0.11.0: unhealthy after swap, rolled back' "$GH_ARGV"
@@ -926,6 +947,73 @@ LOG
     [[ "$output" == *"adopting the hand-resolved origin/upstream-sync-0.11.0"* ]]
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
     [ -f "$T/live/FIX.md" ]
+    [ "$(status_field outcome)" = "updated" ]
+}
+
+@test "the forge check fails after a healthy swap: rolled back, plugins re-pinned at the old tag, one issue" {
+    publish_release 0.11.0
+    export STUB_FORGE_FAIL_VERSION=0.11.0
+    old_sha=$(live_sha)
+    run "$SCRIPT"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"upstream-sync-0.11.0 could not reach the forge after the swap — rolling back to upstream-sync-0.10 ($old_sha)"* ]]
+    [ "$(live_sha)" = "$old_sha" ]
+    [ "$(live_branch)" = "upstream-sync-0.10" ]
+    [ "$(cat "$T/live/VERSION")" = "0.10.1" ]
+    [ "$(restarts)" -eq 2 ]
+    [ "$(status_field last_run_failed)" = "forge-rolled-back" ]
+    [ "$(cat "$ARCHON_ARGV")" = "plugin update coleam00/Archon/plugins/forge-github@v0.11.0
+workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: forge smoke check (ARCHON_QUOTA_OVERRIDE=1)
+plugin update coleam00/Archon/plugins/forge-github@v0.10.1" ]
+    [ "$(grep -c '' "$NTFY_LOG")" -eq 1 ]
+    grep -q "^Archon update rolled back | v0.11.0 could not reach the forge after the swap; $T/live is back on upstream-sync-0.10 @ ${old_sha:0:12} and healthy. Branch" "$NTFY_LOG"
+    [ "$(issues_filed)" -eq 1 ]
+    grep -q -- '--title Upstream v0.11.0: forge check failed after swap, rolled back' "$GH_ARGV"
+    grep -q 'forge metadata failed: no forge plugin claims github.com' "$GH_ARGV"
+    [ "$(cat "$T/state/archon-update-rolled-back-v0.11.0")" = "$(git -C "$T/origin.git" rev-parse refs/heads/upstream-sync-0.11.0)" ]
+}
+
+@test "a required plugin not installed yet is added at the engine's tag" {
+    publish_release 0.11.0
+    export STUB_PLUGIN_NOT_INSTALLED=1
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(sed -n 1,2p "$ARCHON_ARGV")" = "plugin update coleam00/Archon/plugins/forge-github@v0.11.0
+plugin add coleam00/Archon/plugins/forge-github@v0.11.0" ]
+    grep -q '^workflow run archon-forge-check ' "$ARCHON_ARGV"
+    [ "$(status_field outcome)" = "updated" ]
+}
+
+@test "under ARCHON_RUN_AS=archon the plugins are installed as the archon user" {
+    publish_release 0.11.0
+    export ARCHON_RUN_AS=archon ARCHON_HOME_DIR="$T/archon-home"
+    mkdir -p "$T/archon-home/.bun/bin"
+    ln -s "$T/bin/archon" "$T/archon-home/.bun/bin/archon"
+    # sudo: log the argv, drop -n / -u <user>, then run what the factory user would.
+    cat > "$T/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/sudo-argv"
+while :; do
+    case "$1" in
+        -n) shift ;;
+        -u) shift 2 ;;
+        *) break ;;
+    esac
+done
+case "$1" in
+    */archon-as-archon) shift; exec "$T/bin/archon" "$@" ;;
+    env) shift; exec env "$@" ;;
+    /usr/bin/systemctl) shift; echo "$*" >> "$SYSTEMCTL_ARGV"; exit 0 ;;
+esac
+echo "sudo stub: unexpected $*" >&2; exit 2
+STUB
+    chmod +x "$T/bin/sudo"
+    run "$SCRIPT"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx -- "-n -u archon env HOME=$T/archon-home PATH=$T/archon-home/.bun/bin:/usr/local/bin:/usr/bin:/bin archon plugin update coleam00/Archon/plugins/forge-github@v0.11.0" "$T/sudo-argv"
+    grep -q -- "^-n -u archon /usr/local/bin/archon-as-archon workflow run archon-forge-check --cwd $T/projects/reli " "$T/sudo-argv"
     [ "$(status_field outcome)" = "updated" ]
 }
 
