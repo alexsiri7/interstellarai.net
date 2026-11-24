@@ -26,6 +26,20 @@
 # only runs started after the breaker's last park comment on the issue count,
 # so a human who re-queues a parked issue gets fresh attempts.
 #
+# Runs that failed the way ship runs in several repos failed at once are not
+# counted either: a host outage is nothing the issue can fix (2026-11-22/24,
+# #339/#342: the v0.14.0 engine had no forge plugin, every ship run failed at
+# its forge node, and the breaker parked 11 issues across three repos). A failed
+# run is host-wide when its newest node_failed error, with the run's own repo
+# name replaced by <repo>, was the error of that same node in ship runs on at
+# least SHIP_BREAKER_HOST_WIDE_REPOS (3) codebases within the
+# SHIP_BREAKER_HOST_WIDE_HOURS (24) before it, and no ship run completed that
+# node between the first of those failures and it. The last clause keeps
+# stock-worded per-issue failures (a red project gate, a schema refusal)
+# counted. It looks back only, so a run's verdict never changes once seen.
+# pipeline-health escalates each such signature once (check_host_wide_failures),
+# so the outage reaches a person once and not as one question per issue.
+#
 # A failed:<n> trip first allows one diagnose-and-retry run (#237): a comment
 # carrying SHIP_BREAKER_RETRY_MARKER lists why the last runs failed, where the
 # next run's triage reads it, and the launch goes ahead. Only a counted failure
@@ -68,6 +82,50 @@ ship_breaker_db() {
 SHIP_BREAKER_RATE_LIMITED="e.event_type IN ('node_failed', 'workflow_failed')
   AND (e.data LIKE '%rate_limit%' OR e.data LIKE '%hit your%limit%')"
 
+SHIP_BREAKER_HOST_WIDE_REPOS="${SHIP_BREAKER_HOST_WIDE_REPOS:-3}"
+SHIP_BREAKER_HOST_WIDE_HOURS="${SHIP_BREAKER_HOST_WIDE_HOURS:-24}"
+
+# ship_breaker_host_wide_sql [select] — whether run r (codebase c) failed
+# host-wide (see the header), as a boolean SQL expression. With `select`, a
+# SELECT printing "<node><TAB><error>" for such a run instead, its error
+# repo-normalized, flattened to one line and cut to 500 characters. 2 when a
+# knob is not a number. The unary + on event_type/step_name keeps SQLite off
+# the event_type index for the created_at one: 6-14 s per issue without it,
+# 0.1 s with it, on the live DB.
+ship_breaker_host_wide_sql() {
+  [[ "$SHIP_BREAKER_HOST_WIDE_REPOS" =~ ^[0-9]+$ && "$SHIP_BREAKER_HOST_WIDE_HOURS" =~ ^[0-9]+$ ]] || return 2
+  local sig_e="replace(replace(json_extract(e.data, '\$.error'), c.name, '<repo>'), substr(c.name, instr(c.name, '/') + 1), '<repo>')"
+  local sig_p="replace(replace(json_extract(pe.data, '\$.error'), pc.name, '<repo>'), substr(pc.name, instr(pc.name, '/') + 1), '<repo>')"
+  local peers="FROM remote_agent_workflow_events pe
+        JOIN remote_agent_workflow_runs pr ON pr.id = pe.workflow_run_id
+        JOIN remote_agent_codebases pc ON pc.id = pr.codebase_id
+        WHERE +pe.event_type = 'node_failed' AND +pe.step_name = k.node
+          AND pe.created_at BETWEEN datetime(k.at, '-$SHIP_BREAKER_HOST_WIDE_HOURS hours') AND k.at
+          AND pr.workflow_name IN ('archon-ship', 'archon-ship-block')
+          AND json_valid(pe.data) AND $sig_p = k.err"
+  local from="FROM (
+      SELECT k.node, k.at, k.err,
+        (SELECT count(DISTINCT pr.codebase_id) $peers) AS repos,
+        (SELECT min(pe.created_at) $peers) AS first_at
+      FROM (SELECT e.step_name AS node, e.created_at AS at, $sig_e AS err
+            FROM remote_agent_workflow_events e
+            WHERE e.workflow_run_id = r.id AND e.event_type = 'node_failed'
+              AND e.step_name IS NOT NULL AND json_valid(e.data)
+            ORDER BY e.rowid DESC LIMIT 1) k
+      WHERE k.err IS NOT NULL) h
+    WHERE h.repos >= $SHIP_BREAKER_HOST_WIDE_REPOS
+      AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events de
+                      JOIN remote_agent_workflow_runs dr ON dr.id = de.workflow_run_id
+                      WHERE +de.event_type = 'node_completed' AND +de.step_name = h.node
+                        AND de.created_at BETWEEN h.first_at AND h.at
+                        AND dr.workflow_name IN ('archon-ship', 'archon-ship-block'))"
+  if [ "${1:-}" = select ]; then
+    printf '%s' "SELECT h.node || char(9) || substr(replace(replace(h.err, char(10), ' '), char(9), ' '), 1, 500) $from"
+  else
+    printf '%s' "EXISTS (SELECT 1 $from)"
+  fi
+}
+
 # ship_breaker_runs_sql <project> <issue> <since> — the FROM and WHERE that
 # select the issue's archon-ship runs (r) started after <since>, the runs the
 # breaker counts. 2 when an argument would not be safe to interpolate.
@@ -83,7 +141,8 @@ ship_breaker_runs_sql() {
 }
 
 # ship_breaker_rows <project> <issue> [since 'YYYY-MM-DD HH:MM:SS' UTC]
-# Newest first, at most 10: status<TAB>rate_limited(0|1)<TAB>workflow_scope(0|1).
+# Newest first, at most 10:
+# status<TAB>rate_limited(0|1)<TAB>workflow_scope(0|1)<TAB>host_wide(0|1).
 # A completed run whose outcome node printed a placeholder verdict reads failed.
 # The workflow-scope match reads only node and workflow results, where a
 # refused push lands. The agent's own stream (provider_event, tool_called,
@@ -93,9 +152,10 @@ ship_breaker_runs_sql() {
 # Both json_valid guards matter: one malformed node_output would otherwise fail
 # the whole query, and the breaker would refuse every launch.
 ship_breaker_rows() {
-  local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs out
-  local status rate scope verdict
+  local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out
+  local status rate scope host_wide verdict
   runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") || return 2
+  host=$(ship_breaker_host_wide_sql) || return 2
   db=$(ship_breaker_db)
   [ -r "$db" ] || return 2
   out=$(sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
@@ -108,6 +168,7 @@ ship_breaker_rows() {
                 AND (e.data LIKE '%create or update workflow%'
                      OR e.data LIKE '%without \`workflow\` scope%'
                      OR e.data LIKE '%lacks \`workflow\` scope%')),
+      $host,
       (SELECT replace(CASE WHEN instr(s, char(10)) > 0
                            THEN substr(s, 1, instr(s, char(10)) - 1) ELSE s END, char(9), ' ')
        FROM (SELECT CASE WHEN json_valid(o) THEN json_extract(o, '\$.summary') END AS s
@@ -119,22 +180,23 @@ ship_breaker_rows() {
     $runs
     ORDER BY r.started_at DESC
     LIMIT 10;" 2>/dev/null) || return 2
-  while IFS=$'\t' read -r status rate scope verdict; do
+  while IFS=$'\t' read -r status rate scope host_wide verdict; do
     [ -n "$status" ] || continue
     [ "$status" = completed ] && verdict_is_placeholder "$verdict" && status=failed
-    printf '%s\t%s\t%s\n' "$status" "$rate" "$scope"
+    printf '%s\t%s\t%s\t%s\n' "$status" "$rate" "$scope" "$host_wide"
   done <<<"$out"
 }
 
 # ship_breaker_diagnosis <project> <issue> [since] — why the newest counted
 # runs failed, one "- <started_at>: <error>" line each for at most three. The
-# newest runs that are not rate-limited are the ones a trip counted: anything
-# else would have reset the count. The lines go into a public issue comment, so
+# newest runs that are neither rate-limited nor host-wide are the ones a trip
+# counted: anything else would have reset the count. The lines go into a public issue comment, so
 # they pass through ship_breaker_redact first.
 ship_breaker_diagnosis() {
-  local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs out started error
+  local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out started error
   db=$(ship_breaker_db)
-  if runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") && [ -r "$db" ] \
+  if runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") && host=$(ship_breaker_host_wide_sql) \
+     && [ -r "$db" ] \
      && out=$(sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
     SELECT r.started_at,
       (SELECT substr(replace(replace(json_extract(e.data, '\$.error'), char(10), ' '), char(9), ' '), 1, 300)
@@ -145,6 +207,7 @@ ship_breaker_diagnosis() {
     $runs
       AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e
                       WHERE e.workflow_run_id = r.id AND $SHIP_BREAKER_RATE_LIMITED)
+      AND NOT $host
     ORDER BY r.started_at DESC
     LIMIT 3;" 2>/dev/null); then
     while IFS=$'\t' read -r started error; do
@@ -154,6 +217,31 @@ ship_breaker_diagnosis() {
   else
     echo "- the run history could not be read"
   fi
+}
+
+# ship_breaker_host_wide_runs — every host-wide failed ship run on an issue
+# started in the last SHIP_BREAKER_HOST_WIDE_HOURS, rate-limited ones aside
+# (they are not counted anyway), oldest first, one
+# "<node><TAB><error><TAB><project><TAB><issue><TAB><started_at>" line each, the
+# error as ship_breaker_host_wide_sql select prints it. pipeline-health
+# escalates these (check_host_wide_failures). 2 when the DB cannot be read.
+ship_breaker_host_wide_runs() {
+  local db sig
+  sig=$(ship_breaker_host_wide_sql select) || return 2
+  db=$(ship_breaker_db)
+  [ -r "$db" ] || return 2
+  sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
+    SELECT sig, substr(name, instr(name, '/') + 1), substr(user_message, 6), started_at
+    FROM (SELECT ($sig) AS sig, c.name, r.user_message, r.started_at
+          FROM remote_agent_workflow_runs r
+          JOIN remote_agent_codebases c ON c.id = r.codebase_id
+          WHERE r.workflow_name IN ('archon-ship', 'archon-ship-block') AND r.status = 'failed'
+            AND r.user_message LIKE 'fix #%'
+            AND r.started_at > datetime('now', '-$SHIP_BREAKER_HOST_WIDE_HOURS hours')
+            AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e
+                            WHERE e.workflow_run_id = r.id AND $SHIP_BREAKER_RATE_LIMITED))
+    WHERE sig IS NOT NULL
+    ORDER BY started_at;" 2>/dev/null || return 2
 }
 
 # ship_breaker_redact — stdin to stdout with secret-shaped text replaced by
@@ -175,7 +263,8 @@ ship_breaker_redact() {
 # "ok", "workflow-scope" or "failed:<n>".
 ship_breaker_verdict() {
   awk -F'\t' -v max="$SHIP_BREAKER_THRESHOLD" '
-    $1 == "failed" && $2 == 1 { next }          # rate limit: not counted
+    # rate limit, or host-wide (never a refused push): not counted
+    $1 == "failed" && ($2 == 1 || ($4 == 1 && $3 != 1)) { next }
     $1 != "failed" { exit }                     # a success/live run resets
     n == 0 && $3 == 1 { scope = 1; exit }       # newest counted run: no push
     { n++ }
@@ -193,7 +282,7 @@ ship_breaker_verdict() {
 ship_breaker_since_retry() {
   awk -F'\t' '
     NF == 0 { next }                            # no rows: a here-string of ""
-    $1 == "failed" && $2 == 1 { next }
+    $1 == "failed" && ($2 == 1 || ($4 == 1 && $3 != 1)) { next }
     $1 != "failed" { r = "reset"; exit }
     { r = "failed" }
     END { print (r ? r : "pending") }'
@@ -204,7 +293,7 @@ ship_breaker_since_retry() {
 ship_breaker_retry() {
   local project="$1" issue="$2" verdict="$3" since="${4:-}"
   echo "$(date -Is) [ship-breaker] $project: #$issue — circuit would open ($verdict); one diagnose-and-retry run first"
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
+  gh issue comment "$issue" --repo "alexsiri7/$project" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit and host-wide failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
 $(ship_breaker_diagnosis "$project" "$issue" "$since")
 
 If this run fails too, the breaker parks the issue.
@@ -256,7 +345,7 @@ ship_breaker_check() {
     workflow-scope)
       why="its last archon-ship run could not push: the branch changes .github/workflows/**, and GitHub refused the factory token for lack of the Workflows permission. The token should have \"Workflows: Read and write\" (ops/host/archon-user/README.md, step (a)); check it was not regenerated without it. Until then another run cannot push it either: push the change by hand." ;;
     *)
-      why="its last ${verdict#failed:} archon-ship runs all failed (rate-limit failures not counted). ${retried}Read the run logs under .archon-logs/cron-issue-$issue-* before re-queuing." ;;
+      why="its last ${verdict#failed:} archon-ship runs all failed (rate-limit and host-wide failures not counted). ${retried}Read the run logs under .archon-logs/cron-issue-$issue-* before re-queuing." ;;
   esac
   # With Lachesis pickup on (lib/lachesis.sh) labels gate nothing: the park is
   # a question for the author, which labels the issue needs-author so

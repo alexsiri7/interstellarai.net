@@ -340,6 +340,116 @@ outcome_row() {
     [ ! -s "$GH_ARGV" ]
 }
 
+# ── host-wide failures (#342) ────────────────────────────────────────────────
+
+FORGE_ERR="Script node 'forge' failed [exit 1]: forge-check: github.com/REPO: forge metadata failed: no forge plugin claims github.com"
+
+# fail_at <run-id> <codebase> <issue> <minutes ago> <node> <error> — one failed
+# archon-ship run whose <node> failed with <error>, REPO in it replaced by the
+# codebase's name (as the forge check names the repo it checks).
+fail_at() {
+    local name err
+    name=$(sqlite3 "$ARCHON_DB" "SELECT name FROM remote_agent_codebases WHERE id = '$2';")
+    err="${6//REPO/$name}"
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_runs VALUES
+      ('$1', '$2', 'archon-ship', 'fix #$3', 'failed', datetime('now', '-$4 minutes'));
+      INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, step_name, data, created_at)
+      VALUES ('$1', 'node_failed', '$5', json_object('error', '${err//\'/\'\'}'), datetime('now', '-$4 minutes'));"
+}
+
+# complete_at <run-id> <codebase> <issue> <minutes ago> <node> — a completed
+# archon-ship run that passed <node>.
+complete_at() {
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_runs VALUES
+      ('$1', '$2', 'archon-ship', 'fix #$3', 'completed', datetime('now', '-$4 minutes'));
+      INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, step_name, data, created_at)
+      VALUES ('$1', 'node_completed', '$5', '{}', datetime('now', '-$4 minutes'));"
+}
+
+# Three forge failures on testproj #5 and one each in two other repos: from the
+# third repo's failure (40 min ago) on, the signature is host-wide.
+three_repo_outage() {
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_codebases VALUES ('hw2', 'alexsiri7/other2'), ('hw3', 'alexsiri7/other3');"
+    fail_at h1 cb 5 50 forge "$FORGE_ERR"
+    fail_at o2 hw2 7 45 forge "$FORGE_ERR"
+    fail_at o3 hw3 9 40 forge "$FORGE_ERR"
+    fail_at h2 cb 5 30 forge "$FORGE_ERR"
+    fail_at h3 cb 5 10 forge "$FORGE_ERR"
+}
+
+@test "a failure the same node and error hit in three repos is host-wide: not counted, no comment" {
+    three_repo_outage
+    [ "$(ship_breaker_rows testproj 5 | cut -f4 | tr '\n' ' ')" = "1 1 0 " ]
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    [ ! -s "$GH_ARGV" ]
+}
+
+@test "the same error in two repos is not host-wide: it still trips" {
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_codebases VALUES ('hw2', 'alexsiri7/other2');"
+    fail_at h1 cb 5 50 forge "$FORGE_ERR"
+    fail_at o2 hw2 7 45 forge "$FORGE_ERR"
+    fail_at h2 cb 5 30 forge "$FORGE_ERR"
+    fail_at h3 cb 5 10 forge "$FORGE_ERR"
+    [ "$(ship_breaker_rows testproj 5 | ship_breaker_verdict)" = "failed:3" ]
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    grep -qx -- "$SHIP_BREAKER_RETRY_MARKER" "$GH_ARGV"
+}
+
+@test "a ship run that passed the node since the signature first appeared makes it issue-specific" {
+    three_repo_outage
+    complete_at c1 hw2 8 35 forge
+    [ "$(ship_breaker_rows testproj 5 | ship_breaker_verdict)" = "failed:3" ]
+    run ship_breaker_check testproj 5
+    grep -qx -- "$SHIP_BREAKER_RETRY_MARKER" "$GH_ARGV"
+}
+
+@test "host-wide does not hide a refused push" {
+    three_repo_outage
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, data)
+      VALUES ('h3', 'workflow_failed', '{\"error\":\"refusing to allow a Personal Access Token to create or update workflow .github/workflows/ci.yml without \`workflow\` scope\"}');"
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"circuit open (workflow-scope)"* ]]
+    grep -q -- 'issue edit 5' "$GH_ARGV"
+}
+
+@test "the diagnosis quotes only the runs the trip counted, not the host-wide ones" {
+    run_row failed 120 '{"error":"plain one"}'
+    run_row failed 110 '{"error":"plain two"}'
+    run_row failed 100 '{"error":"plain three"}'
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_codebases VALUES ('hw2', 'alexsiri7/other2'), ('hw3', 'alexsiri7/other3');"
+    fail_at o2 hw2 7 45 forge "$FORGE_ERR"
+    fail_at o3 hw3 9 40 forge "$FORGE_ERR"
+    fail_at h2 cb 5 30 forge "$FORGE_ERR"
+    fail_at h3 cb 5 10 forge "$FORGE_ERR"
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    grep -q -- "its last 3 runs all failed (rate-limit and host-wide failures not counted)" "$GH_ARGV"
+    [ "$(grep -c -- '^- .*: plain ' "$GH_ARGV")" -eq 3 ]
+    run ! grep -q 'forge metadata' "$GH_ARGV"
+}
+
+@test "ship_breaker_host_wide_runs lists host-wide runs with project and issue, oldest first, not rate-limited ones" {
+    three_repo_outage
+    fail_at h4 cb 5 5 forge "$FORGE_ERR"
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, data)
+      VALUES ('h4', 'workflow_failed', '{\"error\":\"Claude API error (rate_limit)\"}');"
+    run ship_breaker_host_wide_runs
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 3 ]
+    [ "$(cut -f3,4 <<<"$output" | tr '\t\n' ': ')" = "other3:9 testproj:5 testproj:5 " ]
+    [ "$(cut -f1 <<<"$output" | sort -u)" = forge ]
+    [ "$(cut -f2 <<<"$output" | sort -u)" = "${FORGE_ERR//REPO/<repo>}" ]
+}
+
+@test "ship_breaker_host_wide_runs reports an unreadable run DB" {
+    export ARCHON_DB="$T/missing.db"
+    run ship_breaker_host_wide_runs
+    [ "$status" -eq 2 ]
+}
+
 # ── quota-pause ──────────────────────────────────────────────────────────────
 
 @test "quota: the reset a message names is the first such moment after the error" {
