@@ -650,11 +650,14 @@ swap_live() {
 
 # plugin_cli <args...>: `archon plugin <args>` for the user whose engine runs
 # the factory. The archon user's wrapper has no `plugin` verb, so under
-# ARCHON_RUN_AS=archon this goes through the sudo shape lib/gh-factory.sh uses,
-# with the archon user's own PATH: its archon is the live checkout's CLI.
+# ARCHON_RUN_AS=archon this runs as archon directly, with the confinement the
+# wrapper gives its verbs (no_new_privs, a fresh environment) and archon's own
+# PATH: its archon is the live checkout's CLI. A plugin install runs the
+# plugin's code as archon.
 plugin_cli() {
     if runas_archon; then
-        timeout "$SMOKE_TIMEOUT" sudo -n -u "$ARCHON_AS_USER" env HOME="$ARCHON_USER_HOME" \
+        timeout "$SMOKE_TIMEOUT" sudo -n -u "$ARCHON_AS_USER" setpriv --no-new-privs -- env -i \
+            HOME="$ARCHON_USER_HOME" USER="$ARCHON_AS_USER" LOGNAME="$ARCHON_AS_USER" LANG=C.UTF-8 \
             PATH="$ARCHON_USER_HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin" archon plugin "$@"
     else
         timeout "$SMOKE_TIMEOUT" archon plugin "$@"
@@ -663,16 +666,19 @@ plugin_cli() {
 
 # ensure_plugins <tag>: every REQUIRED_PLUGINS id at <tag>. `update` refuses a
 # plugin that is not installed and `add` one that is, so a refused update
-# naming that is retried as an add.
+# naming that is retried as an add. On failure STEP_LOG is the first failed
+# plugin's log, whatever the later plugins did.
 ensure_plugins() {
-    local tag="$1" id rc=0
+    local tag="$1" id failed_log=""
     for id in $REQUIRED_PLUGINS; do
         run_step "plugin-${id##*/}-$tag" / plugin_cli update "$id@$tag" && continue
         grep -q 'is not installed' "$STEP_LOG" \
             && run_step "plugin-${id##*/}-$tag-add" / plugin_cli add "$id@$tag" && continue
-        rc=1
+        [ -n "$failed_log" ] || failed_log="$STEP_LOG"
     done
-    return "$rc"
+    [ -z "$failed_log" ] && return 0
+    STEP_LOG="$failed_log"
+    return 1
 }
 
 # forge_ready <tag>: the plugins at <tag>, then archon-forge-check, the read-only
@@ -935,7 +941,7 @@ if swap_live "$BRANCH" "$TAG"; then
     ROLLBACK_WHY="could not reach the forge after the swap"
     ROLLBACK_TITLE="forge check failed after swap, rolled back"
     ROLLBACK_DETAIL="$(printf '%s\n\n%s' \
-        "archon-update.sh swapped $LIVE_DIR to $BRANCH ($TAG) and $SERVICE answered healthy, but installing $REQUIRED_PLUGINS at $TAG or running archon-forge-check in $SMOKE_DIR failed. The last step's log, $STEP_LOG on $(hostname):" \
+        "archon-update.sh swapped $LIVE_DIR to $BRANCH ($TAG) and $SERVICE answered healthy, but installing $REQUIRED_PLUGINS at $TAG or running archon-forge-check in $SMOKE_DIR failed. The failing step's log, $STEP_LOG on $(hostname):" \
         "$(step_tail)")"
 fi
 

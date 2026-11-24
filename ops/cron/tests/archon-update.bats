@@ -77,6 +77,7 @@ setup() {
     export STUB_HEALTH_FAIL_VERSION=""   # live VERSION for which the health URL answers 500
     export STUB_FORGE_FAIL_VERSION=""    # live VERSION for which archon-forge-check fails
     export STUB_PLUGIN_NOT_INSTALLED=0   # 1: `archon plugin update` refuses, the plugin is not installed
+    export STUB_PLUGIN_UPDATE_FAIL=""    # glob: `archon plugin update <id@tag>` matching it fails outright
     export STUB_ARCHON_RUNNING=""        # workflow_name of a running run in the listing
     export STUB_ARCHON_RUNS_FAIL=0       # 1: the run listing is unreadable
     export STUB_PGREP_HIT=0
@@ -271,6 +272,10 @@ case "$*" in
     "validate workflows --cwd "*) validate-report "${*##* --cwd }"; exit 1 ;;
     "plugin update "*)
         echo "$*" >> "$ARCHON_ARGV"
+        # shellcheck disable=SC2053
+        if [ -n "$STUB_PLUGIN_UPDATE_FAIL" ] && [[ "$3" == $STUB_PLUGIN_UPDATE_FAIL ]]; then
+            echo "Error: could not fetch $3: network unreachable" >&2; exit 1
+        fi
         if [ "$STUB_PLUGIN_NOT_INSTALLED" = 1 ]; then
             echo "Error: ${3%@*} is not installed. Use: archon plugin add ${3%@*}" >&2; exit 1
         fi
@@ -974,6 +979,31 @@ plugin update coleam00/Archon/plugins/forge-github@v0.10.1" ]
     [ "$(cat "$T/state/archon-update-rolled-back-v0.11.0")" = "$(git -C "$T/origin.git" rev-parse refs/heads/upstream-sync-0.11.0)" ]
 }
 
+@test "a re-pin at the old tag that fails after a forge rollback is named in the ntfy and the issue" {
+    publish_release 0.11.0
+    export STUB_FORGE_FAIL_VERSION=0.11.0 STUB_PLUGIN_UPDATE_FAIL='*@v0.10.1'
+    run "$SCRIPT"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "forge-rolled-back" ]
+    grep -q "^Archon update rolled back | .* and healthy. Re-pinning coleam00/Archon/plugins/forge-github at v0.10.1 failed — see the log. Branch" "$NTFY_LOG"
+    grep -q "(healthy). Re-pinning coleam00/Archon/plugins/forge-github at v0.10.1 failed — see the log." "$GH_ARGV"
+}
+
+@test "with several required plugins, the rollback quotes the plugin that failed, not a later one that passed" {
+    publish_release 0.11.0
+    export ARCHON_UPDATE_REQUIRED_PLUGINS="coleam00/Archon/plugins/forge-github coleam00/Archon/plugins/other"
+    export STUB_PLUGIN_UPDATE_FAIL='*/forge-github@v0.11.0'
+    run "$SCRIPT"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "forge-rolled-back" ]
+    grep -q '^plugin update coleam00/Archon/plugins/other@v0.11.0$' "$ARCHON_ARGV"
+    [ "$(grep -c '^workflow run archon-forge-check ' "$ARCHON_ARGV")" -eq 0 ]
+    grep -q "The failing step's log, $T/logs/archon-update-v0.11.0-plugin-forge-github-v0.11.0.log on" "$GH_ARGV"
+    grep -q 'could not fetch coleam00/Archon/plugins/forge-github@v0.11.0: network unreachable' "$GH_ARGV"
+}
+
 @test "a required plugin not installed yet is added at the engine's tag" {
     publish_release 0.11.0
     export STUB_PLUGIN_NOT_INSTALLED=1
@@ -1003,7 +1033,8 @@ while :; do
 done
 case "$1" in
     */archon-as-archon) shift; exec "$T/bin/archon" "$@" ;;
-    env) shift; exec env "$@" ;;
+    # setpriv --no-new-privs -- env -i: run without -i, the stubs read their env
+    setpriv) shift 5; exec env "$@" ;;
     /usr/bin/systemctl) shift; echo "$*" >> "$SYSTEMCTL_ARGV"; exit 0 ;;
 esac
 echo "sudo stub: unexpected $*" >&2; exit 2
@@ -1012,7 +1043,7 @@ STUB
     run "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx -- "-n -u archon env HOME=$T/archon-home PATH=$T/archon-home/.bun/bin:/usr/local/bin:/usr/bin:/bin archon plugin update coleam00/Archon/plugins/forge-github@v0.11.0" "$T/sudo-argv"
+    grep -qx -- "-n -u archon setpriv --no-new-privs -- env -i HOME=$T/archon-home USER=archon LOGNAME=archon LANG=C.UTF-8 PATH=$T/archon-home/.bun/bin:/usr/local/bin:/usr/bin:/bin archon plugin update coleam00/Archon/plugins/forge-github@v0.11.0" "$T/sudo-argv"
     grep -q -- "^-n -u archon /usr/local/bin/archon-as-archon workflow run archon-forge-check --cwd $T/projects/reli " "$T/sudo-argv"
     [ "$(status_field outcome)" = "updated" ]
 }
