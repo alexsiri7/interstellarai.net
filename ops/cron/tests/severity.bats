@@ -65,6 +65,25 @@ setup() {
     done
 }
 
+# #305's own wording ("has to be rotated") and other passive-voice owner
+# actions stayed tier 2: the modal clause required a bare verb form directly
+# after it, never "be" plus a participle (#305 R1).
+@test "a passive-voice owner-held-secret blocker is tier 3 (#305 R1)" {
+    local text
+    for text in \
+        'Not done: blocked on the owner: Requesty returns 403 Invalid authorization token; the UR_REQUESTY_KEY Worker secret has to be rotated.' \
+        'Not done: blocked on the Worker secret UR_REQUESTY_KEY, which must be rotated.' \
+        'Not done: blocked on the owner: the Worker secret needs to be rotated.' \
+        'blocked on the Doppler secret SENTRY_AUTH_TOKEN, which needs to be set'; do
+        [ "$(severity_tier 1 "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+        [ "$(severity_tier '' "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+    done
+}
+
+@test "a router that rejects (not just rejected/rejecting) a secret is tier 3 (#305 R1)" {
+    [ "$(severity_tier '' "Requesty.ai's router rejects the Cloudflare secret UR_REQUESTY_KEY forwarded by the worker.")" = 3 ]
+}
+
 @test "the floor never lowers a tier" {
     [ "$(severity_tier 3 'GDPR')" = 3 ]
 }

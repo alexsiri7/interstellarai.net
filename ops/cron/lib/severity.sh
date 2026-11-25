@@ -40,21 +40,31 @@ _SEVERITY_SH=1
 # pronoun/"access": a bare object noun after them ("the flaky test", "the merge
 # rights") does not count as the secret (#305 R9).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
-_SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|revoked|unset|wrong|stale|not set)'
+# The modal before the owner action, including the passive "has to be
+# rotated"/"needs to be set" (issue #305's own wording) alongside the bare
+# "must rotate": each may take an optional "be " before the participle, which
+# $act(e?d)? below admits for every verb in _SEVERITY_OWNER_ACT (#305 R1).
+_SEVERITY_OWNER_MODAL='(can|could|must|should|has to|have to|needs? to|needs?|to)'
+_SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|rejects|revoked|unset|wrong|stale|not set)'
 _SEVERITY_WORD='[^ .;:!?]+'
 _SEVERITY_OWNER_END="(\$|[,.;:!?)]| (it|them|access))"
 _SEVERITY_OWNER_ONLY="only (the )?(owner|maintainer) (holds?|owns?|controls?|knows?$_SEVERITY_OWNER_END|has(\$|[,.;:!?)]| (access|it|them))|($_SEVERITY_WORD ){0,2}($_SEVERITY_OWNER_ACT|(can|could) (access|see|view|retrieve|fix|supply|change)$_SEVERITY_OWNER_END))"
 _severity_owner_held() {
-  local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
+  local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD modal=$_SEVERITY_OWNER_MODAL
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
-    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|$_SEVERITY_OWNER_ONLY)"
+    "($1),?( $w){0,6} ($bad|$modal (be )?$act(e?d)?|$_SEVERITY_OWNER_ONLY)"
 }
+# Where an owner-held secret lives, reused by lib/settle-ship-outcome.sh (#305
+# R2) to find the variable name next to it when the sentence that names the
+# owner action does not also name the variable.
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_LOCATION_RE='(worker|wrangler|cloudflare|doppler|github|actions|repository|repo|deployment|environment|production|prod) secrets?'
 mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
     'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' \
     'secret rotation' \
     'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
-  _severity_owner_held '(worker|wrangler|cloudflare|doppler|github|actions|repository|repo|deployment|environment|production|prod) secrets?'
+  _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
   _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'

@@ -60,11 +60,13 @@ FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening
 # error that came back again "because" the fix never shipped is still the
 # error. A bare check-noun subject needs its own benign result word ("the
 # health check came back" alone, with no result, names the error returning,
-# not its result) and a negated "come back" is never a recurrence (#305 R10,
-# R11).
+# not its result) and a negated recurrence verb (come back, recur, happen/
+# fail/crash/occur/break again, resurface, reappear) is never a recurrence
+# (#305 R3, R10, R11).
 _FC_CHECK='\b(rerun|re-run|run|retry|test|check|health ?check|lookup|query|search|probe|request|response|result|build|job|ci|pipeline|workflow)s?'
 _FC_BENIGN_RESULT='(green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?|as [a-z]+|with no [a-z]+|[0-9]{3})'
-FC_RECURRING_BENIGN_RE="(not|n.t|never|no longer) (come|came|comes|coming) back( \\w+)?|(came|comes|coming|come) back $_FC_BENIGN_RESULT|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because"
+_FC_NEG='(not|n.t|never|no longer|nothing)'
+FC_RECURRING_BENIGN_RE="$_FC_NEG (come|came|comes|coming) back( \\w+)?|(came|comes|coming|come) back $_FC_BENIGN_RESULT|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because|$_FC_NEG recur(s|red)([^a-z]|\$)|$_FC_NEG (happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|$_FC_NEG resurfac(e|es|ed|ing)|$_FC_NEG reappear(s|ed|ing)?"
 # A check or run that came back failing: the error, whatever it came back as.
 FC_RECURRING_RESULT_RE='(came|comes|coming|come) back (failing|failed|red|broken|erroring|with (the same |new )?(errors?|failures?|500s?))'
 

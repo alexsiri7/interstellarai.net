@@ -729,7 +729,9 @@ suggested_action() {
 
 # no_precedent_close — true when the verdict says the error still recurs, or
 # rests on a precedent whose refs GitHub does not confirm: one closed as a
-# duplicate (its original may be this issue), or one whose lookup failed.
+# duplicate (its original may be this issue), one GitHub still shows open (an
+# issue or a PR that may yet land, the same exclusion the automatic precedent
+# close above applies via fc_refs_settled, #305 R4), or one whose lookup failed.
 no_precedent_close() {
   local ref
   fc_still_recurring "$verdict_block" && return 0
@@ -737,7 +739,7 @@ no_precedent_close() {
   lookup_ref_kinds
   [ "$all_refs_known" = 1 ] || return 0
   for ref in "${refs[@]}"; do
-    [ "${kind[$ref]:-}" = closed-duplicate ] && return 0
+    case "${kind[$ref]:-}" in closed-duplicate|open-issue|pr) return 0 ;; esac
   done
   return 1
 }
@@ -863,12 +865,22 @@ question="archon-ship finished on #$issue without a PR, and GitHub does not conf
 [ -n "$closed_refs" ] \
   && question="archon-ship finished on #$issue without a PR. Its verdict names closed issue ${closed_refs}: if #$issue duplicates it, close #$issue as a duplicate; otherwise answer this question to let the factory run it again."
 # A blocker on an owner-held secret (#305) names the variables the verdict
-# gives in the sentences that name the secret, when it gives any.
+# gives in the sentences that name the secret, when it gives any; otherwise
+# (R2) a variable the verdict names next to where the secret lives (a Worker,
+# Doppler or Actions secret, in either order), since the owner action and the
+# variable routinely land in different sentences and the first pass then sees
+# none.
 if [[ "$verdict" == "Not done: blocked on "* ]] \
     && grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block"$'\n'"$title"; then
   secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
     | grep -iwE "$SEVERITY_SECRET_RE" | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' \
     | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
+  if [ -z "$secret_names" ]; then
+    secret_word='[^ .;:!?]+' secret_gap="( $secret_word){0,2}"
+    secret_names=$({ grep -oiE "$SEVERITY_SECRET_LOCATION_RE,?${secret_gap} $secret_word" <<<"$verdict_block"
+                      grep -oiE "$secret_word,?${secret_gap} $SEVERITY_SECRET_LOCATION_RE" <<<"$verdict_block"; } \
+      | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
+  fi
   question="archon-ship finished on #$issue without a PR: its verdict says it waits on a secret or credential only the owner can set${secret_names:+ (${secret_names})}. Set or rotate it, then answer this question to let the factory run it again, or close the issue."
 fi
 if lachesis_pickup_enabled; then

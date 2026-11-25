@@ -1779,7 +1779,13 @@ LOG
             'duplicate of #8; the error has not come back since the fix' \
             "duplicate of #8; the error hasn't come back since the fix" \
             'duplicate of #8; the crash did not come back after the fix' \
-            'duplicate of #8; the rerun did not come back failing'; do
+            'duplicate of #8; the rerun did not come back failing' \
+            'duplicate of #8; the Sentry issue has not recurred since the fix shipped' \
+            'duplicate of #8; it never recurred after the fix' \
+            'duplicate of #8; it has not happened again since' \
+            'duplicate of #8; nothing failed again' \
+            'duplicate of #8; the error did not reappear' \
+            'duplicate of #8; the 500s have stopped and have not resurfaced'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: %s.\nReport: /x\n' "$benign" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
@@ -1789,15 +1795,20 @@ LOG
 }
 
 # A close default taken after two days, or a tier-1 close, would close on the
-# precedent the reason closes above refuse.
+# precedent the reason closes above refuse. Also vetoed: a precedent close
+# where another cited ref is still open (an issue or a PR GitHub has not
+# confirmed is settled), the same exclusion the automatic precedent close
+# applies via fc_refs_settled (#305 R4).
 @test "tiers: a still-recurring error or a duplicate-closed ref is offered no close default (#305)" {
     lachesis_on
     ref 8 closed-issue
     ref 490 closed-duplicate
+    ref 20 open-issue
     local verdict
     for verdict in 'No delivery needed: duplicate of #8; the crash keeps firing in Sentry.' \
             'No delivery needed: duplicate of #490.' \
-            'No work owed in this repository: the crash in the upstream SDK keeps firing, as in #8.'; do
+            'No work owed in this repository: the crash in the upstream SDK keeps firing, as in #8.' \
+            'No work owed in this repository: duplicate of #8 (closed); #20 is also still open, tracking the same report.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
         run "$SCRIPT" testproj 491 "$RUN_LOG"
@@ -1862,6 +1873,24 @@ LOG
     assert_parked 9
     grep -q '^ask_question .*names closed issue #8' "$LACHESIS_ARGV"
     ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
+}
+
+# The owner action and the variable routinely land in different sentences
+# (the real un-reminder #491 verdicts, 2026-11-12): the sentence naming the
+# variable says only where it lives, with no owner-action/incident clause of
+# its own, so the first pass (which reads only sentences matching
+# SEVERITY_SECRET_RE) finds no name. The fallback names it anyway, by where it
+# lives, and does not pick up an unrelated secret named elsewhere (#305 R2).
+@test "reason: the owner-secret question falls back to a variable named next to where the secret lives, in a different sentence (#305 R2)" {
+    lachesis_on
+    printf 'Not done: blocked on the owner: the app also reads SENTRY_DSN for crash reporting. It is built unconditionally from the Cloudflare Worker secret UR_REQUESTY_KEY. No in-repo change can rotate or verify a third-party credential.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    # The context field quotes the verdict verbatim (so SENTRY_DSN is expected
+    # there); only the question's own naming must not also list it.
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" \
+      | jq -e '.question == "archon-ship finished on #9 without a PR: its verdict says it waits on a secret or credential only the owner can set (UR_REQUESTY_KEY). Set or rotate it, then answer this question to let the factory run it again, or close the issue."'
 }
 
 # PR #310 review: each owner-held-secret clause's own words, in a sentence
