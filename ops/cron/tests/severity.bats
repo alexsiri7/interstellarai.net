@@ -57,7 +57,9 @@ setup() {
         'blocked on a secret only the owner can retrieve' 'blocked on a secret only the owner can reset' \
         'the upstream API key is rejected by the provider' \
         'an invalid third-party API key' \
-        'configure the secrets manager access for the deploy'; do
+        'configure the secrets manager access for the deploy' \
+        'blocked on the third-party account only the owner has' \
+        'blocked on the upstream API key only the owner holds'; do
         [ "$(severity_tier 1 "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
         [ "$(severity_tier '' "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
     done
@@ -79,7 +81,14 @@ setup() {
             'the credentials check passed and only the maintainer can merge the fix' \
             'the secrets manager stores them correctly, and only the maintainer can merge this' \
             'the credentials check passed; only the owner has to merge it' \
-            'the secrets check passed and only the maintainer merges the fix'; do
+            'the secrets check passed and only the maintainer merges the fix' \
+            'the credentials check passed and only the owner can fix the flaky test' \
+            'the credentials check passed and only the maintainer can change the branch protection' \
+            'the credentials check passed and only the owner can see the deploy logs' \
+            'the secrets check passed and only the maintainer can view the CI dashboard' \
+            'the credentials check passed and only the maintainer can supply a review' \
+            'the secrets scan passed, only the owner knows why the test flakes' \
+            'the credentials check passed and only the owner has the merge rights'; do
         [ "$(severity_tier 1 "$text")" = 1 ] || { echo "raised: $text"; return 1; }
     done
 }

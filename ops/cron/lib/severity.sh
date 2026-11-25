@@ -34,10 +34,16 @@ _SEVERITY_SH=1
 # close. "Only the owner" counts when the owner alone acts on the secret or has
 # it ("only the owner has", "can access"), not when the owner merges something
 # beside it ("only the maintainer can merge", "only the owner has to merge").
+# The access/possession verbs ("knows", "has", "can fix/see/view/supply/
+# change") take an arbitrary object in ordinary English ("only the owner can
+# fix the flaky test"), so each is admitted only at a clause end or before a
+# pronoun/"access": a bare object noun after them ("the flaky test", "the merge
+# rights") does not count as the secret (#305 R9).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 _SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|revoked|unset|wrong|stale|not set)'
 _SEVERITY_WORD='[^ .;:!?]+'
-_SEVERITY_OWNER_ONLY="only (the )?(owner|maintainer) (holds?|owns?|controls?|knows?|has(\$|[,.;:!?)]| (access|it|them|the|that|this|those|its|their|a|an))|($_SEVERITY_WORD ){0,2}($_SEVERITY_OWNER_ACT|(can|could) (access|see|view|retrieve|fix|supply|change)))"
+_SEVERITY_OWNER_END="(\$|[,.;:!?)]| (it|them|access))"
+_SEVERITY_OWNER_ONLY="only (the )?(owner|maintainer) (holds?|owns?|controls?|knows?$_SEVERITY_OWNER_END|has(\$|[,.;:!?)]| (access|it|them))|($_SEVERITY_WORD ){0,2}($_SEVERITY_OWNER_ACT|(can|could) (access|see|view|retrieve|fix|supply|change)$_SEVERITY_OWNER_END))"
 _severity_owner_held() {
   local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \

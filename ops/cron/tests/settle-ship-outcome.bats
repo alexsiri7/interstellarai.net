@@ -1755,7 +1755,10 @@ LOG
             'the deploy failed again overnight' 'the sync came back failing after the merge' \
             'the bugs come back every release' 'the error has come back since the fix' \
             'the 500s have come back' 'the crash happened again just because the fix was never deployed' \
-            'the build came back failing'; do
+            'the build came back failing' \
+            'the flaky test came back' 'the flaky test came back on Monday' \
+            'the failing CI job came back after the merge' 'the timeout in the health check came back' \
+            'the 500 response came back' 'the same 500 response came back'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: duplicate of #8; %s.\nReport: /x\n' "$recurs" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
@@ -1772,7 +1775,11 @@ LOG
             'duplicate of #8; the menu reappears correctly after the fix' \
             'false positive as in #8: the test failed again only because the runner was offline' \
             'same as #8: the rerun came back with no errors' 'duplicate of #8; the lookup came back as closed' \
-            'false positive as in #8: the health check came back 200'; do
+            'false positive as in #8: the health check came back 200' \
+            'duplicate of #8; the error has not come back since the fix' \
+            "duplicate of #8; the error hasn't come back since the fix" \
+            'duplicate of #8; the crash did not come back after the fix' \
+            'duplicate of #8; the rerun did not come back failing'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: %s.\nReport: /x\n' "$benign" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
