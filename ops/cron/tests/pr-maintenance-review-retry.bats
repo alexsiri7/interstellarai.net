@@ -97,11 +97,18 @@ pr_in() { # pr_in <number> <branch> <mergeStateStatus> [draft] — pr with anoth
 }
 
 report() { # report <number> <reviewed sha> <verdict line> [login] — the PR's one review report
-    jq -nc --arg sha "$2" --arg v "$3" --arg u "${4:-alexsiri7}" --arg n "$1" \
-      '[{user: {login: $u, type: "User"}, updated_at: "2026-11-14T20:26:34Z",
-         html_url: ("https://github.com/alexsiri7/proj/pull/" + $n + "#issuecomment-9"),
+    rm -f "$GH_COMMENTS_DIR/issues-$1-comments.json"
+    add_report "$1" "$2" "$3" 2026-11-14T20:26:34Z 9 "${4:-alexsiri7}"
+}
+
+add_report() { # add_report <number> <reviewed sha> <verdict line> <updated_at> <comment id> [login] — one more
+    local f="$GH_COMMENTS_DIR/issues-$1-comments.json"
+    [ -f "$f" ] || echo '[]' > "$f"
+    jq -c --arg sha "$2" --arg v "$3" --arg at "$4" --arg id "$5" --arg u "${6:-alexsiri7}" --arg n "$1" \
+      '. + [{user: {login: $u, type: "User"}, updated_at: $at,
+         html_url: ("https://github.com/alexsiri7/proj/pull/" + $n + "#issuecomment-" + $id),
          body: ("<!-- archon-review-report -->\nReviewed commit: `" + $sha + "`\n" + $v + "\n\n# Review report\n")}]' \
-      > "$GH_COMMENTS_DIR/issues-$1-comments.json"
+      "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 
 wt() { mkdir -p "$T/wt/$1"; printf '%s' "$T/wt/$1"; }
@@ -264,8 +271,8 @@ classify() { # classify <error or "null"> — print the class of one failed run
     GH_COMMENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
     [[ "$output" == *"not retrying failed run run-361: its comments could not be read"* ]]
     # A live run in the same worktree.
-    ARCHON_LIVE_RUNS=$(jq -nc --arg wp "$T/wt/archon/task-a" '{runs:[{id:"live-1",workflow_name:"archon-assist",status:"running",user_message:"x",working_path:$wp,metadata:{}}],total:1}')
-    ARCHON_LIVE_RUNS="$ARCHON_LIVE_RUNS" run "$CRON_DIR/pr-maintenance-cron.sh"
+    ARCHON_LIVE_RUNS=$(jq -nc --arg wp "$T/wt/archon/task-a" '{runs:[{id:"live-1",workflow_name:"archon-assist",status:"running",user_message:"x",working_path:$wp,metadata:{}}],total:1}') \
+        run "$CRON_DIR/pr-maintenance-cron.sh"
     [[ "$output" == *"not retrying failed run run-361: a live archon run holds its worktree"* ]]
     # Hold label.
     GH_PR_LIST="[$(pr 361 archon/task-a | jq -c '.labels = [{"name":"hold"}]')]" run "$CRON_DIR/pr-maintenance-cron.sh"
@@ -303,16 +310,19 @@ classify() { # classify <error or "null"> — print the class of one failed run
 
 # ── deadline marks (lib/deadlines.sh) ────────────────────────────────────────
 
-@test "a PR the retry cannot help is marked failed-run; a transient hold is not" {
-    export GH_PR_LIST="[$(pr 361 archon/task-a), $(pr 362 archon/task-b)]"
-    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "DAG workflow 'archon-ship-block' completed with failures: 'outcome': x")" "$(run_obj run-362 archon/task-b "$ROUTE_ERR")")
+@test "a PR the retry cannot help is marked failed-run; a live run's is not" {
+    export GH_PR_LIST="[$(pr 361 archon/task-a), $(pr 362 archon/task-b), $(pr 363 archon/task-c)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "DAG workflow 'archon-ship-block' completed with failures: 'outcome': x")" "$(run_obj run-362 archon/task-b "$ROUTE_ERR")" \
+        "$(run_obj run-363 archon/task-c "Process terminated (SIGTERM)")")
+    ARCHON_LIVE_RUNS=$(jq -nc --arg wp "$T/wt/archon/task-c" '{runs:[{id:"live-1",workflow_name:"archon-assist",status:"running",user_message:"x",working_path:$wp,metadata:{}}],total:1}')
     GH_CHECKS='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE"}]}' run "$CRON_DIR/pr-maintenance-cron.sh"
     local d="$HOME/.archon/state/deadlines"
     grep -q '^reason=left by failed archon run run-361, its failure is not review-stage only$' "$d/failed-run--proj--361"
     grep -q '^sha=sha361$' "$d/failed-run--proj--361"
     grep -q '^branch=archon/task-a$' "$d/failed-run--proj--361"
-    # Red checks clear on their own: no clock.
-    [ ! -e "$d/failed-run--proj--362" ]
+    # Phase 2 pushes nothing to a failed run's branch, so red checks are parked too.
+    grep -q '^reason=left by failed archon run run-362, its checks are not all green$' "$d/failed-run--proj--362"
+    [ ! -e "$d/failed-run--proj--363" ]
 }
 
 @test "after this tick's retry the loop still marks the PRs behind it" {
@@ -361,6 +371,7 @@ classify() { # classify <error or "null"> — print the class of one failed run
     report 361 sha361 "Verdict: ready"
     report 362 sha362 "**Verdict:** ready"
     run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #362 — left by failed run run-362, but reviewed ready"* ]]
     [[ "$output" == *"PR #361 — left by failed run run-361, but reviewed ready at sha361 with green checks — releasing it to merge like any other PR"* ]]
     [ "$(cat "$HOME/.archon/state/pr-maintenance/proj-361.failed-run-released")" = run-361 ]
     gh_called '^pr ready 361'
@@ -377,7 +388,7 @@ classify() { # classify <error or "null"> — print the class of one failed run
 @test "a failed run's PR not reviewed ready at its very head, or not green, is never released" {
     ARCHON_OPEN_RUNS=$(runs "$(run_obj run-362 archon/task-b "Process terminated (SIGTERM)")")
     export GH_PR_LIST="[$(pr_in 362 archon/task-b CLEAN)]"
-    for v in "older:Verdict: ready" "sha362:Verdict: not ready" "sha362:Verdict: ready, with notes" "sha362:ready: true"; do
+    for v in "older:Verdict: ready" "sha362:Verdict: not ready" "sha362:Verdict: ready, with notes" "sha362:ready: false"; do
         report 362 "${v%%:*}" "${v#*:}"
         run "$CRON_DIR/pr-maintenance-cron.sh"
         gh_not_called '^pr merge'
@@ -392,6 +403,34 @@ classify() { # classify <error or "null"> — print the class of one failed run
     gh_not_called '^pr merge'
     [ ! -e "$HOME/.archon/state/pr-maintenance/proj-362.failed-run-released" ]
     [[ "$output" == *"PR #362 (archon/task-b) was left by failed archon run run-362 — not promoting or merging it"* ]]
+}
+
+@test "a legacy report with no Verdict line releases on ready: true, as the review-not-ready mark reads it" {
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-362 archon/task-b "Process terminated (SIGTERM)")")
+    export GH_PR_LIST="[$(pr_in 362 archon/task-b CLEAN)]"
+    report 362 sha362 "ready: true"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 362 '
+    gh_not_called '^pr close'
+}
+
+@test "the newest trusted report decides the release, whichever order the comments come in" {
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-362 archon/task-b "Process terminated (SIGTERM)")")
+    export GH_PR_LIST="[$(pr_in 362 archon/task-b CLEAN)]"
+    # A newer not ready report listed first outweighs an older ready one.
+    add_report 362 sha362 "Verdict: not ready" 2026-11-15T10:00:00Z 2
+    add_report 362 sha362 "Verdict: ready" 2026-11-14T10:00:00Z 1
+    FAILED_RUN_CLOSE_SECONDS=0 run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_not_called '^pr merge'
+    gh_called '^pr close 362 .*issuecomment-2\.'
+    # A newer ready report listed last outweighs an older not ready one.
+    : > "$STUB_GH_ARGV"
+    rm "$GH_COMMENTS_DIR/issues-362-comments.json"
+    add_report 362 sha362 "Verdict: not ready" 2026-11-14T10:00:00Z 1
+    add_report 362 sha362 "Verdict: ready" 2026-11-15T10:00:00Z 2
+    FAILED_RUN_CLOSE_SECONDS=0 run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 362 '
+    gh_not_called '^pr close'
 }
 
 # ── close: parked and not ready at its head (#331) ───────────────────────────
@@ -409,10 +448,38 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     tick $((6 * 3600))
     gh_called "^pr close 361 --comment Closing this PR: failed archon run run-361 left it behind \(its failure is not review-stage only\), and it is not reviewed ready at its head sha361\. A fresh run redoes the work; the next run must address the blocking findings in the last review: https://github.com/alexsiri7/proj/pull/361#issuecomment-9\."
     grep -q '^<!-- lachesis:automated -->$' "$STUB_GH_ARGV"
-    gh_called '^issue edit 1 --repo alexsiri7/proj --remove-label archon:in-progress$'
+    # Lachesis pickup is off: the label scan finds only archon:queued.
+    gh_called '^issue edit 1 --repo alexsiri7/proj --remove-label archon:in-progress --add-label archon:queued$'
     [ "$(grep -c '^issue comment 1 --repo alexsiri7/proj --body PR #361 was orphaned by failed archon run run-361' "$STUB_GH_ARGV")" -eq 1 ]
+    gh_called 'Released archon:in-progress: Re-queued as archon:queued\.$' 
     [[ "$output" == *"closed PR #361, left by failed archon run run-361"* ]]
     gh_not_called '^pr merge'
+}
+
+@test "with Lachesis pickup on, a closed PR's issue is only released, for next_issue" {
+    export GH_PR_LIST="[$(pr 361 archon/task-a)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "Process terminated (SIGTERM)")")
+    export LACHESIS_FLAG_TEST=1 LACHESIS_PICKUP_FLAG="$T/lachesis-pickup"
+    echo LACHESIS_PICKUP=on > "$LACHESIS_PICKUP_FLAG"
+    FAILED_RUN_CLOSE_SECONDS=0 run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^issue edit 1 --repo alexsiri7/proj --remove-label archon:in-progress$'
+    gh_called 'Released archon:in-progress: Lachesis next_issue decides when it runs again\.$'
+}
+
+@test "a live run on the branch keeps a parked PR open, however long it has been parked" {
+    export GH_PR_LIST="[$(pr 362 archon/task-b)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-362 archon/task-b "$ROUTE_ERR")")
+    mkdir -p "$HOME/.archon/state/pr-maintenance"
+    echo 2 > "$HOME/.archon/state/pr-maintenance/proj-362.review-retries"
+    tick 0
+    # An operator resumed the run by hand after it sat parked past the grace.
+    ARCHON_LIVE_RUNS=$(jq -nc --arg wp "$T/wt/archon/task-b" '{runs:[{id:"run-362",workflow_name:"archon-ship-block",status:"running",user_message:"fix #1",working_path:$wp,metadata:{}}],total:1}') \
+        tick $((7 * 3600))
+    gh_not_called '^pr close'
+    gh_not_called '^issue '
+    [[ "$output" == *"not retrying failed run run-362: a live archon run holds its worktree"* ]]
+    tick $((8 * 3600))
+    gh_called '^pr close 362 .*\(out of review retries \(2/2\)\)'
 }
 
 @test "a parked PR with no review is closed saying so, and one out of retries closes too" {
@@ -427,7 +494,7 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     gh_called '^pr close 362 --comment .*\(out of review retries \(2/2\)\).*issuecomment-9'
 }
 
-@test "no close under the grace, on unreadable comments, ready at its head but red, or with retries left" {
+@test "no close under the grace, on unreadable comments, or ready at its head but red; red with retries left closes" {
     ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "Process terminated (SIGTERM)")" "$(run_obj run-362 archon/task-b "Process terminated (SIGTERM)")" \
         "$(run_obj run-363 archon/task-c "$ROUTE_ERR")" "$(run_obj run-364 archon/task-d "Process terminated (SIGTERM)")")
     export GH_PR_LIST="[$(pr 361 archon/task-a), $(pr 362 archon/task-b), $(pr 363 archon/task-c), $(pr 364 archon/task-d)]"
@@ -437,10 +504,11 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     GH_COMMENTS_FAIL=1 GH_CHECKS='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE"}]}' tick $((6 * 3600))
     gh_not_called '^pr close'
     GH_CHECKS='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE"}]}' tick $((6 * 3600))
-    # 361 (no review, parked) closes; 362 is ready at its head but red, 363 still has retries.
+    # 361 (no review, parked) closes; 362 is ready at its head but red.
     gh_called '^pr close 361 '
     gh_not_called '^pr close 362 '
-    gh_not_called '^pr close 363 '
+    # 363 still has retries, but nothing will turn its checks green.
+    gh_called '^pr close 363 .*\(its checks are not all green\)'
     # A stranger in the thread does not keep a parked, not ready PR open: nothing reads it.
     gh_called '^pr close 364 '
     [ -f "$HOME/.archon/state/deadlines/failed-run--proj--362" ]

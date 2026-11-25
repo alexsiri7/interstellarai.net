@@ -52,6 +52,8 @@ source "$SCRIPT_DIR/lib/deadlines.sh"
 source "$SCRIPT_DIR/lib/held-review.sh"
 # shellcheck source=lib/merge-precondition.sh
 source "$SCRIPT_DIR/lib/merge-precondition.sh"
+# shellcheck source=lib/lachesis.sh
+source "$SCRIPT_DIR/lib/lachesis.sh"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 LOG_PREFIX="[pr-maintenance]"
 # Same directory the crontab sends this script's own log to; survives a reboot
@@ -362,11 +364,18 @@ review_retries() {
 # review_retry_blocked <number> <headRefName> <run_id> <class> — print why the
 # failed run that left this PR may not be resumed for another review pass, or
 # nothing (exit 1) when it may. Every check fails closed. The caller has already
-# required a readable failed-run listing and run snapshot. A reason that will
-# not clear on its own starts "parked:", one that is the PR's untrusted thread
-# "untrusted:"; lib/deadlines.sh puts a clock on both.
+# required a readable failed-run listing and run snapshot. A reason no live
+# run is working on, which this loop's retry cannot clear, starts "parked:",
+# one that is the PR's untrusted thread "untrusted:"; lib/deadlines.sh puts a
+# clock on both, and a parked PR may be closed.
 review_retry_blocked() {
   local pr="$1" head="$2" run="$3" wt n rc=0
+  wt=$(archon_failed_run_path "$run")
+  # Belt and braces: the run snapshot and the failed listing are two reads.
+  # First, so no reason below (a parked one closes the PR) holds under a live run.
+  if archon_branch_running_run "$head" >/dev/null || archon_worktree_active "$wt"; then
+    echo "a live archon run holds its worktree"; return 0
+  fi
   case "$4" in
     review|review-infra) retry_budget "$4" ;;
     *) echo "parked: its failure is not review-stage only"; return 0 ;;
@@ -375,16 +384,12 @@ review_retry_blocked() {
   if [ "$n" -ge "$RETRY_MAX" ]; then
     echo "parked: out of $RETRY_KIND retries ($n/$RETRY_MAX)"; return 0
   fi
-  wt=$(archon_failed_run_path "$run")
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
     echo "parked: its worktree ${wt:-(unknown)} is gone"; return 0
   fi
-  # Belt and braces: the run snapshot and the failed listing are two reads.
-  if archon_branch_running_run "$head" >/dev/null || archon_worktree_active "$wt"; then
-    echo "a live archon run holds its worktree"; return 0
-  fi
+  # Parked: nothing else pushes to a failed run's branch (Phase 2 skips it).
   if ! pr_checks_green "$pr"; then
-    echo "its checks are not all green"; return 0
+    echo "parked: its checks are not all green"; return 0
   fi
   # The resumed review reads the PR thread.
   trust_comments_ok "$PROJECT" pr "$pr" || rc=$?
@@ -415,7 +420,7 @@ head_unchanged_for() {
 # comments cannot be read. Given a head, also exit 1 unless the report's
 # "Reviewed commit:" is that head: a report on an earlier head is stale.
 review_not_ready_action() {
-  local rows login type b64 body action verdict reviewed
+  local rows login type b64 body action reviewed
   rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
     --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 1
@@ -429,14 +434,7 @@ review_not_ready_action() {
         | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
       [ "$reviewed" = "$2" ] || return 1
     fi
-    # The report's own "Verdict:" line decides; only a report without one
-    # falls back to its "ready: false".
-    verdict=$(printf '%s\n' "$body" | grep -iE -m1 '^verdict:' || true)
-    if [ -n "$verdict" ]; then
-      printf '%s' "$verdict" | grep -qiE '^verdict: *not ready' || return 1
-    else
-      printf '%s\n' "$body" | grep -qiE 'ready: *false' || return 1
-    fi
+    [ "$(report_verdict "$body")" = not-ready ] || return 1
     action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
       | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
     case "$action" in
@@ -447,12 +445,28 @@ review_not_ready_action() {
   return 1
 }
 
-# latest_review_report <number> — print "<reviewed sha>\t<ready|not-ready>\t<url>"
+# report_verdict <body> — ready, not-ready or unknown, for a review report
+# body with its markdown emphasis stripped. The report's own "Verdict:" line
+# decides ("Verdict: ready" exactly, or "Verdict: not ready ..."); only a
+# report without one falls back to its "ready: true|false".
+report_verdict() {
+  local verdict
+  verdict=$(printf '%s\n' "$1" | grep -iE -m1 '^verdict:' || true)
+  if [ -n "$verdict" ]; then
+    if printf '%s' "$verdict" | grep -qiE '^verdict: *ready[[:space:]]*$'; then echo ready
+    elif printf '%s' "$verdict" | grep -qiE '^verdict: *not ready'; then echo not-ready
+    else echo unknown; fi
+  elif printf '%s\n' "$1" | grep -qiE 'ready: *false'; then echo not-ready
+  elif printf '%s\n' "$1" | grep -qiE 'ready: *true'; then echo ready
+  else echo unknown; fi
+}
+
+# latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>"
 # for the PR's newest trusted review report, chosen as review_not_ready_action
-# chooses it. Only a "Verdict:" line reading exactly "Verdict: ready" is ready.
-# Exit 1 when there is none, 2 when the comments cannot be read.
+# chooses it; the verdict is report_verdict's. Exit 1 when there is none, 2
+# when the comments cannot be read.
 latest_review_report() {
-  local rows login type url b64 body reviewed verdict=not-ready
+  local rows login type url b64 body reviewed
   rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
     --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 2
@@ -462,11 +476,8 @@ latest_review_report() {
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
     reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
       | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-    if printf '%s\n' "$body" | grep -iE -m1 '^verdict:' | grep -qiE '^verdict: *ready[[:space:]]*$'; then
-      verdict=ready
-    fi
     # "-" for a report naming no commit: read's tab IFS would drop an empty field.
-    printf '%s\t%s\t%s\n' "${reviewed:--}" "$verdict" "$url"
+    printf '%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url"
     return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
@@ -474,8 +485,8 @@ latest_review_report() {
 
 # close_failed_run_pr <number> <run_id> <reason> <sha> <body> <report url> —
 # close a PR a failed run left parked and not reviewed ready at its head, and
-# release the issue it closes (archon:in-progress off, one comment) so Lachesis
-# offers it to a fresh run. The branch stays. Exit 1 when the close failed.
+# release the issue it closes for a fresh run (lachesis_release_issue, one
+# comment). The branch stays. Exit 1 when the close failed.
 close_failed_run_pr() {
   local pr="$1" run="$2" reason="$3" sha="$4" issue pointer
   if [ -n "$6" ]; then
@@ -492,9 +503,9 @@ close_failed_run_pr() {
   log "$PROJECT: closed PR #$pr, left by failed archon run $run ($reason) and not reviewed ready at ${sha:0:7}"
   issue=$(pr_closing_issue "$5")
   [ -n "$issue" ] || return 0
-  gh issue edit "$issue" --repo "alexsiri7/$PROJECT" --remove-label "archon:in-progress" >/dev/null 2>&1 \
-    || log "$PROJECT: #$issue — could not remove archon:in-progress after closing PR #$pr"
-  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. Released archon:in-progress: Lachesis next_issue decides when it runs again.
+  lachesis_release_issue "alexsiri7/$PROJECT" "$issue" \
+    || log "$PROJECT: #$issue — could not release it for a fresh run after closing PR #$pr"
+  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. Released archon:in-progress: $requeue_note
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"

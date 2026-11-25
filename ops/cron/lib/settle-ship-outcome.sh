@@ -215,20 +215,6 @@ ref_hold_state() {
   esac
 }
 
-# release_for_rerun — drops archon:in-progress so the issue runs again (with
-# pickup off, re-queued as archon:queued) and sets requeue_note to say how;
-# false when GitHub refused the edit.
-requeue_note=""
-release_for_rerun() {
-  local -a relabel=(--remove-label "archon:in-progress")
-  requeue_note="Lachesis next_issue decides when it runs again."
-  if ! lachesis_pickup_enabled; then
-    relabel+=(--add-label "archon:queued")
-    requeue_note="Re-queued as archon:queued."
-  fi
-  gh issue edit "$issue" --repo "$repo" "${relabel[@]}" >/dev/null 2>&1
-}
-
 # comments_carry <ERE> — true when a comment on the issue matches, or when its
 # comments cannot be read.
 comments_carry() {
@@ -273,7 +259,7 @@ release_if_stale() {
     return
   fi
 
-  if ! release_for_rerun; then
+  if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
     exit 1
   fi
@@ -549,7 +535,7 @@ settle_split() {
   fi
   if grep -qF '<!-- archon-settle-split: ' <<<"$bodies"; then
     this_runs_comments "$bodies" | grep -qF '<!-- archon-settle-split: ' || return 0
-    if ! release_for_rerun; then
+    if ! lachesis_release_issue "$repo" "$issue"; then
       echo "$(date -Is) [issue-pickup] $project: #$issue — split by this run, but could not release to run again"
       exit 1
     fi
@@ -609,7 +595,7 @@ Decided by the factory without asking (#270): it splits off a part blocked on an
     echo "$(date -Is) [issue-pickup] $project: #$issue — split off #$new, but could not comment the split; not released"
     exit 1
   fi
-  if ! release_for_rerun; then
+  if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — split off #$new, but could not release to run again"
     exit 1
   fi
@@ -627,7 +613,7 @@ Decided by the factory without asking (#270): it splits off a part blocked on an
 settle_land_here() {
   land_here_stop || return 0
   comments_carry '<!-- archon-settle-land-here -->' && return 0
-  if ! release_for_rerun; then
+  if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
     exit 1
   fi
@@ -656,7 +642,7 @@ Released to run again with this as direction. ${requeue_note} Run log: \`${run_l
 settle_plan_split() {
   plan_split_stop || return 0
   comments_carry '<!-- archon-settle-plan-split -->' && return 0
-  if ! release_for_rerun; then
+  if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
     exit 1
   fi
