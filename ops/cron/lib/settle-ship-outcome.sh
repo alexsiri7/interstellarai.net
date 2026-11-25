@@ -415,6 +415,12 @@ tier=$(severity_tier "$declared_tier" "$verdict_block"$'\n'"$title")
 [ "$health_filed" = 1 ] && tier=3
 owner_blocked=0
 [[ "$verdict" == "$VERDICT_BLOCKED"* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
+# A "Not done: blocked on" verdict naming a credential cue word beside an
+# UPPER_SNAKE variable or a third-party account is an owner-held secret even
+# when its wording misses the keyword floor above (#305 R2); the verdict
+# already declares BLOCKED, so treating it as tier 3 costs only a question.
+[[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
+  && severity_owner_secret_sentence "$verdict_block" && tier=3
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -727,14 +733,18 @@ suggested_action() {
   esac
 }
 
-# no_precedent_close — true when the verdict says the error still recurs, or
-# rests on a precedent whose refs GitHub does not confirm: one closed as a
-# duplicate (its original may be this issue), one GitHub still shows open (an
-# issue or a PR that may yet land, the same exclusion the automatic precedent
-# close above applies via fc_refs_settled, #305 R4), or one whose lookup failed.
+# no_precedent_close — true when the verdict cites a ref and says the error
+# still recurs, or rests on a precedent whose refs GitHub does not confirm:
+# one closed as a duplicate (its original may be this issue), one GitHub
+# still shows open (an issue or a PR that may yet land, the same exclusion
+# the automatic precedent close above applies via fc_refs_settled, #305 R4),
+# or one whose lookup failed. A verdict that cites no ref at all (a bare
+# "No work owed" with no #N, a cross-repo "owner/repo#N" does not count, see
+# refs above) still gets its default: the recurring text names nothing this
+# run could wait on or run again differently (#305 R1).
 no_precedent_close() {
   local ref
-  fc_still_recurring "$verdict_block" && return 0
+  [ "${#refs[@]}" -gt 0 ] && fc_still_recurring "$verdict_block" && return 0
   [ "${fc_cue_precedent:-0}" = 1 ] || return 1
   lookup_ref_kinds
   [ "$all_refs_known" = 1 ] || return 0
@@ -869,9 +879,11 @@ question="archon-ship finished on #$issue without a PR, and GitHub does not conf
 # (R2) a variable the verdict names next to where the secret lives (a Worker,
 # Doppler or Actions secret, in either order), since the owner action and the
 # variable routinely land in different sentences and the first pass then sees
-# none.
+# none; otherwise (R2 again) a variable beside a bare credential cue word, for
+# a phrasing the keyword floor and the location fallback both miss.
 if [[ "$verdict" == "Not done: blocked on "* ]] \
-    && grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block"$'\n'"$title"; then
+    && { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block"$'\n'"$title" \
+         || severity_owner_secret_sentence "$verdict_block"; }; then
   secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
     | grep -iwE "$SEVERITY_SECRET_RE" | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' \
     | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
@@ -880,6 +892,11 @@ if [[ "$verdict" == "Not done: blocked on "* ]] \
     secret_names=$({ grep -oiE "$SEVERITY_SECRET_LOCATION_RE,?${secret_gap} $secret_word" <<<"$verdict_block"
                       grep -oiE "$secret_word,?${secret_gap} $SEVERITY_SECRET_LOCATION_RE" <<<"$verdict_block"; } \
       | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
+  fi
+  if [ -z "$secret_names" ]; then
+    secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
+      | grep -iE "$SEVERITY_SECRET_CUE_WORD_RE" | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' \
+      | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
   fi
   question="archon-ship finished on #$issue without a PR: its verdict says it waits on a secret or credential only the owner can set${secret_names:+ (${secret_names})}. Set or rotate it, then answer this question to let the factory run it again, or close the issue."
 fi

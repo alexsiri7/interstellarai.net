@@ -73,6 +73,32 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
 
+# A credential cue word, matched as a plain substring (not `-w`) so a
+# variable name like UR_REQUESTY_KEY counts on its own, without needing a
+# bare "key"/"token"/"secret" word beside it.
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_CUE_WORD_RE='(key|token|secret|credential|password)s?'
+
+# severity_owner_secret_sentence <text> — true when some sentence of <text>
+# names a credential cue word beside an UPPER_SNAKE variable or a
+# "third-party account": a structural fallback for an owner-held secret
+# blocker whose own wording misses the keyword floor above (SEVERITY_SECRET_RE
+# reads fixed phrasings of where a secret lives or whose it is; a plain
+# "the owner must replace UR_REQUESTY_KEY", a bare "Doppler project", or an
+# "only the owner has access to <noun>" that names no location word falls
+# outside it). Read only for a "Not done: blocked on" verdict
+# (lib/settle-ship-outcome.sh), which already declares no code fix possible,
+# so a false positive here costs only a question, never a close (#305 R2).
+severity_owner_secret_sentence() {
+  local sentence
+  while IFS= read -r sentence; do
+    grep -qiE "$SEVERITY_SECRET_CUE_WORD_RE" <<<"$sentence" || continue
+    { grep -qE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' <<<"$sentence" \
+        || grep -qiE 'third[- ]party accounts?' <<<"$sentence"; } && return 0
+  done < <(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$1")
+  return 1
+}
+
 # Whole words, case-insensitive. Bare "migration", "truncate", "visibility" and
 # "account" are left out: ordinary code issues use them (a schema migration,
 # truncating a log line, a button's visibility, a Claude account).

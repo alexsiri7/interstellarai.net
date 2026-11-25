@@ -1834,6 +1834,27 @@ LOG
     [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
 }
 
+# A verdict that cites no ref at all still gets its ordinary default, even
+# when it says the error recurs: there is nothing here to wait on or to run
+# again differently, unlike the cases above that each name a ref. A
+# cross-repo "owner/repo#N" is not a ref the script reads (refs above
+# excludes it), so it does not save the recurring language from this default
+# either (#305 R1).
+@test "tiers: a still-recurring error that cites no ref at all keeps the close default (#305 R1)" {
+    lachesis_on
+    printf 'No work owed in this repository: the crash comes from the upstream SDK (getsentry/sentry-javascript#123), which still fails; nothing to change here.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: close-not-planned -->" ]]
+
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    tier_outcome 1 'No work owed in this repository: the crash comes from the upstream SDK, which still fails; nothing to change here.'
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 491 --repo alexsiri7/testproj --reason not planned --comment" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-act: close-not-planned -->" "$GH_ARGV"
+}
+
 # A duplicate-closed ref the verdict names for context, not as its precedent,
 # leaves the close default alone.
 @test "tiers: a duplicate-closed ref with no precedent claim keeps the close default (#305)" {
@@ -1891,6 +1912,47 @@ LOG
     # there); only the question's own naming must not also list it.
     sed -n 's/^ask_question //p' "$LACHESIS_ARGV" \
       | jq -e '.question == "archon-ship finished on #9 without a PR: its verdict says it waits on a secret or credential only the owner can set (UR_REQUESTY_KEY). Set or rotate it, then answer this question to let the factory run it again, or close the issue."'
+}
+
+# Four production phrasings (un-reminder #491, 2026-11-12) that the keyword
+# floor (SEVERITY_SECRET_RE) misses: a bare location with no "secrets?" after
+# it, a bare "Doppler project" with no "secret" word, "only the owner has
+# access" to a noun the floor does not recognize as a secret location, and a
+# third-party account with no owner-action verb the floor's modal/act pairing
+# accepts. Each still asks (never closes on the cited precedent #480), named
+# with its variable where the verdict gives one (#305 R2).
+@test "reason: an owner-secret blocker the keyword floor misses still asks, naming the variable (#305 R2)" {
+    lachesis_on
+    ref 480 closed-issue
+    local verdict
+    for verdict in 'Not done: blocked on the owner: The Worker reads UR_REQUESTY_KEY, which the owner must replace. Same as #480.' \
+            'Not done: blocked on the owner: set UR_REQUESTY_KEY in Doppler project un-reminder. Same as #480.' \
+            'Not done: blocked on the owner: the Requesty key UR_REQUESTY_KEY was rejected; only the owner has access to the Requesty dashboard. Same as #480.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        [ "$(gh_calls 'issue close')" -eq 0 ]
+        [ "$(gh_calls 'factory-closed')" -eq 0 ]
+        assert_parked 9
+        [ "$(asked_default)" = "" ]
+        grep -q '^ask_question .*only the owner can set (UR_REQUESTY_KEY)' "$LACHESIS_ARGV" \
+            || { echo "no secret question naming the variable for: $verdict"; return 1; }
+        [[ "$output" == *"tier 3, default none"* ]]
+    done
+
+    # The third-party-account phrasing names no variable, but still asks,
+    # never closing on the cited precedent.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    printf 'Not done: blocked on the owner: the third-party account at Requesty needs a new key. Same as #480.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+    [[ "$output" == *"tier 3, default none"* ]]
 }
 
 # PR #310 review: each owner-held-secret clause's own words, in a sentence
