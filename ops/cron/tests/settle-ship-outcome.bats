@@ -1804,13 +1804,30 @@ LOG
 
     # A verdict that is not blocked on the secret keeps the question it would ask.
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
-    printf 'No delivery needed: false positive; the Worker secret was already set (HTTP_403 in logs). Same as #8.\nReport: /x\n' > "$RUN_LOG"
+    printf 'No delivery needed: the Worker secret is missing (HTTP_403 in logs); see #8.\nReport: /x\n' > "$RUN_LOG"
     ref 8 closed-issue
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
     assert_parked 9
     grep -q '^ask_question .*names closed issue #8' "$LACHESIS_ARGV"
     ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
+}
+
+# PR #310 review: each owner-held-secret clause's own words, in a sentence
+# saying the secret is handled correctly, are no blocker on a precedent close.
+@test "reason: a benign mention of a secret does not hold up a precedent close (#305)" {
+    ref 8 closed-issue
+    local mention
+    for mention in 'The workflow reads repository secrets and the Worker secret was already set' \
+            'The secrets manager stores secrets access correctly' \
+            'The workflow reads third-party API keys correctly' \
+            'The function validates the upstream credentials correctly'; do
+        : > "$GH_ARGV"
+        printf 'No delivery needed: false positive, duplicate of #8. %s; nothing to fix.\nReport: /x\n' "$mention" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_factory_closed 9 "--reason not planned" || { echo "not closed: $mention"; return 1; }
+    done
 }
 
 # lachesis #407 (2026-10-27): the owner said close in the thread; the factory

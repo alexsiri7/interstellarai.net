@@ -26,15 +26,28 @@
 _SEVERITY_SH=1
 
 # Secrets and credentials only the owner can rotate or set: each clause names
-# where the secret lives or whose it is, never a bare key, token or secret.
-SEVERITY_SECRET_WORDS=(
-  'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
-  'secret rotation'
-  'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
-  '(worker|wrangler|cloudflare|doppler|github|actions|repository|repo|deployment|environment|production|prod) secrets?'
-  'secrets? (access|store|manager)'
-  'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
-  '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
+# where the secret lives or whose it is, never a bare key, token or secret. A
+# secret named by where it lives counts only beside an owner action or an
+# incident ("set the Worker secret", "the upstream key is rejected", "a secret
+# only the owner can set"): "the workflow reads repository secrets correctly"
+# must not hold up an unrelated close.
+_SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
+_SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|revoked|unset|wrong|stale|not set)'
+_SEVERITY_WORD='[^ .;:!?]+'
+_severity_owner_held() {
+  local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
+  printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
+    "($1)( $w){0,4} ($bad|(can|must|to|should|needs?) $act)"
+}
+mapfile -t SEVERITY_SECRET_WORDS < <(
+  printf '%s\n' \
+    'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' \
+    'secret rotation' \
+    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
+  _severity_owner_held '(worker|wrangler|cloudflare|doppler|github|actions|repository|repo|deployment|environment|production|prod) secrets?'
+  _severity_owner_held 'secrets? (access|store|manager)'
+  _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
+  _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
 )
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")

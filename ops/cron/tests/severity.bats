@@ -44,7 +44,11 @@ setup() {
     for text in \
         'Not done: blocked on Fixing this requires rotating/repairing the Cloudflare Worker secret UR_REQUESTY_KEY (and/or the underlying Requesty.ai API key), which only the owner can do via their Requesty.ai account and wrangler secret access; no code change in this repository can repair an upstream credential that Requesty'"'"'s router is rejecting.' \
         'set it as the RAILWAY_TOKEN GitHub Actions secret' \
-        'rotate or verify a third-party credential'; do
+        'rotate or verify a third-party credential' \
+        'blocked on the Worker secret only the owner can set' \
+        'the upstream API key is rejected by the provider' \
+        'an invalid third-party API key' \
+        'configure the secrets manager access for the deploy'; do
         [ "$(severity_tier 1 "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
         [ "$(severity_tier '' "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
     done
@@ -59,7 +63,10 @@ setup() {
     for text in 'truncate the log line' 'add a schema migration' 'fix the button visibility' \
             'the Claude account ran out' 'illegal state exception' 'rotate the logs' \
             'read the API key from env in the client' 'the session token expires too early' \
-            'the secret binding name is misspelled in code'; do
+            'the secret binding name is misspelled in code' \
+            'the workflow reads repository secrets correctly' 'the secrets manager stores them correctly' \
+            'it reads third-party API keys correctly' 'it validates the upstream credentials correctly' \
+            'the Worker secret was already set'; do
         [ "$(severity_tier 1 "$text")" = 1 ] || { echo "raised: $text"; return 1; }
     done
 }
