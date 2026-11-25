@@ -16,6 +16,8 @@ setup() {
     notify_checked() { echo "$1 | $2" >> "$NTFY_OUT"; return "$NOTIFY_RC"; }
 
     CRON_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+    # shellcheck source=../lib/archon-projects.sh
+    source "$CRON_DIR/lib/archon-projects.sh"
     # shellcheck disable=SC1090
     source <(awk '/^check_checkout\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pipeline-health-cron.sh")
 }

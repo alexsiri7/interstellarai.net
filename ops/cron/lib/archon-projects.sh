@@ -45,3 +45,10 @@ load_archon_projects() {
     # (nameref requires bash 4.3+; most systems have it but eval is safer).
     eval "$_out_name=(\"\${_tmp[@]}\")"
 }
+
+# has_checkout <dir> — whether <dir> is a host clone the crons can work in.
+# pipeline-health's check_checkout alerts and pipeline-status shows a project
+# without one (#340).
+has_checkout() {
+    [ -d "$1/.git" ]
+}

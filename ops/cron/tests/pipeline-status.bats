@@ -20,6 +20,8 @@ setup() {
     source <(awk '/^ci_status\(\)/{p=1} p{print} p && /^}$/{p=0}' "$cron_dir/../bin/pipeline-status")
     # shellcheck disable=SC1090
     source <(awk '/^checkout_note\(\)/{p=1} p{print} p && /^}$/{p=0}' "$cron_dir/../bin/pipeline-status")
+    # shellcheck source=../lib/archon-projects.sh
+    source "$cron_dir/lib/archon-projects.sh"
     unset _ARCHON_DEADLINES_SH DEADLINE_FRESH_SECONDS
     export DEADLINE_STATE_DIR="$TEST_TMP/deadlines" DEADLINE_NOW=1000000
     # shellcheck source=../lib/deadlines.sh
@@ -138,6 +140,38 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$output" != *"UNRELEASED:"* ]]
     [[ "$output" != *"unreleased for 48h"* ]]
+}
+
+@test "the real script shows and clears the no-checkout row and footer (#340)" {
+    local cron_dir="$BATS_TEST_DIRNAME/.."
+    local pipeline_status="$cron_dir/../bin/pipeline-status"
+
+    export HOME="$TEST_TMP/home"
+    mkdir -p "$HOME/.local/bin"
+    cat > "$HOME/.local/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "api rate_limit"*) echo '{"resources":{"graphql":{"limit":5000,"remaining":4000,"reset":0},"core":{"limit":5000}}}' ;;
+  *) exit 1 ;;
+esac
+EOF
+    chmod +x "$HOME/.local/bin/gh"
+
+    export RELEASE_LAG_STATE_DIR="$TEST_TMP/unreleased" DEADLINE_STATE_DIR="$TEST_TMP/deadlines"
+    export STALL_STATE_DIR="$TEST_TMP/stalled" LACHESIS_STATE_DIR="$TEST_TMP/lachesis"
+    export SWEEP_STATUS_FILE="$TEST_TMP/no-sweep"
+    export BASE_DIR="$TEST_TMP/base"
+
+    run "$pipeline_status" test-project
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NO CHECKOUT at $BASE_DIR/test-project"* ]]
+    [[ "$output" == *"At least one repo has no clone"* ]]
+
+    mkdir -p "$BASE_DIR/test-project/.git"
+    run "$pipeline_status" test-project
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"NO CHECKOUT"* ]]
+    [[ "$output" != *"has no clone"* ]]
 }
 
 @test "a release tag containing a printf conversion is rendered verbatim, not consumed as a format directive (#248 R4)" {

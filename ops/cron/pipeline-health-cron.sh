@@ -726,7 +726,7 @@ fire_ship_and_settle() {
 # ----------------------------------------------------------------------------
 check_checkout() {
   local project="$1" repo_dir="$BASE_DIR/$1" marker="$STATE_DIR/checkout-missing-$1"
-  if [ -d "$repo_dir/.git" ]; then
+  if has_checkout "$repo_dir"; then
     if [ -f "$marker" ]; then
       rm -f "$marker"
       log "checkout: $project — recovered, $repo_dir is a clone again"

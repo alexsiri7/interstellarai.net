@@ -50,7 +50,7 @@ fi
 # checkout_note <repo> — "" when the repo has a clone the crons can use, else
 # the note pipeline-health ntfys about (check_checkout, #340).
 checkout_note() {
-    [ -d "$BASE_DIR/$1/.git" ] || printf 'NO CHECKOUT at %s' "$BASE_DIR/$1"
+    has_checkout "$BASE_DIR/$1" || printf 'NO CHECKOUT at %s' "$BASE_DIR/$1"
 }
 
 label_bucket() {
