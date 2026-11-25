@@ -217,6 +217,20 @@ LOG
     [ "$(gh_calls 'archon:skipped')" -eq 0 ]
 }
 
+# #320: a verdict blocked on an owner-only step is never judgment-closed
+# either, even when it also cues a precedent close — closing it with no
+# question asked is exactly what asking with no default exists to prevent.
+@test "an owner-blocked verdict naming a precedent is parked, not closed on it (#320)" {
+    printf 'Not done: blocked on a hand merge of ops/cron/lib/trust.sh, which duplicates closed #8.\n' > "$RUN_LOG"
+    ref 8 closed-issue
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    [ "$(gh_calls 'matches closed precedent')" -eq 0 ]
+}
+
 @test "a closed ref the verdict gives no precedent reason for still parks, naming it" {
     printf 'No delivery needed: see #8, closed last week, for background.\nReport: /x\n' > "$RUN_LOG"
     ref 8 closed-issue
@@ -1154,6 +1168,17 @@ asked_proceed() {
     [ "$status" -eq 0 ]
     [[ "$(asked_default)" == *"<!-- archon-settle-default: depend-8 -->" ]]
     [[ "$output" == *"tier 2, default depend-8"* ]]
+}
+
+@test "tiers: a blocked-on verdict naming an account or billing action asks with no default" {
+    lachesis_on
+    printf 'Not done: blocked on verifying the account before the build-minutes quota lifts, an account action only the owner can take.\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("wait_days") or has("options") | not'
+    [[ "$output" == *"tier 2, default none (owner-only blocker)"* ]]
 }
 
 @test "tiers: an owner-only blocker naming a stale PR is asked, not released" {

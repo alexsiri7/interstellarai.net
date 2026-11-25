@@ -62,12 +62,14 @@ SETTLE_DEFAULT_ACTION_RE='close-completed|close-not-planned|depend-[0-9]+'
 
 # A "Not done: blocked on" verdict naming a step only the owner can take is
 # asked with no default (#320, the owner's decision of 2026-11-15): running it
-# again stops in the same place. No run declares its blocker's kind, so this
-# list is matched over the verdict only, never the title, as whole words,
-# case-insensitive. A false positive costs a question with no default, a false
-# negative the ordinary default. Each entry names who must act or the step,
-# never a bare feature noun ("the owner settings page"), and spells its verbs
-# out rather than matching a stem.
+# again stops in the same place. The issue names four such classes: a console
+# or settings change, a secret or token only the owner can get, an account or
+# billing action, and a hand merge of a sensitive path. No run declares its
+# blocker's kind, so this list is matched over the verdict only, never the
+# title, as whole words, case-insensitive. A false positive costs a question
+# with no default, a false negative the ordinary default. Each entry names who
+# must act or the step, never a bare feature noun ("the owner settings page"),
+# and spells its verbs out rather than matching a stem.
 SETTLE_OWNER_BLOCKER_SITES='(railway|aws|gcp|google cloud|firebase|play|cloudflare|vercel|netlify|supabase|sentry|doppler|github|apple developer|app store connect)'
 SETTLE_OWNER_BLOCKER_WORDS=(
   # a step only a person can take
@@ -76,9 +78,9 @@ SETTLE_OWNER_BLOCKER_WORDS=(
   '(needs?|requires?|takes?) ((a|one|some) )?(human|manual) (steps?|actions?|tasks?)'
   '(purely )?human administration'
   'owner[- ](only|gated) (steps?|actions?|changes?|tasks?|paths?|merges?|merge paths?)'
-  'only (a human|a person|a maintainer|the owner|the maintainer) (can|could) (take|do|perform|make|get|obtain|provide|create|grant|set|merge)'
-  'the (owner|maintainer)(.s)? (has to|needs to|must|is to) (create|add|set|store|rotate|enable|configure|grant|provide|provision|obtain)'
-  'the (owner|maintainer) (creating|adding|setting|storing|rotating|enabling|configuring|granting|providing|provisioning|obtaining)'
+  'only (a human|a person|a maintainer|the owner|the maintainer) (can|could) (take|do|perform|make|get|obtain|provide|create|grant|set|merge|upgrade|purchase|verify|authori[sz]e|pay for)'
+  'the (owner|maintainer)(.s)? (has to|needs to|must|is to) (create|add|set|store|rotate|enable|configure|grant|provide|provision|obtain|upgrade|purchase|verify|authori[sz]e|pay for)'
+  'the (owner|maintainer) (creating|adding|setting|storing|rotating|enabling|configuring|granting|providing|provisioning|obtaining|upgrading|purchasing|verifying|authori[sz]ing|paying for)'
   'outside ((the )?(agent|factory|automation)(.s)? )?reach' 'no git-tracked representation'
   '(agent|factory|automation|pipeline|archon|run|bot|token)(.s)? (is |are |was )?not authori[sz]ed to'
   # a console or settings change, as a step
@@ -88,6 +90,9 @@ SETTLE_OWNER_BLOCKER_WORDS=(
   '(turn(s|ing)? on|enabl(e|es|ing)|set(ting)? up|configur(e|es|ing)) (the )?(branch protection|required reviewers)'
   # a hand merge of a gated path
   'merged? by hand' '(a|needs?( a)?|requires?( a)?) (hand|manual)[- ]merge'
+  # an account or billing action
+  '(an?|the) (account|billing) action'
+  'owner[- ](only|gated) (payment method|account verification|billing change|plan upgrade|quota increase)'
 )
 SETTLE_OWNER_BLOCKER_RE=$(IFS='|'; echo "${SETTLE_OWNER_BLOCKER_WORDS[*]}")
 

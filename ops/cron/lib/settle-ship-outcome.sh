@@ -51,9 +51,11 @@
 # where the question waits. A tier comes from the outcome JSON's "tier" (none
 # today, so tier 2) raised by a keyword floor; a pipeline-health issue is tier
 # 3. A "Not done: blocked on" verdict whose blocker only the owner can clear
-# (owner_only_blocker, lib/severity.sh) gets no default either, and is not
-# released by a stale ref (#320). Each action is taken or offered once per
-# issue (a comment marker). With pickup off nothing here changes.
+# (owner_only_blocker, lib/severity.sh) gets no default either, is not
+# released by a stale ref, and is not closed by the judgment-close path below
+# either (#320). Each action is taken or offered once per issue (a comment
+# marker). With pickup off nothing here changes but the judgment-close veto,
+# which runs pickup on or off.
 #
 # Before release_if_stale and the tiers, three scope and ownership calls are
 # the factory's own (#270), pickup on or off: a triage split verdict (the
@@ -414,11 +416,15 @@ case "$verdict" in
 esac
 if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # A judgment close (precedent, spec, feedback) is vetoed on tier 3, on a
-  # verdict that leaves what the project should be to the owner, and on a
-  # scope call (#270): the #259 stop cites "precedent issue #212" for where its
-  # fix once landed, and closed #212 would close it as matching that precedent.
+  # verdict that leaves what the project should be to the owner, on a scope
+  # call (#270), and on an owner-only blocker (#320): closing it is itself a
+  # judgment call the factory would take with no question asked, exactly what
+  # asking with no default (below) exists to avoid. The #259 stop cites
+  # "precedent issue #212" for where its fix once landed, and closed #212
+  # would close it as matching that precedent.
   fc_judge=1
   [ "$tier" = 3 ] && fc_judge=0
+  [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
   { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop; } && fc_judge=0
 

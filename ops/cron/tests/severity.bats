@@ -80,7 +80,15 @@ setup() {
             'an environment-secrets change for staging' \
             'which needs a manual step' \
             'the run is not authorised to merge it' \
-            'an owner-only change to the Railway project'; do
+            'an owner-only change to the Railway project' \
+            'the owner has to upgrade the Railway plan before the quota lifts' \
+            'only the owner can pay for the Stripe subscription increase' \
+            'the owner authorizing the plan upgrade' \
+            'blocked on an account action the owner must take' \
+            'a billing action that only the owner can approve' \
+            'an owner-only plan upgrade' \
+            'an owner-gated payment method change' \
+            'owner-only account verification'; do
         owner_only_blocker "$text" || { echo "missed: $text"; return 1; }
     done
 }
@@ -124,7 +132,13 @@ setup() {
             'Not done: blocked on PR #8.' \
             'Not done: blocked on #8 landing first.' \
             '#8 (the GitHub settings page)' \
-            '#8, the owner-only settings changes screen'; do
+            '#8, the owner-only settings changes screen' \
+            '#9, the billing dashboard widget' \
+            '#9, the account verification flow in the signup form' \
+            '#12, the payment method UI component' \
+            '#31 (the billing page redesign)' \
+            'the quota increase feature for teams' \
+            '#8, the plan upgrade screen redesign'; do
         ! owner_only_blocker "$text" || { echo "matched: $text"; return 1; }
     done
 }
