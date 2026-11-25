@@ -49,7 +49,7 @@ ONE_SHIP_RUN='{"runs": [{"workflow_name": "archon-ship", "status": "running", "u
 load_pr_owned_by_live_run() {
     # shellcheck disable=SC1090
     source <(
-        awk '/^pr_owned_by_live_run\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pr-maintenance-cron.sh"
+        awk '/^(pr_closing_issue|pr_owned_by_live_run)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pr-maintenance-cron.sh"
     )
 }
 

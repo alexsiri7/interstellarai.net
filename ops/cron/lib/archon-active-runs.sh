@@ -30,7 +30,7 @@
 #   run_id=$(archon_branch_active_run "$head")  # a running or paused run holds this branch's worktree
 #   archon_failed_runs_snapshot         # once per tick: failed runs nothing adopted
 #   run_id=$(archon_branch_failed_run "$head") # such a run left this branch
-#   class=$(archon_failed_run_class "$run_id") # review | other — why it failed
+#   class=$(archon_failed_run_class "$run_id") # review | review-infra | other — why it failed
 #   wt=$(archon_failed_run_path "$run_id")     # its worktree
 #   archon_failed_runs_known || ...     # false when that listing failed
 #
@@ -412,6 +412,10 @@ archon_branch_active_run() {
 #           name a review__ node. A second top-level failure is joined the same
 #           way ("; '<id>': ", archon dag-executor.ts), and no top-level node of
 #           the sdlc pack is named review__*, so it makes the run `other`.
+#   review-infra  a `review` failure where every failed node is a script node
+#           (its error opens "Script node '<id>'", the engine's wording): the
+#           review machinery broke (publish, prune-scratch), not a review
+#           model. Kept apart so it spends its own retries (#331).
 #   other   anything else, including an error that is missing or unreadable.
 ARCHON_FAILED_RUNS_SNAPSHOT="${ARCHON_FAILED_RUNS_SNAPSHOT:-$ARCHON_RUNS_SNAPSHOT.failed}"
 # The open-work inbox is never paged and only grows (346 rows on 2026-10-09),
@@ -459,10 +463,13 @@ def failure_class(meta):
     m = ROUNDS.match(err)
     if not m:
         return "other"
-    ids = NODE.findall(err[m.end():])
-    if ids and all(i.startswith("review__") for i in ids):
-        return "review"
-    return "other"
+    body = err[m.end():]
+    hits = list(NODE.finditer(body))
+    if not hits or not all(h.group(1).startswith("review__") for h in hits):
+        return "other"
+    if all(body.startswith("Script node \x27" + h.group(1) + "\x27", h.end()) for h in hits):
+        return "review-infra"
+    return "review"
 
 for r in runs:
     run_id = r.get("id") or ""
@@ -494,13 +501,16 @@ archon_branch_failed_run() {
 }
 
 # archon_failed_run_class <run_id> — print the failure class this tick's
-# failed-run snapshot recorded for the run (review | other; see above). A run
-# the snapshot does not hold prints `other`. Always exits 0.
+# failed-run snapshot recorded for the run (review | review-infra | other; see
+# above). A run the snapshot does not hold prints `other`. Always exits 0.
 archon_failed_run_class() {
   local c=""
   [ -n "$1" ] && [ -s "$ARCHON_FAILED_RUNS_SNAPSHOT" ] \
     && c=$(awk -F'\t' -v id="$1" '$1 == id { print $3; exit }' "$ARCHON_FAILED_RUNS_SNAPSHOT")
-  [ "$c" = review ] && echo review || echo other
+  case "$c" in
+    review|review-infra) echo "$c" ;;
+    *) echo other ;;
+  esac
 }
 
 # archon_failed_run_path <run_id> — print the failed run's worktree ("" when

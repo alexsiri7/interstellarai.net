@@ -19,7 +19,8 @@
 # Kinds (who marks them):
 #   failed-run    pr-maintenance: a PR left by a failed archon run that is out
 #                 of review retries or not retryable (not review-stage, worktree
-#                 gone).
+#                 gone), until it is released (reviewed ready at its head with
+#                 green checks) or closed (not ready at a head unchanged 6h).
 #   ops-merge     pr-maintenance: a CLEAN PR on a protected repo that touches
 #                 ops/ or .github/, so it needs a human merge, or
 #                 ops-pr-review.sh, which works from these marks.

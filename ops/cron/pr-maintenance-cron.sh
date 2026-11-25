@@ -70,8 +70,13 @@ HOLD_LABEL="hold"
 # (<project>-<PR>.corrected) holding the head SHA it last launched a review
 # correction for, one (<project>-<PR>.rebase-requested) holding the head SHA
 # Phase 1b last asked dependabot to rebase, one (<project>-<PR>.review-retries) counting the
-# review-stage retries of the failed run that left the PR, and an empty one
-# (<project>-<PR>.precondition-held) once merge_precondition_clear has held it.
+# review-stage retries of the failed run that left the PR and one
+# (<project>-<PR>.review-infra-retries) its review-infra retries, one
+# (<project>-<PR>.failed-run-released) holding the id of the failed run whose
+# PR was released as reviewed ready at its head, one
+# (<project>-<PR>.failed-run-seen: "<sha> <epoch>") dating a parked failed
+# run's PR at its head, and an empty one (<project>-<PR>.precondition-held)
+# once merge_precondition_clear has held it.
 MAINTENANCE_STATE_DIR="$HOME/.archon/state/pr-maintenance"
 mkdir -p "$MAINTENANCE_STATE_DIR"
 # pr-review-cron.sh's per-PR markers (read only: <project>-<pr>.pid, PID:SHA
@@ -79,6 +84,14 @@ mkdir -p "$MAINTENANCE_STATE_DIR"
 REVIEW_STATE_DIR="$HOME/.archon/state/pr-review"
 # Review-stage retries: per PR in all, and per project per tick.
 REVIEW_RETRY_MAX="${REVIEW_RETRY_MAX:-2}"
+# The same for a review stage whose machinery broke (a review__ script node,
+# lib/archon-active-runs.sh's review-infra), counted apart so a recurring
+# infrastructure bug never spends the review retries (#331).
+REVIEW_INFRA_RETRY_MAX="${REVIEW_INFRA_RETRY_MAX:-2}"
+# A failed run's PR parked at one head this long, and not reviewed ready at it,
+# is closed and its issue released for a fresh run. The grace leaves a run
+# that just failed to the operator to resume first.
+FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
 # A finished run's draft whose review said not ready is marked review-not-ready
 # (lib/deadlines.sh) once its head has not moved for this long. The head's age
 # is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
@@ -250,6 +263,14 @@ Auto-filed by \`pr-maintenance-cron.sh\` from the dependabot branch \`$6\`.
 EOF
 }
 
+# pr_closing_issue <body> — the number of the first issue the PR body closes
+# with a keyword, or nothing.
+pr_closing_issue() {
+  printf '%s' "$1" \
+    | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | head -1 \
+    | grep -oE '[0-9]+$' || true
+}
+
 # pr_owned_by_live_run <number> <headRefName> <body>
 # True when the PR's head is an archon task branch and a running or paused
 # archon-ship / archon-fix-github-issue run for this project still owns it
@@ -280,9 +301,7 @@ pr_owned_by_live_run() {
     log "$PROJECT: PR #$pr ($head) — no archon run snapshot this tick, treating as owned by a live run"
     return 0
   fi
-  issue=$(printf '%s' "$body" \
-    | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | head -1 \
-    | grep -oE '[0-9]+$' || true)
+  issue=$(pr_closing_issue "$body")
   if [ -n "$issue" ]; then
     archon_run_active "$REPO_DIR" "$PROJECT" "$wf" "#${issue}([^0-9]|$)"
   else
@@ -297,7 +316,8 @@ pr_owned_by_live_run() {
 # ready flip, so CLEAN CI alone does not make it mergeable (2026-09-11:
 # un-reminder #329's ship run crashed on a review verdict of ready=false before
 # its validate node; this cron flipped the draft and merged it within a
-# minute). Adopting the run, or the owner merging by hand, releases it.
+# minute). Adopting the run, a release (reviewed ready at its head with green
+# checks), or the owner merging by hand releases it.
 pr_left_by_failed_run() {
   local pr="$1" head="$2" run
   case "$head" in archon/task-*) ;; *) return 1 ;; esac
@@ -306,31 +326,54 @@ pr_left_by_failed_run() {
     return 0
   fi
   run=$(archon_branch_failed_run "$head") || return 1
+  if failed_run_released "$pr" "$run"; then
+    log "$PROJECT: PR #$pr ($head) was left by failed archon run $run, released: reviewed ready at its head"
+    return 1
+  fi
   log "$PROJECT: PR #$pr ($head) was left by failed archon run $run — not promoting or merging it; adopt the run or merge by hand"
 }
 
-# review_retries <number> — how many review-stage retries this PR has had.
+# failed_run_released <number> <run_id> — true when this PR was released from
+# that failed run as reviewed ready at its head. Sticky for the run: a
+# maintenance rebase after the release moves the head, and no run will review
+# the new one.
+failed_run_released() {
+  [ "$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.failed-run-released" 2>/dev/null)" = "$2" ]
+}
+
+# retry_budget <class> — set RETRY_KIND (review or infra), RETRY_MAX and
+# RETRY_MARKER (the counter's file suffix) for a failure class.
+retry_budget() {
+  if [ "$1" = review-infra ]; then
+    RETRY_KIND=infra RETRY_MAX="$REVIEW_INFRA_RETRY_MAX" RETRY_MARKER=review-infra-retries
+  else
+    RETRY_KIND=review RETRY_MAX="$REVIEW_RETRY_MAX" RETRY_MARKER=review-retries
+  fi
+}
+
+# review_retries <number> — how many retries of RETRY_KIND this PR has had.
 review_retries() {
   local n
-  n=$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.review-retries" 2>/dev/null || echo 0)
-  [[ "$n" =~ ^[0-9]+$ ]] || n="$REVIEW_RETRY_MAX"   # unreadable: spent
+  n=$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.$RETRY_MARKER" 2>/dev/null || echo 0)
+  [[ "$n" =~ ^[0-9]+$ ]] || n="$RETRY_MAX"   # unreadable: spent
   echo "$n"
 }
 
-# review_retry_blocked <number> <headRefName> <run_id> — print why the failed
-# run that left this PR may not be resumed for another review pass, or nothing
-# (exit 1) when it may. Every check fails closed. The caller has already
+# review_retry_blocked <number> <headRefName> <run_id> <class> — print why the
+# failed run that left this PR may not be resumed for another review pass, or
+# nothing (exit 1) when it may. Every check fails closed. The caller has already
 # required a readable failed-run listing and run snapshot. A reason that will
 # not clear on its own starts "parked:", one that is the PR's untrusted thread
 # "untrusted:"; lib/deadlines.sh puts a clock on both.
 review_retry_blocked() {
   local pr="$1" head="$2" run="$3" wt n rc=0
-  if [ "$(archon_failed_run_class "$run")" != review ]; then
-    echo "parked: its failure is not review-stage only"; return 0
-  fi
+  case "$4" in
+    review|review-infra) retry_budget "$4" ;;
+    *) echo "parked: its failure is not review-stage only"; return 0 ;;
+  esac
   n=$(review_retries "$pr")
-  if [ "$n" -ge "$REVIEW_RETRY_MAX" ]; then
-    echo "parked: out of review retries ($n/$REVIEW_RETRY_MAX)"; return 0
+  if [ "$n" -ge "$RETRY_MAX" ]; then
+    echo "parked: out of $RETRY_KIND retries ($n/$RETRY_MAX)"; return 0
   fi
   wt=$(archon_failed_run_path "$run")
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
@@ -402,6 +445,59 @@ review_not_ready_action() {
     return 1
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
+}
+
+# latest_review_report <number> — print "<reviewed sha>\t<ready|not-ready>\t<url>"
+# for the PR's newest trusted review report, chosen as review_not_ready_action
+# chooses it. Only a "Verdict:" line reading exactly "Verdict: ready" is ready.
+# Exit 1 when there is none, 2 when the comments cannot be read.
+latest_review_report() {
+  local rows login type url b64 body reviewed verdict=not-ready
+  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
+    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
+    2>/dev/null) || return 2
+  while IFS=$'\t' read -r _ login type url b64; do
+    [ -n "$b64" ] || continue
+    trust_comment_author_ok "$login" "$type" || continue
+    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
+    reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
+      | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+    if printf '%s\n' "$body" | grep -iE -m1 '^verdict:' | grep -qiE '^verdict: *ready[[:space:]]*$'; then
+      verdict=ready
+    fi
+    # "-" for a report naming no commit: read's tab IFS would drop an empty field.
+    printf '%s\t%s\t%s\n' "${reviewed:--}" "$verdict" "$url"
+    return 0
+  done < <(printf '%s\n' "$rows" | sort -r)
+  return 1
+}
+
+# close_failed_run_pr <number> <run_id> <reason> <sha> <body> <report url> —
+# close a PR a failed run left parked and not reviewed ready at its head, and
+# release the issue it closes (archon:in-progress off, one comment) so Lachesis
+# offers it to a fresh run. The branch stays. Exit 1 when the close failed.
+close_failed_run_pr() {
+  local pr="$1" run="$2" reason="$3" sha="$4" issue pointer
+  if [ -n "$6" ]; then
+    pointer="the next run must address the blocking findings in the last review: $6"
+  else
+    pointer="the run left no review of this head"
+  fi
+  if ! gh pr close "$pr" --comment "Closing this PR: failed archon run $run left it behind ($reason), and it is not reviewed ready at its head ${sha:0:7}. A fresh run redoes the work; $pointer. The branch is kept.
+
+<!-- lachesis:automated -->" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
+    log "$PROJECT: PR #$pr — could not close it (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
+    return 1
+  fi
+  log "$PROJECT: closed PR #$pr, left by failed archon run $run ($reason) and not reviewed ready at ${sha:0:7}"
+  issue=$(pr_closing_issue "$5")
+  [ -n "$issue" ] || return 0
+  gh issue edit "$issue" --repo "alexsiri7/$PROJECT" --remove-label "archon:in-progress" >/dev/null 2>&1 \
+    || log "$PROJECT: #$issue — could not remove archon:in-progress after closing PR #$pr"
+  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. Released archon:in-progress: Lachesis next_issue decides when it runs again.
+
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
 }
 
 # list_prs full|merge <jq select expression> — open PRs of the current repo
@@ -615,30 +711,60 @@ for PROJECT in "${PROJECTS[@]}"; do
   fi
 
   # --- Retry runs that failed in the review stage, once CI is green ---
-  # An archon-ship-block run whose only failure is its AI review stage (the
+  # An archon-ship-block run whose only failure is its review stage (the
   # review model replied with prose instead of its JSON verdict, a review node
-  # touched the checkout) left a finished, CI-green PR that the failed-run guard
-  # below then keeps from merging forever (2026-10-26: 15 PRs parked 3-6 days).
+  # touched the checkout, a review script such as publish broke) left a
+  # finished, CI-green PR that the failed-run guard below then keeps from
+  # merging forever (2026-10-26: 15 PRs parked 3-6 days).
   # Resume the run, so it re-runs its own review and either flips the PR ready
   # itself or fails again. Never --adopt (an adopted run leaves the open-work
   # inbox and unparks the PR whatever the new verdict), and never merge here:
   # the guard stays in front of Phase 0/1. At most one resume per project per
-  # tick and REVIEW_RETRY_MAX per PR, counted before the launch. The resume
+  # tick, and per PR REVIEW_RETRY_MAX for a review failure and
+  # REVIEW_INFRA_RETRY_MAX for a review-infra one, each counted apart before the
+  # launch (#331: a recurring publish bug spent every review retry). The resume
   # re-runs AI nodes, which the shim does not quota-gate, so QUOTA_HELD holds
   # it. Full trust only: the review reads the PR.
-  # Every PR still parked here is marked for lib/deadlines.sh, so the loop
+  # A failed run's PR whose newest trusted review report says ready at its very
+  # head, with every check green, met the bar the run itself merges on: it is
+  # released (failed_run_released) and every phase below treats it like any
+  # other PR. One that stays parked, not reviewed ready at a head unchanged for
+  # FAILED_RUN_CLOSE_SECONDS, is closed and its issue released for a fresh
+  # run; any other parked PR is marked for lib/deadlines.sh, so the loop
   # visits them all even after this tick's one retry.
   if archon_failed_runs_known && archon_runs_known; then
     RETRY_PRS=$(list_prs full '.headRefName | startswith("archon/task-")')
     RETRIED=0
-    while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
+    while IFS=$'\t' read -r PR HEAD HOLD SHA _ _ BODY; do
       [ -n "$PR" ] || continue
       RUN=$(archon_branch_failed_run "$HEAD") || continue
       pr_on_hold "$PR" "$HOLD" && continue
-      if WHY=$(review_retry_blocked "$PR" "$HEAD" "$RUN"); then
+      failed_run_released "$PR" "$RUN" && continue
+      REPORT_RC=0
+      REPORT=$(latest_review_report "$PR") || REPORT_RC=$?
+      IFS=$'\t' read -r REPORT_SHA REPORT_VERDICT REPORT_URL <<<"$REPORT"
+      READY_AT_HEAD=0
+      if [ "$REPORT_RC" = 0 ] && [ "$REPORT_SHA" = "$SHA" ] && [ "$REPORT_VERDICT" = ready ]; then
+        READY_AT_HEAD=1
+      fi
+      if [ "$READY_AT_HEAD" = 1 ] && pr_checks_green "$PR"; then
+        if echo "$RUN" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${PR}.failed-run-released"; then
+          log "$PROJECT: PR #$PR — left by failed run $RUN, but reviewed ready at ${SHA:0:7} with green checks — releasing it to merge like any other PR"
+          continue
+        fi
+        log "$PROJECT: PR #$PR — reviewed ready at ${SHA:0:7}, but could not record its release from failed run $RUN"
+      fi
+      CLASS=$(archon_failed_run_class "$RUN")
+      if WHY=$(review_retry_blocked "$PR" "$HEAD" "$RUN" "$CLASS"); then
         log "$PROJECT: PR #$PR — not retrying failed run $RUN: ${WHY#*: }"
         case "$WHY" in
-          parked:*) deadline_mark failed-run "$PROJECT" "$PR" "$SHA" "$HEAD" "left by failed archon run $RUN, ${WHY#parked: }" ;;
+          parked:*)
+            PARKED_FOR=$(head_unchanged_for "$PR" "$SHA" failed-run-seen)
+            if [ "$REPORT_RC" != 2 ] && [ "$READY_AT_HEAD" = 0 ] && [ "$PARKED_FOR" -ge "$FAILED_RUN_CLOSE_SECONDS" ] \
+               && close_failed_run_pr "$PR" "$RUN" "${WHY#parked: }" "$SHA" "$BODY" "$REPORT_URL"; then
+              continue
+            fi
+            deadline_mark failed-run "$PROJECT" "$PR" "$SHA" "$HEAD" "left by failed archon run $RUN, ${WHY#parked: }" ;;
           untrusted:*) deadline_mark untrusted "$PROJECT" "$PR" "$SHA" "$HEAD" "left by failed archon run $RUN; untrusted comments or reviews" ;;
         esac
         continue
@@ -650,12 +776,13 @@ for PROJECT in "${PROJECTS[@]}"; do
         continue
       fi
       RETRIED=1
+      retry_budget "$CLASS"
       N=$(( $(review_retries "$PR") + 1 ))
-      if ! echo "$N" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${PR}.review-retries"; then
-        log "$PROJECT: PR #$PR — could not record the review retry, not resuming run $RUN"
+      if ! echo "$N" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${PR}.$RETRY_MARKER"; then
+        log "$PROJECT: PR #$PR — could not record the $RETRY_KIND retry, not resuming run $RUN"
         continue
       fi
-      log "$PROJECT: PR #$PR is green and run $RUN failed only in review — resuming it (review retry $N/$REVIEW_RETRY_MAX)"
+      log "$PROJECT: PR #$PR is green and run $RUN failed only in review — resuming it ($RETRY_KIND retry $N/$RETRY_MAX)"
       ACK=$(CLAUDECODE=0 ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1 \
           archon workflow resume "$RUN" --detach --json --cwd "$ARCHON_RUNS_CWD" 2>&1 | tail -1) || true
       log "$PROJECT: resume $RUN — $ACK"
@@ -954,9 +1081,10 @@ for PROJECT in "${PROJECTS[@]}"; do
       log "$PROJECT: PR #$PR ($HEAD) needs maintenance but is owned by a live archon run — leaving it to the run"
       continue
     fi
+    # A failed run's PR is the retry phase's: a rebase here moves the branch
+    # under the run, and its resume can no longer push.
+    pr_left_by_failed_run "$PR" "$HEAD" && continue
     if [ "$CORRECT" = 1 ]; then
-      # A failed run's PR is the review-retry phase's to resume.
-      pr_left_by_failed_run "$PR" "$HEAD" && continue
       [ "$(review_not_ready_action "$PR" "$SHA")" = correct ] || continue
     fi
     TRUST_RC=0
