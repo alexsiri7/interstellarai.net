@@ -18,6 +18,8 @@ setup() {
     source <(awk '/^ops_review_status\(\)/{p=1} p{print} p && /^}$/{p=0}' "$cron_dir/../bin/pipeline-status")
     # shellcheck disable=SC1090
     source <(awk '/^ci_status\(\)/{p=1} p{print} p && /^}$/{p=0}' "$cron_dir/../bin/pipeline-status")
+    # shellcheck disable=SC1090
+    source <(awk '/^checkout_note\(\)/{p=1} p{print} p && /^}$/{p=0}' "$cron_dir/../bin/pipeline-status")
     unset _ARCHON_DEADLINES_SH DEADLINE_FRESH_SECONDS
     export DEADLINE_STATE_DIR="$TEST_TMP/deadlines" DEADLINE_NOW=1000000
     # shellcheck source=../lib/deadlines.sh
@@ -257,4 +259,18 @@ gh() {
         {"id":2,"name":"test","status":"completed","conclusion":"success"}]}'
     run ci_status catscape-watchface
     [ "$output" = fail ]
+}
+
+@test "checkout_note: a repo with a clone has no note" {
+    BASE_DIR="$TEST_TMP/base"
+    mkdir -p "$BASE_DIR/cloned/.git"
+    run checkout_note cloned
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "checkout_note: a repo with no clone reads NO CHECKOUT with its path" {
+    BASE_DIR="$TEST_TMP/base"
+    run checkout_note gone
+    [ "$output" = "NO CHECKOUT at $TEST_TMP/base/gone" ]
 }

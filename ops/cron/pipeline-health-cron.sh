@@ -88,6 +88,9 @@
 #      successful dispatch run, or the newest release-* tag) for over 48h, on
 #      a project daily-release-cron.sh would release → ntfy once per episode
 #      and a marker pipeline-status shows in red (#248)
+#  14. Registered project with no clone: a project in archon-projects.txt whose
+#      $BASE_DIR/<project> has no .git (every cron skips it) → ntfy once per
+#      episode, logged on recovery (#340)
 #
 # Crontab (logs live under ~/.local/state/archon-cron/logs, which survives a
 # reboot; /tmp does not):
@@ -711,6 +714,34 @@ fire_ship_and_settle() {
       ship-wrapper "$issue_num" "${logf#"$repo_dir"/}" 2>/dev/null &
     disown
   )
+}
+
+# ----------------------------------------------------------------------------
+# Check 14: Registered project with no clone. issue-pickup, pr-maintenance,
+#   pr-review, daily-release and the checks below all skip a project whose
+#   $BASE_DIR/<project> is not a git clone with only a log line (#340:
+#   vlc-subtitle-sync, onboarded by #327 without its host clone). Cloning is
+#   an operator step no cron takes; this says it is missing, once per episode.
+#   notify_checked, so the marker is written only once ntfy took it.
+# ----------------------------------------------------------------------------
+check_checkout() {
+  local project="$1" repo_dir="$BASE_DIR/$1" marker="$STATE_DIR/checkout-missing-$1"
+  if [ -d "$repo_dir/.git" ]; then
+    if [ -f "$marker" ]; then
+      rm -f "$marker"
+      log "checkout: $project — recovered, $repo_dir is a clone again"
+    fi
+    return 0
+  fi
+  log "checkout: $project — no clone at $repo_dir; every cron skips it"
+  [ -f "$marker" ] && return 0
+  if notify_checked "No checkout: $project" \
+    "$project is in ops/cron/archon-projects.txt but $repo_dir is not a git clone, so issue-pickup, pr-maintenance, pr-review and daily-release skip it every tick. Clone it: git clone https://github.com/alexsiri7/$project $repo_dir — or remove it from archon-projects.txt." \
+    high warning; then
+    touch "$marker"
+  else
+    log "checkout: $project — ntfy not delivered — retrying next tick"
+  fi
 }
 
 # ----------------------------------------------------------------------------
@@ -3619,6 +3650,7 @@ fi
 
 log "=== pipeline health check ==="
 for project in "${REPOS[@]}"; do
+  check_checkout "$project"
   check_main_ci "$project"
   check_main_push_ci "$project"
   check_build_drift "$project"

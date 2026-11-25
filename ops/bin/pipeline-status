@@ -33,6 +33,7 @@ source "$SCRIPT_DIR/../cron/lib/releases.sh"
 # shellcheck source=../cron/lib/archon-projects.sh
 source "$SCRIPT_DIR/../cron/lib/archon-projects.sh"
 OWNER="alexsiri7"
+BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 
 # Colours
 BOLD='\033[1m'; RESET='\033[0m'
@@ -46,6 +47,12 @@ else
 fi
 
 # --- Helpers ---
+# checkout_note <repo> — "" when the repo has a clone the crons can use, else
+# the note pipeline-health ntfys about (check_checkout, #340).
+checkout_note() {
+    [ -d "$BASE_DIR/$1/.git" ] || printf 'NO CHECKOUT at %s' "$BASE_DIR/$1"
+}
+
 label_bucket() {
     # Summarise issue labels into a short tag
     local labels="$1"
@@ -139,6 +146,7 @@ printf "${BOLD}%-22s  %4s  %6s  %5s  %s${RESET}\n" "REPO" "PRs" "ISSUES" "CI" "N
 printf '%s\n' "──────────────────────────────────────────────────────────────"
 
 any_stuck=0
+any_missing=0
 any_stalled=0
 any_unreleased=0
 
@@ -174,6 +182,11 @@ for REPO in "${PROJECTS[@]}"; do
     [ "$pr_count" -gt 3 ]     2>/dev/null && notes+="${YELLOW}${pr_count} PRs${RESET} "
     not_ready=$(deadline_kind_note "$REPO" review-not-ready)
     [ -n "$not_ready" ] && notes+="${YELLOW}review-not-ready: ${not_ready}${RESET} "
+    missing=$(checkout_note "$REPO")
+    if [ -n "$missing" ]; then
+        notes+="${RED}${missing}${RESET} "
+        any_missing=1
+    fi
     stall=$(stall_note "$REPO")
     if [ -n "$stall" ]; then
         notes+="${RED}${stall}${RESET} "
@@ -196,6 +209,9 @@ printf "issue pickup: %s\n" "$(issue_pickup_status)"
 printf "ops PRs awaiting review: %s\n\n" "$(ops_review_status)"
 if lachesis_next_failing; then
     printf "${RED}Issue pickup is failing: %s.${RESET}\n\n" "$LACHESIS_NEXT_PROBLEM"
+fi
+if [ "$any_missing" -eq 1 ]; then
+    printf '%bAt least one repo has no clone — every cron skips it until it is cloned.%b\n\n' "$RED" "$RESET"
 fi
 if [ "$any_stalled" -eq 1 ]; then
     printf '%bAt least one repo has open work and merged nothing in 24h — check above.%b\n\n' "$RED" "$RESET"

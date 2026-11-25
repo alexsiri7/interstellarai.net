@@ -1767,6 +1767,7 @@ load_trust() {
 # comment-out or flag-gate of release_lag_check would keep the grep green
 # while this test catches the call never happening (#248 R2).
 @test "the per-project tick loop actually invokes release_lag_check" {
+    check_checkout() { :; }
     check_main_ci() { :; }
     check_main_push_ci() { :; }
     check_build_drift() { :; }
