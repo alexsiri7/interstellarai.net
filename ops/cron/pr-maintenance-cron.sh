@@ -144,15 +144,19 @@ correction_launched_for() {
 # A paused run has no live process and the run DB records no head, so the head
 # is the one pr-review-cron last fired at: its pidfile's, or once reaped, the
 # -reviewed.sha it leaves behind (it fires no new review while one is active).
+# Without a run snapshot this tick a review at this head is presumed live, as
+# pr_owned_by_live_run presumes a ship run is.
 under_live_review() {
   local marker="$REVIEW_STATE_DIR/${PROJECT}-$1" pid="" sha
   { IFS=: read -r pid sha < "$marker.pid"; } 2>/dev/null \
     || sha=$(cat "$marker-reviewed.sha" 2>/dev/null) || return 1
   [ "$sha" = "$2" ] || return 1
   if ! { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } \
+    && archon_runs_known \
     && ! archon_run_active "$REPO_DIR" "$PROJECT" "$ARCHON_REVIEW_WORKFLOWS_RE" "#$1([^0-9]|$)"; then
     return 1
   fi
+  archon_runs_known || log "$PROJECT: PR #$1 — no archon run snapshot this tick, treating its review at ${2:0:7} as live"
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 

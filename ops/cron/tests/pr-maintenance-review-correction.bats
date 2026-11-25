@@ -230,3 +230,30 @@ paused_review() { # paused_review <number> — a paused archon-review run on pro
     [ "$(launches)" -eq 1 ]
     [[ "$output" != *"No such file or directory"* ]]
 }
+
+@test "a paused archon-review holds only its own PR back" {
+    export GH_PR_LIST="[$(pr 601 bbbbbbb2), $(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    correct 601 bbbbbbb2
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo aaaaaaa1 > "$HOME/.archon/state/pr-review/proj-600-reviewed.sha"
+    echo bbbbbbb2 > "$HOME/.archon/state/pr-review/proj-601-reviewed.sha"
+    ARCHON_PAUSED_RUNS=$(paused_review 601)
+    tick
+    [ "$(launches)" -eq 1 ]
+    grep "^workflow run " "$STUB_ARCHON_ARGV" | grep -q "PR #600 "
+    [[ "$output" == *"proj: PR #601 is under a live archon-review at bbbbbbb — waiting for it to finish"* ]]
+    [[ "$output" != *"PR #600 is under a live archon-review"* ]]
+}
+
+@test "without a run snapshot a reaped review at the PR's head still holds it back (#336)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 | sed 's#archon/task-archon-ship-block-600#feat/x#')]"
+    correct 600 aaaaaaa1
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo aaaaaaa1 > "$HOME/.archon/state/pr-review/proj-600-reviewed.sha"
+    ARCHON_PAUSED_RUNS='{"ok": false, "error": "db locked"}' tick
+    [ "$(launches)" -eq 0 ]
+    [[ "$output" == *"proj: PR #600 — no archon run snapshot this tick, treating its review at aaaaaaa as live"* ]]
+    tick
+    [ "$(launches)" -eq 1 ]
+}
