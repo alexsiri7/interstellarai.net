@@ -51,7 +51,7 @@ FC_PRECEDENT_NEG_RE='not (a |an )?(false[- ]positive|duplicate)|is ?n.t (a |an )
 # "the 500s came back"), but not a bare "recurring", since "a recurring
 # false-positive pattern" (musenmingle #449) is a precedent.
 # shellcheck disable=SC2034
-FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening|happens|failing|fails|crashing|crashes|broken|live|active|ongoing|reproduces)|(keeps?|kept) (recurring|firing|happening|failing|crashing|coming back)|recurring since|recur(s|red)([^a-z]|$)|(happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|(came|comes|coming|come) back|resurfac(e|es|ed|ing)|reappear(s|ed|ing)?'
+FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening|happens|failing|fails|crashing|crashes|broken|live|active|ongoing|reproduces)|(keeps?|kept) (recurring|firing|happening|failing|crashing|coming back)|recurring since|recur(s|red)([^a-z]|$)|(happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|(came|comes|coming|come) back|resurfac(e|es|ed|ing)|reappear(s|ed|ing)?|persis(t|ts|ted|ting)([^a-z]|$)|remains? (unresolved|open|broken|an issue)|continu(e|es|ed|ing) to (occur|happen|fail|recur)|unresolved|unfixed'
 # What came back, or failed again, that is not the error: "the rerun came back
 # green", "the lookup came back as closed", "the menu reappears correctly", "the
 # test failed again only because the runner was offline", "the error has not
@@ -64,7 +64,11 @@ FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening
 # fail/crash/occur/break again, resurface, reappear) is never a recurrence
 # (#305 R3, R10, R11).
 _FC_CHECK='\b(rerun|re-run|run|retry|test|check|health ?check|lookup|query|search|probe|request|response|result|build|job|ci|pipeline|workflow)s?'
-_FC_BENIGN_RESULT='(green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?|as [a-z]+|with no [a-z]+|[0-9]{3})'
+# A 2xx code (not any three-digit number, which admits 4xx/5xx error codes)
+# and a fixed list of benign "as …" forms (not any following word, which
+# admits "as a regression") — a bare error code or an open-ended "as X" struck
+# an error's own return as benign (#305 R2).
+_FC_BENIGN_RESULT='(green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?|as (closed|expected|empty)|with no [a-z]+|2[0-9]{2})'
 _FC_NEG='(not|n.t|never|no longer|nothing)'
 FC_RECURRING_BENIGN_RE="$_FC_NEG (come|came|comes|coming) back( \\w+)?|(came|comes|coming|come) back $_FC_BENIGN_RESULT|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because|$_FC_NEG recur(s|red)([^a-z]|\$)|$_FC_NEG (happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|$_FC_NEG resurfac(e|es|ed|ing)|$_FC_NEG reappear(s|ed|ing)?"
 # A check or run that came back failing: the error, whatever it came back as.

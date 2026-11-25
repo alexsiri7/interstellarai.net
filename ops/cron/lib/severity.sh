@@ -80,20 +80,28 @@ SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
 SEVERITY_SECRET_CUE_WORD_RE='(key|token|secret|credential|password)s?'
 
 # severity_owner_secret_sentence <text> — true when some sentence of <text>
-# names a credential cue word beside an UPPER_SNAKE variable or a
-# "third-party account": a structural fallback for an owner-held secret
-# blocker whose own wording misses the keyword floor above (SEVERITY_SECRET_RE
-# reads fixed phrasings of where a secret lives or whose it is; a plain
-# "the owner must replace UR_REQUESTY_KEY", a bare "Doppler project", or an
-# "only the owner has access to <noun>" that names no location word falls
-# outside it). Read only for a "Not done: blocked on" verdict
-# (lib/settle-ship-outcome.sh), which already declares no code fix possible,
-# so a false positive here costs only a question, never a close (#305 R2).
+# names a credential cue word beside an UPPER_SNAKE variable whose own last
+# segment is itself a cue word (UR_REQUESTY_KEY, not CACHE_KEY_PREFIX or
+# MAX_TOKENS, whose cue word sits mid-identifier or is pluralized), or beside
+# a "third-party account", and the same sentence also names an owner/
+# maintainer or an owner action or incident: a structural fallback for an
+# owner-held secret blocker whose own wording misses the keyword floor above
+# (SEVERITY_SECRET_RE reads fixed phrasings of where a secret lives or whose
+# it is; a plain "the owner must replace UR_REQUESTY_KEY", a bare "Doppler
+# project", or an "only the owner has access to <noun>" that names no
+# location word falls outside it). Read only for a "Not done: blocked on"
+# verdict (lib/settle-ship-outcome.sh), which already declares no code fix
+# possible, so a false positive here costs only a question, never a close
+# (#305 R2). Without both the trailing-segment and owner/incident
+# requirements, an ordinary identifier like CACHE_KEY_PREFIX or MAX_TOKENS
+# beside unrelated prose was enough to misfire (#305 R1).
 severity_owner_secret_sentence() {
-  local sentence
+  local sentence act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT
+  local ident_re='[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b'
   while IFS= read -r sentence; do
     grep -qiE "$SEVERITY_SECRET_CUE_WORD_RE" <<<"$sentence" || continue
-    { grep -qE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' <<<"$sentence" \
+    grep -qiE "\\b(owner|maintainer)\\b|$act|$bad" <<<"$sentence" || continue
+    { grep -qE "$ident_re" <<<"$sentence" \
         || grep -qiE 'third[- ]party accounts?' <<<"$sentence"; } && return 0
   done < <(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$1")
   return 1

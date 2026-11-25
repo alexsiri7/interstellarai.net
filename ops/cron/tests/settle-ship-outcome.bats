@@ -1758,7 +1758,13 @@ LOG
             'the build came back failing' \
             'the flaky test came back' 'the flaky test came back on Monday' \
             'the failing CI job came back after the merge' 'the timeout in the health check came back' \
-            'the 500 response came back' 'the same 500 response came back'; do
+            'the 500 response came back' 'the same 500 response came back' \
+            'the request came back 500 again' 'the health check came back 500' \
+            'the error came back as a regression' \
+            'the upstream rejection persists, same root cause as the precedent' \
+            'the bug remains unresolved despite the precedent fix' \
+            'this issue continues to occur in prod' \
+            'the crash remains an issue after the fix'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: duplicate of #8; %s.\nReport: /x\n' "$recurs" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
@@ -1776,6 +1782,7 @@ LOG
             'false positive as in #8: the test failed again only because the runner was offline' \
             'same as #8: the rerun came back with no errors' 'duplicate of #8; the lookup came back as closed' \
             'false positive as in #8: the health check came back 200' \
+            'same as #8: the health check came back as expected' \
             'duplicate of #8; the error has not come back since the fix' \
             "duplicate of #8; the error hasn't come back since the fix" \
             'duplicate of #8; the crash did not come back after the fix' \
@@ -1953,6 +1960,27 @@ LOG
     [ "$(asked_default)" = "" ]
     grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
     [[ "$output" == *"tier 3, default none"* ]]
+}
+
+# PR #345 review round 6 R1: a cue word (key/token/secret/credential/
+# password) sitting mid-identifier (CACHE_KEY_PREFIX) or pluralized
+# (MAX_TOKENS), with no owner, maintainer, owner action or incident word
+# anywhere in its sentence, is not an owner-held secret: tier stays 2 (or
+# whatever the verdict's own wording would otherwise give it) and no secret
+# question is asked.
+@test "reason: an ordinary UPPER_SNAKE identifier beside a secret cue word is not an owner-held secret (#305 R1)" {
+    lachesis_on
+    local verdict
+    for verdict in 'Not done: blocked on CACHE_KEY_PREFIX needing a rename across call sites in this repo.' \
+            'Not done: blocked on raising MAX_TOKENS to 4096, which touches generated code in two repos.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked 9
+        [[ "$output" == *"tier 2, default proceed"* ]] || { echo "wrongly raised to tier 3: $verdict"; return 1; }
+        ! grep -q 'only the owner can set' "$LACHESIS_ARGV" || { echo "wrongly asked as an owner secret: $verdict"; return 1; }
+    done
 }
 
 # PR #310 review: each owner-held-secret clause's own words, in a sentence
