@@ -49,6 +49,12 @@ setup() {
         'blocked on the Doppler secret SENTRY_AUTH_TOKEN, which only the owner can set' \
         'the RAILWAY_TOKEN Actions secret, which only the owner can rotate' \
         'blocked on a secret only the owner can set' \
+        'blocked on a secret only the owner has' 'blocked on a secret only the owner holds' \
+        'blocked on a secret only the owner knows' 'blocked on credentials only the maintainer controls' \
+        'blocked on a secret only the owner can access' 'blocked on a secret only the owner can change' \
+        'blocked on a secret only the owner can fix' 'blocked on a secret only the owner can supply' \
+        'blocked on a secret only the owner can see' 'blocked on a secret only the owner can view' \
+        'blocked on a secret only the owner can retrieve' 'blocked on a secret only the owner can reset' \
         'the upstream API key is rejected by the provider' \
         'an invalid third-party API key' \
         'configure the secrets manager access for the deploy'; do
@@ -71,7 +77,9 @@ setup() {
             'it reads third-party API keys correctly' 'it validates the upstream credentials correctly' \
             'the Worker secret was already set' \
             'the credentials check passed and only the maintainer can merge the fix' \
-            'the secrets manager stores them correctly, and only the maintainer can merge this'; do
+            'the secrets manager stores them correctly, and only the maintainer can merge this' \
+            'the credentials check passed; only the owner has to merge it' \
+            'the secrets check passed and only the maintainer merges the fix'; do
         [ "$(severity_tier 1 "$text")" = 1 ] || { echo "raised: $text"; return 1; }
     done
 }

@@ -31,14 +31,17 @@ _SEVERITY_SH=1
 # beside an owner action or an incident ("set the Worker secret", "the upstream
 # key is rejected", "the Doppler secret X, which only the owner can set"): "the
 # workflow reads repository secrets correctly" must not hold up an unrelated
-# close.
-_SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
+# close. "Only the owner" counts when the owner alone acts on the secret or has
+# it ("only the owner has", "can access"), not when the owner merges something
+# beside it ("only the maintainer can merge", "only the owner has to merge").
+_SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 _SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|revoked|unset|wrong|stale|not set)'
 _SEVERITY_WORD='[^ .;:!?]+'
+_SEVERITY_OWNER_ONLY="only (the )?(owner|maintainer) (holds?|owns?|controls?|knows?|has(\$|[,.;:!?)]| (access|it|them|the|that|this|those|its|their|a|an))|($_SEVERITY_WORD ){0,2}($_SEVERITY_OWNER_ACT|(can|could) (access|see|view|retrieve|fix|supply|change)))"
 _severity_owner_held() {
   local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
-    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|only (the )?(owner|maintainer)( $w){0,2} $act)"
+    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|$_SEVERITY_OWNER_ONLY)"
 }
 mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
@@ -49,7 +52,7 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
   _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
-  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} only (the )?(owner|maintainer)( $_SEVERITY_WORD){0,2} $_SEVERITY_OWNER_ACT"
+  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} $_SEVERITY_OWNER_ONLY"
 )
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
