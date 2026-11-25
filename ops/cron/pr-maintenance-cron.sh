@@ -75,7 +75,7 @@ HOLD_LABEL="hold"
 MAINTENANCE_STATE_DIR="$HOME/.archon/state/pr-maintenance"
 mkdir -p "$MAINTENANCE_STATE_DIR"
 # pr-review-cron.sh's per-PR markers (read only: <project>-<pr>.pid, PID:SHA
-# of an in-flight archon-review).
+# of an in-flight archon-review, and <project>-<pr>-reviewed.sha once reaped).
 REVIEW_STATE_DIR="$HOME/.archon/state/pr-review"
 # Review-stage retries: per PR in all, and per project per tick.
 REVIEW_RETRY_MAX="${REVIEW_RETRY_MAX:-2}"
@@ -137,14 +137,22 @@ correction_launched_for() {
 }
 
 # under_live_review <number> <headRefOid> — true (with a log line) when
-# pr-review-cron's archon-review is still running on this PR at this head. Its
-# publish-review refuses to post onto a head that moved under it, so a push
-# here would waste that review round (#336). A review of an older head is lost
-# anyway and holds nothing back.
+# pr-review-cron's archon-review is still running, or paused, on this PR at
+# this head. Its publish-review refuses to post onto a head that moved under it,
+# so a push here would waste that review round (#336). A review of an older head
+# is lost anyway and holds nothing back.
+# A paused run has no live process and the run DB records no head, so the head
+# is the one pr-review-cron last fired at: its pidfile's, or once reaped, the
+# -reviewed.sha it leaves behind (it fires no new review while one is active).
 under_live_review() {
-  local pid sha
-  IFS=: read -r pid sha < "$REVIEW_STATE_DIR/${PROJECT}-$1.pid" 2>/dev/null || return 1
-  [ -n "$pid" ] && [ "$sha" = "$2" ] && kill -0 "$pid" 2>/dev/null || return 1
+  local marker="$REVIEW_STATE_DIR/${PROJECT}-$1" pid="" sha
+  { IFS=: read -r pid sha < "$marker.pid"; } 2>/dev/null \
+    || sha=$(cat "$marker-reviewed.sha" 2>/dev/null) || return 1
+  [ "$sha" = "$2" ] || return 1
+  if ! { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } \
+    && ! archon_run_active "$REPO_DIR" "$PROJECT" "$ARCHON_REVIEW_WORKFLOWS_RE" "#$1([^0-9]|$)"; then
+    return 1
+  fi
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 
