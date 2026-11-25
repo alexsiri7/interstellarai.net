@@ -107,7 +107,7 @@ severity_owner_secret_sentence() {
   local sentence act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT
   while IFS= read -r sentence; do
     grep -qiE "$SEVERITY_SECRET_CUE_WORD_RE" <<<"$sentence" || continue
-    grep -qiE "\\b(owner|maintainer)\\b|$act|$bad" <<<"$sentence" || continue
+    grep -qiE "\\b(owner|maintainer)\\b|\\b($act)\\b|\\b($bad)\\b" <<<"$sentence" || continue
     { grep -qE "$SEVERITY_SECRET_IDENT_RE" <<<"$sentence" \
         || grep -qiE 'third[- ]party accounts?' <<<"$sentence"; } && return 0
   done < <(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$1")
