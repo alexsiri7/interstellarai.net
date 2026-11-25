@@ -707,6 +707,18 @@ launched() {
     grep -q -- "issue edit 20 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress" "$GH_ARGV"
 }
 
+@test "pick_and_fire's queued listing requests body, so a label-queue candidate's body-named blockers aren't missed" {
+    echo '[{"number":20}]' > "$T/fixtures/queued.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    run grep -- '--label archon:queued' "$GH_ARGV"
+    [ "$status" -eq 0 ]
+    fields=$(sed -E 's/.*--json ([A-Za-z,]+).*/\1/' <<<"$output")
+    [[ ",$fields," == *,body,* ]]
+}
+
 @test "pick_and_fire passes over an issue the ship circuit breaker parks" {
     echo '[{"number":20},{"number":21}]' > "$T/fixtures/queued.json"
     ship_breaker_check() { [ "$2" != 20 ] || return 1; }
@@ -1528,10 +1540,33 @@ issue_body() {
 
     [ "$SUMMARY_ACTION" = "none" ]
     run sed -n 's/^add_dependency .*"blocked_by_issue_number":\([0-9]*\)}$/\1/p' "$LACHESIS_ARGV"
-    [ "$output" = $'120\n9' ]
+    [ "$output" = "120" ]
     run jq -c '.waits_on' <<<"$(sed -n 's/^ask_question //p' "$LACHESIS_ARGV")"
     [ "$output" = '[{"repo":"alexsiri7/interstellarai.net","issue":5}]' ]
-    for n in 121 30 31; do [ "$(gh_calls -- "issues/$n ")" -eq 0 ]; done
+    for n in 121 30 9 31; do [ "$(gh_calls -- "issues/$n ")" -eq 0 ]; done
+}
+
+@test "gate: a negated clause (no longer / never / not / was) never names a blocker" {
+    for body in \
+        'This no longer depends on #8.' \
+        'This never depends on #8, just related.' \
+        'Not blocked by #8 anymore.' \
+        'It was blocked by #8 last week.'
+    do
+        printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-8"
+
+        run launch_blockers testproj 42 "$body"
+
+        [ "$status" -eq 1 ] || { echo "body: $body"; echo "output: $output"; return 1; }
+        [ "$(gh_calls -- 'issues/8 ')" -eq 0 ] || { echo "body: $body"; return 1; }
+    done
+}
+
+@test "gate: a body-named ref outside the owner's repos is never looked up or recorded" {
+    run launch_blockers testproj 42 'Depends on someoneelse/otherproj#8.'
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls -- 'someoneelse')" -eq 0 ]
 }
 
 @test "gate: body-named refs that are closed, PRs, missing, in an issues-disabled repo or in code blocks launch as usual" {

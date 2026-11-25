@@ -161,21 +161,27 @@ has_open_blockers() {
 # "depends on / blocked by / waits on" in the same clause (up to a ';' or the
 # end of a sentence) or in the list under such a line (blank lines before its
 # first item allowed). Other mentions never count ("Part of #121; depends on
-# #120" names only #120), and a named ref that is a PR, is closed or does not
-# resolve (404, or 410 for a repo with issues disabled) is ignored, so a typo
-# cannot hold an issue forever.
+# #120" names only #120), a clause that negates the phrase never counts either
+# ("no longer depends on #9", "not blocked by #9", "was blocked by #9"), and a
+# named ref that is a PR, is closed or does not resolve (404, or 410 for a repo
+# with issues disabled) is ignored, so a typo cannot hold an issue forever. A
+# body-named ref outside alexsiri7's own repos is never looked up or recorded —
+# the body is someone else's text, and this is the owner's token.
 # Prints `owner/repo<TAB>number<TAB>source` (dependency, sub-issue or body), one
 # per blocker. Exit 0 with blockers, 1 with none, 2 when a lookup failed: unlike
 # has_open_blockers this one gates a launch, so the caller fails closed.
 launch_blockers() {
-  local project="$1" issue="$2" body="${3:-}" this="alexsiri7/$1" found named ref r n out
+  local project="$1" issue="$2" body="${3:-}" this="alexsiri7/$1" found named ref r n out owner
   local open='.[] | select(.state == "open") | [(.repository_url | sub("^.*/repos/"; "")), .number'
   found=$(gh api "repos/$this/issues/$issue/dependencies/blocked_by?per_page=100" \
     --jq "$open, \"dependency\"] | @tsv" 2>/dev/null) || return 2
   found+=$'\n'$(gh api "repos/$this/issues/$issue/sub_issues?per_page=100" \
     --jq "$open, \"sub-issue\"] | @tsv" 2>/dev/null) || return 2
 
-  # mawk: no IGNORECASE, hence tolower().
+  # mawk: no IGNORECASE, hence tolower(). A clause that negates the phrase
+  # ("no longer depends on #9", "not blocked by #9", "was blocked by #9") is
+  # not a live blocker and is skipped — "un-" is already excluded by the
+  # phrase's own boundary check ("unblocked" has no non-letter before "blocked").
   named=$(awk '
     /^[[:space:]]*```/ { fence = !fence; next }
     fence { next }
@@ -184,10 +190,13 @@ launch_blockers() {
     { list = 0 }
     {
       n = split($0, clause, /;|\.[[:space:]]/)
-      for (i = 1; i <= n; i++)
-        if (match(tolower(clause[i]), /(^|[^a-z])(depends? on|blocked (by|on)|waits? (on|for))([^a-z]|$)/)) {
+      for (i = 1; i <= n; i++) {
+        c = tolower(clause[i])
+        if (match(c, /(^|[^a-z])(depends? on|blocked (by|on)|waits? (on|for))([^a-z]|$)/)) {
+          if (substr(c, 1, RSTART - 1) ~ /(^|[^a-z])(no longer|never|not|was)[[:space:]]*$/) continue
           print substr(clause[i], RSTART + RLENGTH - 1); list = /:[[:space:]]*$/; items = 0
         }
+      }
     }' <<<"$body" \
     | grep -oE 'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(^|[^A-Za-z0-9/_.-])#[0-9]+' \
     | while IFS= read -r ref; do
@@ -198,6 +207,11 @@ launch_blockers() {
         esac
         n="${ref##*[#/]}"
         [ "${r,,}" = "${this,,}" ] && r="$this"
+        # Only the owner's own repos: a body can name anyone's issue number,
+        # but a blocker worth looking up (and, downstream, recording as a
+        # native link or asking Lachesis about) must be one the factory's
+        # token actually has standing over.
+        owner="${r%%/*}"; [ "${owner,,}" = "alexsiri7" ] || continue
         [ "$r" = "$this" ] && [ "$n" = "$issue" ] && continue
         printf '%s\t%s\n' "$r" "$n"
       done | awk '!seen[tolower($0)]++' | head -n 10)
