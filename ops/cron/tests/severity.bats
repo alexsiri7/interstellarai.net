@@ -53,6 +53,96 @@ setup() {
     [ "$(severity_tier 1 'Force-Pushed to main')" = 3 ]
 }
 
+@test "owner_only_blocker matches a step only the owner can take" {
+    local text
+    for text in 'Not done: blocked on The fix is splitting RAILWAY_TOKEN into separate GitHub environment-scoped secrets (staging vs production) and turning on required reviewers on the production environment — a Railway-console and GitHub-repo-settings action with no git-tracked representation, which the issue itself calls a human step and which CLAUDE.md'\''s Railway Token Rotation section independently places outside agent reach..' \
+            'Not done: blocked on Provisioning the two RAILWAY_PROJECT_TOKEN secrets (Railway dashboard tokens stored under the staging/production GitHub environments) is a Railway-console + GitHub-settings action with no git-tracked representation' \
+            'What remains is purely human administration: creating the two Railway project tokens' \
+            'a Railway-console and GitHub-repo-settings action' \
+            'a Railway-console + GitHub-settings action' \
+            'Railway/GitHub console administration' \
+            'which the issue itself calls a human step' \
+            'places outside agent reach' \
+            'a human-only step CLAUDE.md places elsewhere' \
+            'the owner creating a Sentry auth token' \
+            'the owner storing the key in Doppler' \
+            'the owner has to create the deploy key' \
+            'a hand merge of ops/cron/lib/trust.sh' \
+            'PR #186, which needs a hand merge of ops/cron/lib/trust.sh' \
+            'an owner-gated merge path' \
+            'a step only the owner can take' \
+            'a token only the owner can obtain' \
+            'turning on branch protection' \
+            'a step in Doppler' \
+            'a change in the Railway dashboard' \
+            'a Cloudflare dashboard step' \
+            'PR #5, merged by hand' \
+            'an environment-secrets change for staging' \
+            'which needs a manual step' \
+            'the run is not authorised to merge it' \
+            'an owner-only change to the Railway project' \
+            'the owner has to upgrade the Railway plan before the quota lifts' \
+            'only the owner can pay for the Stripe subscription increase' \
+            'the owner authorizing the plan upgrade' \
+            'blocked on an account action the owner must take' \
+            'a billing action that only the owner can approve' \
+            'an owner-only plan upgrade' \
+            'an owner-gated payment method change' \
+            'owner-only account verification'; do
+        owner_only_blocker "$text" || { echo "missed: $text"; return 1; }
+    done
+}
+
+@test "owner_only_blocker leaves dependency and code blockers alone" {
+    local text
+    for text in '#8 landing first' \
+            'PR #8' \
+            'Owner-level product decision: keep the documented tradeoff' \
+            'the console logging refactor in #14' \
+            'the settings screen redesign (#31)' \
+            'the dashboard page component from #44' \
+            '#122 (owner sign-in) and the Owner-only scene editor' \
+            'PR #8, which the owner should review' \
+            'PR #8, which the owner must approve' \
+            '#8 (the Doppler client wrapper) landing first' \
+            '#8 landing first; the repro was confirmed by hand' \
+            'the Sentry dashboard widget in #31' \
+            '#12, the GitHub environments work' \
+            '#9, the manual steps checklist feature' \
+            '#44, the admin-dashboard rewrite landing first' \
+            'the new web-console component' \
+            '#31 (the environment settings page)' \
+            '#8 (repo settings UI)' \
+            '#8, moving config to Doppler' \
+            '#8 which adds two-factor login' \
+            '#8 (the admin permissions model)' \
+            '#8, where users are not authorized to edit' \
+            'a bug in the Sentry dashboard' \
+            '#8 (the owner settings page) landing first' \
+            '#8, the owner setup wizard' \
+            '#31, the owner creation flow' \
+            '#12, the owner approval workflow' \
+            '#8 which adds the maintainer'\''s settings screen' \
+            '#44 (the human approval queue) landing first' \
+            '#9, the owner storage quota' \
+            '#9, the owner configuration API' \
+            '#8, where only the owner can edit a scene' \
+            '#8, the branch protection check script' \
+            '#8, the required reviewers list in CODEOWNERS' \
+            'Not done: blocked on PR #8.' \
+            'Not done: blocked on #8 landing first.' \
+            '#8 (the GitHub settings page)' \
+            '#8, the owner-only settings changes screen' \
+            '#9, the billing dashboard widget' \
+            '#9, the account verification flow in the signup form' \
+            '#12, the payment method UI component' \
+            '#31 (the billing page redesign)' \
+            'the quota increase feature for teams' \
+            '#8, the plan upgrade screen redesign'; do
+        ! owner_only_blocker "$text" || { echo "matched: $text"; return 1; }
+    done
+}
+
 @test "severity.sh passes shellcheck" {
     command -v shellcheck >/dev/null || skip "shellcheck not installed"
     cd "$(dirname "$BATS_TEST_FILENAME")/.."

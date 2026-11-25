@@ -217,6 +217,20 @@ LOG
     [ "$(gh_calls 'archon:skipped')" -eq 0 ]
 }
 
+# #320: a verdict blocked on an owner-only step is never judgment-closed
+# either, even when it also cues a precedent close — closing it with no
+# question asked is exactly what asking with no default exists to prevent.
+@test "an owner-blocked verdict naming a precedent is parked, not closed on it (#320)" {
+    printf 'Not done: blocked on a hand merge of ops/cron/lib/trust.sh, which duplicates closed #8.\n' > "$RUN_LOG"
+    ref 8 closed-issue
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    [ "$(gh_calls 'matches closed precedent')" -eq 0 ]
+}
+
 @test "a closed ref the verdict gives no precedent reason for still parks, naming it" {
     printf 'No delivery needed: see #8, closed last week, for background.\nReport: /x\n' > "$RUN_LOG"
     ref 8 closed-issue
@@ -792,6 +806,16 @@ assert_released() {
     [[ "$output" == *"#7 released to run again (stale PR refs: #186)"* ]]
 }
 
+@test "pickup off: an owner-only blocker naming a stale PR is still released as before" {
+    printf 'Not done: blocked on PR #186, which needs a hand merge of ops/cron/lib/trust.sh.\nReport: /x\n' > "$RUN_LOG"
+    touch "$T/fixtures/gone-186"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 7 "--add-label archon:queued"
+}
+
 @test "lachesis pickup on: a release only drops archon:in-progress and asks nothing" {
     lachesis_on
     printf 'Not done: blocked on PR #186. Triage stopped.\n' > "$RUN_LOG"
@@ -1124,6 +1148,71 @@ asked_proceed() {
     [ "$(asked_default)" = "" ]
     sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("wait_days") or has("options") | not'
     [[ "$output" == *"tier 3, default none"* ]]
+}
+
+@test "tiers: a blocked-on verdict naming an owner-only step asks with no default; a dependency keeps its default" {
+    lachesis_on
+    printf 'Not done: blocked on splitting RAILWAY_TOKEN per environment, a Railway-console and GitHub-repo-settings action with no git-tracked representation.\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("wait_days") or has("options") | not'
+    [[ "$output" == *"tier 2, default none (owner-only blocker)"* ]]
+
+    : > "$LACHESIS_ARGV"; : > "$GH_ARGV"
+    printf 'Not done: blocked on #8 landing first.\n' > "$RUN_LOG"
+    printf 'issue\topen\n' > "$T/fixtures/state-8"
+    ref 8 open-issue
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: depend-8 -->" ]]
+    [[ "$output" == *"tier 2, default depend-8"* ]]
+}
+
+@test "tiers: a blocked-on verdict naming an account or billing action asks with no default" {
+    lachesis_on
+    printf 'Not done: blocked on verifying the account before the build-minutes quota lifts, an account action only the owner can take.\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("wait_days") or has("options") | not'
+    [[ "$output" == *"tier 2, default none (owner-only blocker)"* ]]
+}
+
+@test "tiers: an owner-only blocker naming a stale PR is asked, not released" {
+    lachesis_on
+    printf 'Not done: blocked on PR #186, which needs a hand merge of ops/cron/lib/trust.sh. Triage stopped.\n' > "$RUN_LOG"
+    touch "$T/fixtures/gone-186"
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-stale-refs')" -eq 0 ]
+    [ "$(asked_default)" = "" ]
+    grep -q -- "--add-label archon:skipped" "$GH_ARGV"
+}
+
+@test "tiers: owner-only wording in the issue title alone does not drop the default" {
+    lachesis_on
+    printf 'Not done: blocked on #8 landing first.\n' > "$RUN_LOG"
+    printf 'issue\topen\n' > "$T/fixtures/state-8"
+    ref 8 open-issue
+    fixture title-9 'Move RAILWAY_TOKEN, a Railway-console action with no git-tracked representation'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: depend-8 -->" ]]
+    [[ "$output" != *"owner-only blocker"* ]]
+}
+
+@test "tiers: tier 1 blocked on an owner-only step asks with no default instead of acting" {
+    lachesis_on
+    tier_outcome 1 'Not done: blocked on a Railway-console action with no git-tracked representation.'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    [ "$(gh_calls 'archon-settle-act')" -eq 0 ]
+    [[ "$output" == *"tier 1, default none (owner-only blocker)"* ]]
 }
 
 @test "tiers: any other Not done defaults to running once more" {

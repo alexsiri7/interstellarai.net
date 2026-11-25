@@ -13,6 +13,8 @@
 #   3 wait     prod data deletion or migration, history rewrites, repo
 #              visibility, legal/GDPR, money or accounts, secret rotation, store
 #              publishing: ask with no default.
+# A "Not done: blocked on" verdict whose blocker only the owner can clear
+# (owner_only_blocker) is asked with no default whatever its tier (#320).
 # An outcome that declares no tier is tier 2. The keyword floor below reads the
 # verdict and the issue title, never the body, and only ever raises a tier: a
 # false positive costs a question with no default (the factory's behaviour
@@ -58,6 +60,42 @@ SEVERITY_TIER3_RE=$(IFS='|'; echo "${SEVERITY_TIER3_WORDS[*]}")
 # shellcheck disable=SC2034  # read by issue-pickup-cron.sh settle_defaulted
 SETTLE_DEFAULT_ACTION_RE='close-completed|close-not-planned|depend-[0-9]+'
 
+# A "Not done: blocked on" verdict naming a step only the owner can take is
+# asked with no default (#320, the owner's decision of 2026-11-15): running it
+# again stops in the same place. The issue names four such classes: a console
+# or settings change, a secret or token only the owner can get, an account or
+# billing action, and a hand merge of a sensitive path. No run declares its
+# blocker's kind, so this list is matched over the verdict only, never the
+# title, as whole words, case-insensitive. A false positive costs a question
+# with no default, a false negative the ordinary default. Each entry names who
+# must act or the step, never a bare feature noun ("the owner settings page"),
+# and spells its verbs out rather than matching a stem.
+SETTLE_OWNER_BLOCKER_SITES='(railway|aws|gcp|google cloud|firebase|play|cloudflare|vercel|netlify|supabase|sentry|doppler|github|apple developer|app store connect)'
+SETTLE_OWNER_BLOCKER_WORDS=(
+  # a step only a person can take
+  'human[- ]only (steps?|actions?|tasks?|changes?|administration)'
+  '(a|an|one|is) (human|manual) (step|action|task)'
+  '(needs?|requires?|takes?) ((a|one|some) )?(human|manual) (steps?|actions?|tasks?)'
+  '(purely )?human administration'
+  'owner[- ](only|gated) (steps?|actions?|changes?|tasks?|paths?|merges?|merge paths?)'
+  'only (a human|a person|a maintainer|the owner|the maintainer) (can|could) (take|do|perform|make|get|obtain|provide|create|grant|set|merge|upgrade|purchase|verify|authori[sz]e|pay for)'
+  'the (owner|maintainer)(.s)? (has to|needs to|must|is to) (create|add|set|store|rotate|enable|configure|grant|provide|provision|obtain|upgrade|purchase|verify|authori[sz]e|pay for)'
+  'the (owner|maintainer) (creating|adding|setting|storing|rotating|enabling|configuring|granting|providing|provisioning|obtaining|upgrading|purchasing|verifying|authori[sz]ing|paying for)'
+  'outside ((the )?(agent|factory|automation)(.s)? )?reach' 'no git-tracked representation'
+  '(agent|factory|automation|pipeline|archon|run|bot|token)(.s)? (is |are |was )?not authori[sz]ed to'
+  # a console or settings change, as a step
+  "(steps?|actions?|changes?|tasks?) (in|on|via|through) (the )?(${SETTLE_OWNER_BLOCKER_SITES}[- ](console|dashboard)|doppler)"
+  "(${SETTLE_OWNER_BLOCKER_SITES}[- ](console|dashboard)|(repo|repository|github|org|organi[sz]ation|environment)[- ](settings|secrets))( (and|\+) [a-z-]+)? (steps?|actions?|changes?|tasks?|administration)"
+  "${SETTLE_OWNER_BLOCKER_SITES}( ?/ ?${SETTLE_OWNER_BLOCKER_SITES})? console administration"
+  '(turn(s|ing)? on|enabl(e|es|ing)|set(ting)? up|configur(e|es|ing)) (the )?(branch protection|required reviewers)'
+  # a hand merge of a gated path
+  'merged? by hand' '(a|needs?( a)?|requires?( a)?) (hand|manual)[- ]merge'
+  # an account or billing action
+  '(an?|the) (account|billing) action'
+  'owner[- ](only|gated) (payment method|account verification|billing change|plan upgrade|quota increase)'
+)
+SETTLE_OWNER_BLOCKER_RE=$(IFS='|'; echo "${SETTLE_OWNER_BLOCKER_WORDS[*]}")
+
 # severity_tier <declared> <text> — <declared> when it is 1, 2 or 3, else 2;
 # 3 whenever <text> matches the tier-3 floor.
 severity_tier() {
@@ -65,4 +103,9 @@ severity_tier() {
   [[ "$1" =~ ^[123]$ ]] && tier="$1"
   grep -qiwE "$SEVERITY_TIER3_RE" <<<"$2" && tier=3
   echo "$tier"
+}
+
+# owner_only_blocker <text> — 0 when <text> names a blocker only the owner can clear.
+owner_only_blocker() {
+  grep -qiwE "$SETTLE_OWNER_BLOCKER_RE" <<<"$1"
 }
