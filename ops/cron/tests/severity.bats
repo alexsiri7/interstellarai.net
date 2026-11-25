@@ -46,6 +46,9 @@ setup() {
         'set it as the RAILWAY_TOKEN GitHub Actions secret' \
         'rotate or verify a third-party credential' \
         'blocked on the Worker secret only the owner can set' \
+        'blocked on the Doppler secret SENTRY_AUTH_TOKEN, which only the owner can set' \
+        'the RAILWAY_TOKEN Actions secret, which only the owner can rotate' \
+        'blocked on a secret only the owner can set' \
         'the upstream API key is rejected by the provider' \
         'an invalid third-party API key' \
         'configure the secrets manager access for the deploy'; do

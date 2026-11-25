@@ -26,18 +26,19 @@
 _SEVERITY_SH=1
 
 # Secrets and credentials only the owner can rotate or set: each clause names
-# where the secret lives or whose it is, never a bare key, token or secret. A
-# secret named by where it lives counts only beside an owner action or an
-# incident ("set the Worker secret", "the upstream key is rejected", "a secret
-# only the owner can set"): "the workflow reads repository secrets correctly"
-# must not hold up an unrelated close.
+# where the secret lives or whose it is, or says only the owner holds it, never
+# a bare key, token or secret. A secret named by where it lives counts only
+# beside an owner action or an incident ("set the Worker secret", "the upstream
+# key is rejected", "the Doppler secret X, which only the owner can set"): "the
+# workflow reads repository secrets correctly" must not hold up an unrelated
+# close.
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 _SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|revoked|unset|wrong|stale|not set)'
 _SEVERITY_WORD='[^ .;:!?]+'
 _severity_owner_held() {
   local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
-    "($1)( $w){0,4} ($bad|(can|must|to|should|needs?) $act)"
+    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|only (the )?(owner|maintainer))"
 }
 mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
@@ -48,6 +49,7 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
   _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
+  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} only (the )?(owner|maintainer)"
 )
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
