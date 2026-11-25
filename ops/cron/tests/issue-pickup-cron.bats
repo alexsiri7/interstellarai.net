@@ -1701,6 +1701,23 @@ issue_body() {
     grep -q "#42 — open blockers (#8 (body))" "$LOGGED"
 }
 
+@test "gate: pick_and_fire launches nothing on an issue whose body cannot be read" {
+    QUEUED_ISSUES=(42 43)
+    load_fn pick_and_fire
+    gh() { if [[ "$*" == "issue view 42 "*"--json body" ]]; then return 1; fi; command gh "$@"; }
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #43" ]
+    [ "$(gh_calls -- 'issue edit 42 ')" -eq 0 ]
+    grep -q "#42 — could not read its body; not launching blind" "$LOGGED"
+}
+
+@test "gate: blocker_refs names a blocker's repo only when it is another repo" {
+    run blocker_refs testproj <<<$'alexsiri7/testproj\t8\tbody\nalexsiri7/otherrepo\t5\tdependency'
+    [ "$output" = "#8 (body), alexsiri7/otherrepo#5 (dependency)" ]
+}
+
 @test "gate: blockers or comments that cannot be read launch nothing in either mode" {
     echo '[{"number":42}]' > "$T/fixtures/queued.json"
     load_fn pick_and_fire

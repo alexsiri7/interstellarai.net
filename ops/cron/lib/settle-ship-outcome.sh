@@ -334,7 +334,7 @@ lookup_ref_kinds() {
 # The verdicts of the scope and ownership calls the factory makes itself (#270,
 # below). The blocked_reason grammar this project's triage policy
 # (.archon/sdlc/policy/triage.md) gives a split, as outcome.ts prints it:
-SPLIT_RE='^Not done: blocked on a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
+SPLIT_RE="^${VERDICT_BLOCKED}"'a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
 # A stop on where the change should land: here or in a shared repository.
 LAND_HERE_RE='(whether|where) to land|land(ing)? it (there|here|locally|upstream)'
 # A ref to another repository's issue: a real dependency on its work.
@@ -347,7 +347,7 @@ PLAN_SPLIT_RE='split off|should be split'
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
   case "$verdict" in
-    "Not done: blocked on "*|"Not done: planning stopped on calls only a person can make"*) ;;
+    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
     *) return 1 ;;
   esac
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
