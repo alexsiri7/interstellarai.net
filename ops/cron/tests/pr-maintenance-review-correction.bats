@@ -153,3 +153,34 @@ launches() { grep -c "^workflow run " "$STUB_ARCHON_ARGV" || true; }
     [ "$(launches)" -eq 2 ]
     ! grep -q "PR #602" "$STUB_ARCHON_ARGV"
 }
+
+@test "a PR under a live archon-review at its head gets neither a correction nor maintenance until the review exits (#336)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1), $(pr 601 bbbbbbb2 BEHIND)]"
+    correct 600 aaaaaaa1
+    mkdir -p "$HOME/.archon/state/pr-review"
+    sleep 60 &
+    local reviewer=$!
+    echo "$reviewer:aaaaaaa1" > "$HOME/.archon/state/pr-review/proj-600.pid"
+    echo "$reviewer:bbbbbbb2" > "$HOME/.archon/state/pr-review/proj-601.pid"
+    tick
+    [ "$(launches)" -eq 0 ]
+    [[ "$output" == *"proj: PR #600 is under a live archon-review at aaaaaaa — waiting for it to finish"* ]]
+    [[ "$output" == *"proj: PR #601 is under a live archon-review at bbbbbbb — waiting for it to finish"* ]]
+    kill "$reviewer"; wait "$reviewer" || true
+    tick
+    tick
+    grep -q "^workflow run archon-assist --cwd $BASE_DIR/proj PR #600 " "$STUB_ARCHON_ARGV"
+    grep -q "^workflow run archon-pr-maintenance --cwd $BASE_DIR/proj PR #601$" "$STUB_ARCHON_ARGV"
+}
+
+@test "a live archon-review of an older head does not hold the PR back" {
+    export GH_PR_LIST="[$(pr 600 bbbbbbb2)]"
+    correct 600 bbbbbbb2
+    mkdir -p "$HOME/.archon/state/pr-review"
+    sleep 60 &
+    local reviewer=$!
+    echo "$reviewer:aaaaaaa1" > "$HOME/.archon/state/pr-review/proj-600.pid"
+    tick
+    kill "$reviewer"; wait "$reviewer" || true
+    [ "$(launches)" -eq 1 ]
+}
