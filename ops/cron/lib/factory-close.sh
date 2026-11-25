@@ -67,10 +67,13 @@ _FC_CHECK='\b(rerun|re-run|run|retry|test|check|health ?check|lookup|query|searc
 # A 2xx code (not any three-digit number, which admits 4xx/5xx error codes)
 # and a fixed list of benign "as …" forms (not any following word, which
 # admits "as a regression") — a bare error code or an open-ended "as X" struck
-# an error's own return as benign (#305 R2).
+# an error's own return as benign (#305 R2). Only struck beside a
+# $_FC_CHECK-subject "came back" (below): without that subject requirement, an
+# error's own subject ("the crash came back with no fix deployed", "the 500s
+# came back 200 times") was struck as benign too (#305 R2).
 _FC_BENIGN_RESULT='(green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?|as (closed|expected|empty)|with no [a-z]+|2[0-9]{2})'
 _FC_NEG='(not|n.t|never|no longer|nothing)'
-FC_RECURRING_BENIGN_RE="$_FC_NEG (come|came|comes|coming) back( \\w+)?|(came|comes|coming|come) back $_FC_BENIGN_RESULT|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because|$_FC_NEG recur(s|red)([^a-z]|\$)|$_FC_NEG (happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|$_FC_NEG resurfac(e|es|ed|ing)|$_FC_NEG reappear(s|ed|ing)?"
+FC_RECURRING_BENIGN_RE="$_FC_NEG (come|came|comes|coming) back( \\w+)?|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because|$_FC_NEG recur(s|red)([^a-z]|\$)|$_FC_NEG (happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|$_FC_NEG resurfac(e|es|ed|ing)|$_FC_NEG reappear(s|ed|ing)?"
 # A check or run that came back failing: the error, whatever it came back as.
 FC_RECURRING_RESULT_RE='(came|comes|coming|come) back (failing|failed|red|broken|erroring|with (the same |new )?(errors?|failures?|500s?))'
 

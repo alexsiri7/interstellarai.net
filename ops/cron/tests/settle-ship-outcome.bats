@@ -1761,6 +1761,9 @@ LOG
             'the 500 response came back' 'the same 500 response came back' \
             'the request came back 500 again' 'the health check came back 500' \
             'the error came back as a regression' \
+            'the crash came back with no fix deployed' \
+            'the 500s came back with no change on our side' \
+            'the error came back 200 times since Monday' \
             'the upstream rejection persists, same root cause as the precedent' \
             'the bug remains unresolved despite the precedent fix' \
             'this issue continues to occur in prod' \
@@ -1839,6 +1842,20 @@ LOG
     [ "$status" -eq 0 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
+}
+
+# A "No work owed" verdict has no pr-kind short-circuit ahead of
+# no_precedent_close (unlike "No delivery needed", tested above): its own
+# pr arm is the only thing standing between a precedent GitHub has not
+# confirmed (an open, unmerged PR) and the close-not-planned default (#305 R4).
+@test "tiers: a No-work-owed precedent that is an open PR keeps the close default (#305 R4)" {
+    lachesis_on
+    ref 50 pr
+    printf 'No work owed in this repository: duplicate of #50, which already fixes this.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: proceed -->" ]]
 }
 
 # A verdict that cites no ref at all still gets its ordinary default, even
@@ -1981,6 +1998,39 @@ LOG
         [[ "$output" == *"tier 2, default proceed"* ]] || { echo "wrongly raised to tier 3: $verdict"; return 1; }
         ! grep -q 'only the owner can set' "$LACHESIS_ARGV" || { echo "wrongly asked as an owner secret: $verdict"; return 1; }
     done
+}
+
+# PR #345 review round 7 R1: the bare-identifier extraction fallback matched
+# any nearby UPPER_SNAKE token, so an unrelated constant in a different
+# sentence from the owner-secret clause could be named as the credential to
+# rotate. Extraction must require the identifier's own trailing segment to be
+# a cue word (severity.sh's SEVERITY_SECRET_IDENT_RE) — MAX_TOKENS's trailing
+# segment is the plural "TOKENS", which the singular-only pattern rejects.
+@test "reason: an unrelated constant elsewhere in the verdict is not named as the secret to rotate (#305 R1)" {
+    lachesis_on
+    printf 'Not done: blocked on the owner: the owner must rotate the Worker secret. The cache uses MAX_TOKENS to bound retries. No code change in this repo can rotate it.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    # The context field quotes the verdict verbatim (so MAX_TOKENS is expected
+    # there); only the question's own naming must not also list it.
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" \
+      | jq -e '.question == "archon-ship finished on #9 without a PR: its verdict says it waits on a secret or credential only the owner can set. Set or rotate it, then answer this question to let the factory run it again, or close the issue."'
+}
+
+# PR #345 review round 7 R3: a secret word in the issue title alone (not the
+# verdict) must not turn an ordinary maintainer question into a
+# secret-rotation question — the title is read only to raise severity_tier
+# (:410, its documented role), never to decide what the park question asks.
+@test "reason: a secret word in the issue title alone does not ask a secret-rotation question (#305 R3)" {
+    lachesis_on
+    fixture "title-9" 'Android build: signing key path is read from the wrong gradle property'
+    printf 'Not done: blocked on a maintainer: decide whether to ship this now or wait for the next release.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question .*does not confirm that nothing is needed' "$LACHESIS_ARGV"
+    ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
 }
 
 # PR #310 review: each owner-held-secret clause's own words, in a sentence

@@ -79,6 +79,14 @@ SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_CUE_WORD_RE='(key|token|secret|credential|password)s?'
 
+# An UPPER_SNAKE identifier whose own trailing segment is itself a cue word
+# (UR_REQUESTY_KEY, not CACHE_KEY_PREFIX or MAX_TOKENS, whose cue word sits
+# mid-identifier or is pluralized): the only pattern that correctly picks the
+# secret's own name out of a verdict's prose, as opposed to any nearby
+# UPPER_SNAKE identifier (#305 R1).
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_IDENT_RE='[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b'
+
 # severity_owner_secret_sentence <text> — true when some sentence of <text>
 # names a credential cue word beside an UPPER_SNAKE variable whose own last
 # segment is itself a cue word (UR_REQUESTY_KEY, not CACHE_KEY_PREFIX or
@@ -97,11 +105,10 @@ SEVERITY_SECRET_CUE_WORD_RE='(key|token|secret|credential|password)s?'
 # beside unrelated prose was enough to misfire (#305 R1).
 severity_owner_secret_sentence() {
   local sentence act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT
-  local ident_re='[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b'
   while IFS= read -r sentence; do
     grep -qiE "$SEVERITY_SECRET_CUE_WORD_RE" <<<"$sentence" || continue
     grep -qiE "\\b(owner|maintainer)\\b|$act|$bad" <<<"$sentence" || continue
-    { grep -qE "$ident_re" <<<"$sentence" \
+    { grep -qE "$SEVERITY_SECRET_IDENT_RE" <<<"$sentence" \
         || grep -qiE 'third[- ]party accounts?' <<<"$sentence"; } && return 0
   done < <(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$1")
   return 1

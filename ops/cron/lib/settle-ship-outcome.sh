@@ -882,20 +882,20 @@ question="archon-ship finished on #$issue without a PR, and GitHub does not conf
 # none; otherwise (R2 again) a variable beside a bare credential cue word, for
 # a phrasing the keyword floor and the location fallback both miss.
 if [[ "$verdict" == "Not done: blocked on "* ]] \
-    && { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block"$'\n'"$title" \
+    && { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
          || severity_owner_secret_sentence "$verdict_block"; }; then
   secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
-    | grep -iwE "$SEVERITY_SECRET_RE" | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' \
+    | grep -iwE "$SEVERITY_SECRET_RE" | grep -owE "$SEVERITY_SECRET_IDENT_RE" \
     | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
   if [ -z "$secret_names" ]; then
     secret_word='[^ .;:!?]+' secret_gap="( $secret_word){0,2}"
     secret_names=$({ grep -oiE "$SEVERITY_SECRET_LOCATION_RE,?${secret_gap} $secret_word" <<<"$verdict_block"
                       grep -oiE "$secret_word,?${secret_gap} $SEVERITY_SECRET_LOCATION_RE" <<<"$verdict_block"; } \
-      | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
+      | grep -owE "$SEVERITY_SECRET_IDENT_RE" | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
   fi
   if [ -z "$secret_names" ]; then
     secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
-      | grep -iE "$SEVERITY_SECRET_CUE_WORD_RE" | grep -owE '[A-Z][A-Z0-9]*(_[A-Z0-9]+)+' \
+      | grep -iE "$SEVERITY_SECRET_CUE_WORD_RE" | grep -owE "$SEVERITY_SECRET_IDENT_RE" \
       | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
   fi
   question="archon-ship finished on #$issue without a PR: its verdict says it waits on a secret or credential only the owner can set${secret_names:+ (${secret_names})}. Set or rotate it, then answer this question to let the factory run it again, or close the issue."
