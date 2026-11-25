@@ -1750,7 +1750,9 @@ LOG
 
     local recurs
     for recurs in 'this happened again, the third time this week' 'it recurred twice since the last close' \
-            'it resurfaced on 2026-11-12' 'it came back after the fix'; do
+            'it resurfaced on 2026-11-12' 'it came back after the fix' \
+            'the error has been firing again since Monday' 'the 500s came back on Monday' \
+            'the deploy failed again overnight' 'the sync came back failing after the merge'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: duplicate of #8; %s.\nReport: /x\n' "$recurs" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"

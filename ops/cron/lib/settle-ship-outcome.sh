@@ -490,7 +490,7 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
     # precedent is a closed same-repo issue the verdict names, unless the
     # verdict says the error still recurs.
     if [ "$fc_cue_precedent" = 1 ] && [ "$fc_refs_settled" = 1 ] && [ -n "$closed_refs" ] \
-        && ! grep -qiE "$FC_RECURRING_RE" <<<"$verdict_block"; then
+        && ! fc_still_recurring "$verdict_block"; then
       close_detail="Reason: it matches closed precedent ${closed_refs} (a false positive, duplicate or superseded report). Evidence: GitHub shows ${closed_refs} closed; the verdict above says how this issue matches it."
       close_as_done "matches closed precedent ${closed_refs}" --reason "not planned"
       close_detail=""
@@ -732,7 +732,7 @@ suggested_action() {
 # duplicate (its original may be this issue), or one whose lookup failed.
 no_precedent_close() {
   local ref
-  grep -qiE "$FC_RECURRING_RE" <<<"$verdict_block" && return 0
+  fc_still_recurring "$verdict_block" && return 0
   [ "${fc_cue_precedent:-0}" = 1 ] || return 1
   lookup_ref_kinds
   [ "$all_refs_known" = 1 ] || return 0

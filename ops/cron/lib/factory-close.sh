@@ -47,13 +47,21 @@ FC_PRECEDENT_RE='false[- ]positive|false premise|premise (is|was) false|not a (r
 FC_PRECEDENT_NEG_RE='not (a |an )?(false[- ]positive|duplicate)|is ?n.t (a |an )?(false[- ]positive|duplicate)'
 # A verdict saying the error is still live: a closed precedent did not end it.
 # A veto, so a phrasing it misses lets the close through: it lists the ways a
-# verdict says an error came back, but not a bare "recur", since "a recurring
-# false-positive pattern" (musenmingle #449) is a precedent, and a came back,
-# again or reappear only with the error as its subject, since "the rerun came
-# back green" is not one.
-_fc_error='(^|[^a-z])(it|this|errors?|crash(es)?|failures?|exceptions?|alerts?|bugs?|problems?|regressions?) (has |have |had |is |was )?'
+# verdict says an error came back, with any subject ("the deploy failed again",
+# "the 500s came back"), but not a bare "recurring", since "a recurring
+# false-positive pattern" (musenmingle #449) is a precedent.
 # shellcheck disable=SC2034
-FC_RECURRING_RE="still (recurring|recurs|firing|fires|occurring|occurs|happening|happens|failing|fails|crashing|crashes|broken|live|active|ongoing|reproduces)|(keeps?|kept) (recurring|firing|happening|failing|crashing|coming back)|recurring since|recurred (again|since|twice|daily|every|on)|recurs (daily|hourly|every|on)|${_fc_error}(recur(s|red)|(happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|(came|comes|coming|come) back|resurfac(e|es|ed|ing)|reappear(s|ed|ing)?)"
+FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening|happens|failing|fails|crashing|crashes|broken|live|active|ongoing|reproduces)|(keeps?|kept) (recurring|firing|happening|failing|crashing|coming back)|recurring since|recur(s|red)([^a-z]|$)|(happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|(came|comes|coming) back|resurfac(e|es|ed|ing)|reappear(s|ed|ing)?'
+# What came back, or failed again, that is not the error: "the rerun came back
+# green", "the menu reappears correctly", "the test failed again only because
+# the runner was offline".
+FC_RECURRING_BENIGN_RE='(came|comes|coming) back (green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?)|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|again,? (only|just) because'
+
+# fc_still_recurring <verdict> — true when the verdict says the error is still
+# live, once each benign phrasing is struck out.
+fc_still_recurring() {
+  sed -E "s/$FC_RECURRING_BENIGN_RE//Ig" <<<"$1" | grep -qiE "$FC_RECURRING_RE"
+}
 # shellcheck disable=SC2034
 FC_OWNER_CUE_RE='(owner|maintainer|author)[^.]{0,120}(decided|said|asked|answered|confirmed|agreed|wrote|stated|instructed|directed|ruled)'
 # shellcheck disable=SC2034
