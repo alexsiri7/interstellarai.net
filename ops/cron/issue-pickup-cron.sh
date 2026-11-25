@@ -159,10 +159,11 @@ has_open_blockers() {
 # checked right before a launch (#306): its native blocked_by dependencies and
 # its sub-issues, in any repository, and the open issues its body names after
 # "depends on / blocked by / waits on" in the same clause (up to a ';' or the
-# end of a sentence) or in the list right under such a line. Other mentions
-# never count ("Part of #121; depends on #120" names only #120), and a named
-# ref that is a PR, is closed or does not resolve (404, or 410 for a repo with
-# issues disabled) is ignored, so a typo cannot hold an issue forever.
+# end of a sentence) or in the list under such a line (blank lines before its
+# first item allowed). Other mentions never count ("Part of #121; depends on
+# #120" names only #120), and a named ref that is a PR, is closed or does not
+# resolve (404, or 410 for a repo with issues disabled) is ignored, so a typo
+# cannot hold an issue forever.
 # Prints `owner/repo<TAB>number<TAB>source` (dependency, sub-issue or body), one
 # per blocker. Exit 0 with blockers, 1 with none, 2 when a lookup failed: unlike
 # has_open_blockers this one gates a launch, so the caller fails closed.
@@ -178,13 +179,14 @@ launch_blockers() {
   named=$(awk '
     /^[[:space:]]*```/ { fence = !fence; next }
     fence { next }
-    list && /^[[:space:]]*([-*]|[0-9]+\.)[[:space:]]/ { print; next }
+    list && /^[[:space:]]*([-*]|[0-9]+\.)[[:space:]]/ { print; items = 1; next }
+    list && !items && /^[[:space:]]*$/ { next }
     { list = 0 }
     {
       n = split($0, clause, /;|\.[[:space:]]/)
       for (i = 1; i <= n; i++)
         if (match(tolower(clause[i]), /(^|[^a-z])(depends? on|blocked (by|on)|waits? (on|for))([^a-z]|$)/)) {
-          print substr(clause[i], RSTART + RLENGTH - 1); list = /:[[:space:]]*$/
+          print substr(clause[i], RSTART + RLENGTH - 1); list = /:[[:space:]]*$/; items = 0
         }
     }' <<<"$body" \
     | grep -oE 'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(^|[^A-Za-z0-9/_.-])#[0-9]+' \
@@ -874,9 +876,8 @@ pick_and_fire() {
   # And for the blocker gate (#306): an issue under an hour past a blocked
   # verdict, or with open blockers its labels missed (a sub-issue or a body
   # naming one added after it was queued, a cross-repo dependency), stays
-  # queued and is checked again next tick. It is not relabelled archon:blocked:
-  # promote_unblocked reads native links only and would flip a body-named block
-  # straight back.
+  # queued and is checked again next tick; a body-named blocker is recorded as
+  # a native dependency (gh_depend_body_blockers).
   local issue="" cand rc blockers body
   for cand in "${candidates[@]}"; do
     if ! trust_comments_ok "$project" issue "$cand"; then
@@ -900,6 +901,7 @@ pick_and_fire() {
     rc=0; blockers=$(launch_blockers "$project" "$cand" "$body") || rc=$?
     if [ "$rc" = 0 ]; then
       log "$project: #$cand — open blockers ($(blocker_refs "$project" <<<"$blockers")), not launching"
+      gh_depend_body_blockers "$project" "$cand" "$blockers"
       SUMMARY_BLOCKED=$((SUMMARY_BLOCKED + 1))
       continue
     elif [ "$rc" = 2 ]; then
@@ -1078,6 +1080,25 @@ lachesis_pick() {
   fi
 
   fire_ship "$project" "$issue"
+}
+
+# gh_depend_body_blockers <project> <issue> <launch_blockers lines> — record
+# <issue>'s body-named blockers, in any repository, as GitHub blocked_by links:
+# the label queue's record of a dependency, as Lachesis's is for lachesis_pick
+# (lachesis_hold_blocked). Sub-issues and native dependencies already are one,
+# and a recorded blocker comes back as a native one, so nothing is posted twice.
+gh_depend_body_blockers() {
+  local project="$1" issue="$2" lines="$3" r n src id failed=""
+  while IFS=$'\t' read -r r n src; do
+    [ "$src" = body ] || continue
+    if ! id=$(gh api "repos/$r/issues/$n" --jq .id 2>/dev/null) || ! [[ "$id" =~ ^[0-9]+$ ]] \
+        || ! gh api --method POST "repos/alexsiri7/$project/issues/$issue/dependencies/blocked_by" \
+          -F issue_id="$id" >/dev/null 2>&1; then
+      failed+=", $r#$n"
+    fi
+  done <<<"$lines"
+  [ -z "$failed" ] \
+    || log "$project: #$issue — could not record ${failed#, } as its blocked_by dependencies; tried again next tick"
 }
 
 # lachesis_hold_blocked <project> <issue> <launch_blockers lines> — record

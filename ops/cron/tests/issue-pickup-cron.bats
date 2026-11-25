@@ -31,6 +31,8 @@ setup() {
     # blocker-list-<N>.json / child-list-<N>.json run through the script's own
     # --jq; a ref the body names, from ref-<owner>-<repo>-<N> ("issue<TAB>open"),
     # absent = HTTP 404, or HTTP 410 when ref-<owner>-<repo>-<N>.gone exists.
+    # A body-named blocker recorded as a native dependency (POST blocked_by)
+    # succeeds unless GH_DEPEND_RC says otherwise; issue #N's id is 90N.
     # An issue's body (`issue view --json body`), from body-<N>; absent = empty.
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -53,6 +55,8 @@ case "$*" in
                                                api_list "blocker-list-$(issue_of "$*")" "$@" ;;
   *sub_issues*repository_url*)                 [ -n "${GH_BLOCKERS_FAIL:-}" ] && exit 1
                                                api_list "child-list-$(issue_of "$*")" "$@" ;;
+  *"api --method POST repos/"*dependencies/blocked_by*) exit "${GH_DEPEND_RC:-0}" ;;
+  *"api repos/"*"--jq .id")                    sed -E 's#^api repos/[^/]+/[^/]+/issues/([0-9]+) .*#90\1#' <<<"$*" ;;
   *"api repos/"*pull_request*)                 f="$GH_FIXTURES/ref-$(sed -E 's#^api repos/([^/]+)/([^/]+)/issues/([0-9]+) .*#\1-\2-\3#' <<<"$*")"
                                                [ -e "$f.gone" ] && { echo 'gh: Issues are disabled for this repo (HTTP 410)' >&2; exit 1; }
                                                [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
@@ -128,6 +132,7 @@ STUB
     load_fn launch_blockers
     load_fn blocker_refs
     load_fn blocked_verdict_recent
+    load_fn gh_depend_body_blockers
     load_fn has_archon_label
     load_fn has_human_label
     load_fn ship_slot_busy
@@ -1556,6 +1561,16 @@ issue_body() {
     [ "$output" = $'alexsiri7/testproj\t8\tbody\nalexsiri7/otherrepo\t5\tbody' ]
 }
 
+@test "gate: a list a blank line below its 'Blocked by:' line is read, up to the next blank line" {
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-otherrepo-5"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-9"
+
+    run launch_blockers testproj 42 $'Status for the next run:\n\nBlocked by:\n\n- alexsiri7/otherrepo#5\n\n- #9 is unrelated'
+
+    [ "$status" -eq 0 ]
+    [ "$output" = $'alexsiri7/otherrepo\t5\tbody' ]
+}
+
 @test "gate: a blocker found natively and in the body is listed once, as the native one" {
     printf 'alexsiri7/testproj\t8\tsub-issue\n' > "$T/fixtures/child-list-42"
     printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-8"
@@ -1630,6 +1645,48 @@ issue_body() {
 
     [ "$SUMMARY_ACTION" = "pickup #43" ]
     grep -q "#42 — open blockers (#8 (body))" "$LOGGED"
+}
+
+@test "gate: pick_and_fire records body-named blockers, in any repo, as native dependencies" {
+    jq -n '[{number: 42, body: "Depends on #8 and alexsiri7/otherrepo#5"}]' > "$T/fixtures/queued.json"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-8"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-otherrepo-5"
+    printf 'alexsiri7/testproj\t50\tsub-issue\nalexsiri7/otherrepo\t7\tdependency\n' > "$T/fixtures/child-list-42"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    run grep -- '--method POST' "$GH_ARGV"
+    [ "$output" = $'api --method POST repos/alexsiri7/testproj/issues/42/dependencies/blocked_by -F issue_id=908\napi --method POST repos/alexsiri7/testproj/issues/42/dependencies/blocked_by -F issue_id=905' ]
+    ! grep -q 'could not record' "$LOGGED"
+}
+
+@test "gate: pick_and_fire names a blocker it could not record and still launches nothing" {
+    jq -n '[{number: 42, body: "Depends on #8"}]' > "$T/fixtures/queued.json"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-8"
+    export GH_DEPEND_RC=1
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    grep -q "#42 — could not record alexsiri7/testproj#8 as its blocked_by dependencies; tried again next tick" "$LOGGED"
+}
+
+@test "gate: a taken run-it-again default does not launch past an open blocker" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    echo '"No answer came within the wait, so the default was taken: Run it. <!-- archon-settle-default: proceed -->"' \
+        > "$T/fixtures/last-comment-42"
+    printf 'alexsiri7/testproj\t50\tsub-issue\n' > "$T/fixtures/child-list-42"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'archon:in-progress')" -eq 0 ]
+    grep -qx 'add_dependency {"repo":"alexsiri7/testproj","issue_number":42,"blocked_by_issue_number":50}' "$LACHESIS_ARGV"
 }
 
 @test "gate: pick_and_fire reads the body of an issue queued this tick but missing from the list" {
