@@ -1752,7 +1752,10 @@ LOG
     for recurs in 'this happened again, the third time this week' 'it recurred twice since the last close' \
             'it resurfaced on 2026-11-12' 'it came back after the fix' \
             'the error has been firing again since Monday' 'the 500s came back on Monday' \
-            'the deploy failed again overnight' 'the sync came back failing after the merge'; do
+            'the deploy failed again overnight' 'the sync came back failing after the merge' \
+            'the bugs come back every release' 'the error has come back since the fix' \
+            'the 500s have come back' 'the crash happened again just because the fix was never deployed' \
+            'the build came back failing'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: duplicate of #8; %s.\nReport: /x\n' "$recurs" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
@@ -1767,7 +1770,9 @@ LOG
     for benign in 'false positive, a recurring false-positive pattern, as in #8' \
             'same as #8: the rerun came back green' \
             'duplicate of #8; the menu reappears correctly after the fix' \
-            'false positive as in #8: the test failed again only because the runner was offline'; do
+            'false positive as in #8: the test failed again only because the runner was offline' \
+            'same as #8: the rerun came back with no errors' 'duplicate of #8; the lookup came back as closed' \
+            'false positive as in #8: the health check came back 200'; do
         : > "$GH_ARGV"
         printf 'No delivery needed: %s.\nReport: /x\n' "$benign" > "$RUN_LOG"
         run "$SCRIPT" testproj 9 "$RUN_LOG"
