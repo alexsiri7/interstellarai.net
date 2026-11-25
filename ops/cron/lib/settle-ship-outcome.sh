@@ -50,8 +50,10 @@
 # a question's default taken after two days on tier 2, and dropped on tier 3,
 # where the question waits. A tier comes from the outcome JSON's "tier" (none
 # today, so tier 2) raised by a keyword floor; a pipeline-health issue is tier
-# 3. Each action is taken or offered once per issue (a comment marker). With
-# pickup off nothing here changes.
+# 3. A "Not done: blocked on" verdict whose blocker only the owner can clear
+# (owner_only_blocker, lib/severity.sh) gets no default either, and is not
+# released by a stale ref (#320). Each action is taken or offered once per
+# issue (a comment marker). With pickup off nothing here changes.
 #
 # Before release_if_stale and the tiers, three scope and ownership calls are
 # the factory's own (#270), pickup on or off: a triage split verdict (the
@@ -404,6 +406,8 @@ fi
 # before any release, tier action or question.
 tier=$(severity_tier "$declared_tier" "$verdict_block"$'\n'"$title")
 [ "$health_filed" = 1 ] && tier=3
+owner_blocked=0
+[[ "$verdict" == "Not done: blocked on "* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"Not done: blocked on "*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -659,13 +663,17 @@ if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
 fi
 
 stale_note=""
-[ "$health_filed" = 0 ] && [ "$defers" = 1 ] && [ "${#refs[@]}" -gt 0 ] && release_if_stale
+# An owner-only blocker is not released with pickup on (#320): it is asked with
+# no default below.
+[ "$health_filed" = 0 ] && [ "$defers" = 1 ] && [ "${#refs[@]}" -gt 0 ] \
+  && ! { [ "$owner_blocked" = 1 ] && lachesis_pickup_enabled; } && release_if_stale
 
 # ── Severity tiers (#237), with Lachesis pickup on ──────────────────────────
 # Reached only once the confirmed closes above and release_if_stale have
 # passed, and never under --recheck. The verdict's suggested action is taken
 # at once on tier 1, offered as the question's default on tier 2 and dropped on
-# tier 3. Each action is taken or offered once per issue: its marker on any
+# tier 3 and for a blocked verdict whose blocker only the owner can clear
+# (#320). Each action is taken or offered once per issue: its marker on any
 # comment (the act's own, or the question Lachesis posts with the default)
 # turns a later run's suggestion into a plain question, so "run it again" runs
 # at most once and an ignored default is not offered again.
@@ -794,10 +802,11 @@ action=wait tier_log=""
 ask_defaults=()
 if lachesis_pickup_enabled; then
   settle_resume_act
-  [ "$tier" = 3 ] || action=$(suggested_action)
+  [ "$tier" = 3 ] || [ "$owner_blocked" = 1 ] || action=$(suggested_action)
   [ "$action" != wait ] && settle_marked "$action" && action="wait"
   [ "$action" != wait ] && [ "$tier" = 1 ] && ! settle_act "$action" && action="wait"
   tier_log=", tier $tier, default none"
+  [ "$owner_blocked" = 1 ] && tier_log+=" (owner-only blocker)"
   if [ "$action" != wait ]; then
     tier_log=", tier $tier, default $action"
     # Any answer releases the issue to run again: pickup carries out only a
