@@ -388,9 +388,9 @@ review_retry_blocked() {
     echo "parked: its worktree ${wt:-(unknown)} is gone"; return 0
   fi
   # Parked: nothing else pushes to a failed run's branch (Phase 2 skips it).
-  if ! pr_checks_green "$pr"; then
-    echo "parked: its checks are not all green"; return 0
-  fi
+  pr_checks_green "$pr" || rc=$?
+  if [ "$rc" = 1 ]; then echo "parked: its checks are not all green"; return 0; fi
+  if [ "$rc" != 0 ]; then echo "its checks could not be read"; return 0; fi
   # The resumed review reads the PR thread.
   trust_comments_ok "$PROJECT" pr "$pr" || rc=$?
   if [ "$rc" = 1 ]; then echo "untrusted: it has untrusted comments or reviews"; return 0; fi
@@ -488,7 +488,7 @@ latest_review_report() {
 # release the issue it closes for a fresh run (lachesis_release_issue, one
 # comment). The branch stays. Exit 1 when the close failed.
 close_failed_run_pr() {
-  local pr="$1" run="$2" reason="$3" sha="$4" issue pointer
+  local pr="$1" run="$2" reason="$3" sha="$4" issue pointer released
   if [ -n "$6" ]; then
     pointer="the next run must address the blocking findings in the last review: $6"
   else
@@ -503,9 +503,13 @@ close_failed_run_pr() {
   log "$PROJECT: closed PR #$pr, left by failed archon run $run ($reason) and not reviewed ready at ${sha:0:7}"
   issue=$(pr_closing_issue "$5")
   [ -n "$issue" ] || return 0
-  lachesis_release_issue "alexsiri7/$PROJECT" "$issue" \
-    || log "$PROJECT: #$issue — could not release it for a fresh run after closing PR #$pr"
-  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. Released archon:in-progress: $requeue_note
+  if lachesis_release_issue "alexsiri7/$PROJECT" "$issue"; then
+    released="Released archon:in-progress: $requeue_note"
+  else
+    log "$PROJECT: #$issue — could not release it for a fresh run after closing PR #$pr"
+    released="Could not release archon:in-progress: it needs re-queueing by hand."
+  fi
+  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. $released
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
@@ -667,14 +671,16 @@ held_review_merge_gate() {
 # pr_checks_green <number> — exit 0 when the PR has at least one check and
 # every one concluded success, neutral or skipped: the rule the deliver tail's
 # check-ci applies, so a run resumed on it concludes instead of re-pausing.
-# Not mergeStateStatus CLEAN, which looks only at required checks. Any read or
-# parse failure is not green.
+# Not mergeStateStatus CLEAN, which looks only at required checks. Exit 1 when
+# they are not all green, 2 when they could not be read or parsed: not green
+# either, but nothing is known about them.
 pr_checks_green() {
-  local view
-  view=$(gh pr view "$1" --json statusCheckRollup 2>/dev/null) || return 1
+  local view rc=0
+  view=$(gh pr view "$1" --json statusCheckRollup 2>/dev/null) || return 2
   printf '%s' "$view" | jq -e '
     [.statusCheckRollup[]? | ((.conclusion // .state // "") | ascii_upcase)]
-    | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1
+    | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1 || rc=$?
+  case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
 for PROJECT in "${PROJECTS[@]}"; do

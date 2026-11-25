@@ -514,6 +514,32 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     [ -f "$HOME/.archon/state/deadlines/failed-run--proj--362" ]
 }
 
+@test "unreadable checks neither park nor close a PR with retries left" {
+    export GH_PR_LIST="[$(pr 363 archon/task-c)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-363 archon/task-c "$ROUTE_ERR")")
+    report 363 sha363 "Verdict: not ready"
+    GH_CHECKS='{"statusCheckRollup":[{"name":"ci","state":"IN_PROGRESS"}]}' tick 0
+    tick 3600
+    GH_CHECKS='not json' tick $((6 * 3600))
+    gh_not_called '^pr close'
+    [[ "$output" == *"not retrying failed run run-363: its checks could not be read"* ]]
+    sed -i 's/^exit 0$/[ "$1 $2" = "pr view" ] \&\& exit 1\nexit 0/' "$HOME/.local/bin/gh"
+    tick $((7 * 3600))
+    gh_not_called '^pr close'
+    [[ "$output" == *"not retrying failed run run-363: its checks could not be read"* ]]
+}
+
+@test "a release GitHub refuses is reported on the issue as not done" {
+    export GH_PR_LIST="[$(pr 361 archon/task-a)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "Process terminated (SIGTERM)")")
+    sed -i 's/^exit 0$/[ "$1 $2" = "issue edit" ] \&\& exit 1\nexit 0/' "$HOME/.local/bin/gh"
+    FAILED_RUN_CLOSE_SECONDS=0 run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr close 361 '
+    gh_called 'Could not release archon:in-progress: it needs re-queueing by hand\.$'
+    gh_not_called 'Released archon:in-progress'
+    [[ "$output" == *"#1 — could not release it for a fresh run after closing PR #361"* ]]
+}
+
 @test "a close that fails leaves the issue alone and the PR marked" {
     export GH_PR_LIST="[$(pr 361 archon/task-a)]"
     ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "Process terminated (SIGTERM)")")
