@@ -69,7 +69,9 @@ setup() {
             'the secret binding name is misspelled in code' \
             'the workflow reads repository secrets correctly' 'the secrets manager stores them correctly' \
             'it reads third-party API keys correctly' 'it validates the upstream credentials correctly' \
-            'the Worker secret was already set'; do
+            'the Worker secret was already set' \
+            'the credentials check passed and only the maintainer can merge the fix' \
+            'the secrets manager stores them correctly, and only the maintainer can merge this'; do
         [ "$(severity_tier 1 "$text")" = 1 ] || { echo "raised: $text"; return 1; }
     done
 }

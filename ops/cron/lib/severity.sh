@@ -38,7 +38,7 @@ _SEVERITY_WORD='[^ .;:!?]+'
 _severity_owner_held() {
   local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
-    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|only (the )?(owner|maintainer))"
+    "($1),?( $w){0,6} ($bad|(can|must|to|should|needs?) $act|only (the )?(owner|maintainer)( $w){0,2} $act)"
 }
 mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
@@ -49,7 +49,7 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
   _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
-  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} only (the )?(owner|maintainer)"
+  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} only (the )?(owner|maintainer)( $_SEVERITY_WORD){0,2} $_SEVERITY_OWNER_ACT"
 )
 # shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
 SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
