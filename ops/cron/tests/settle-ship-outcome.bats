@@ -1759,12 +1759,19 @@ LOG
         [ "$(gh_calls 'factory-closed')" -eq 0 ]
     done
 
-    # musenmingle #449: a recurring false-positive pattern is a precedent.
-    : > "$GH_ARGV"
-    printf 'No delivery needed: false positive, a recurring false-positive pattern, as in #8.\nReport: /x\n' > "$RUN_LOG"
-    run "$SCRIPT" testproj 9 "$RUN_LOG"
-    [ "$status" -eq 0 ]
-    assert_factory_closed 9 "--reason not planned"
+    # musenmingle #449: a recurring false-positive pattern is a precedent, and
+    # what came back or failed again here is not the error.
+    local benign
+    for benign in 'false positive, a recurring false-positive pattern, as in #8' \
+            'same as #8: the rerun came back green' \
+            'duplicate of #8; the menu reappears correctly after the fix' \
+            'false positive as in #8: the test failed again only because the runner was offline'; do
+        : > "$GH_ARGV"
+        printf 'No delivery needed: %s.\nReport: /x\n' "$benign" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_factory_closed 9 "--reason not planned" || { echo "not closed: $benign"; return 1; }
+    done
 }
 
 # A close default taken after two days, or a tier-1 close, would close on the
@@ -1791,6 +1798,26 @@ LOG
     [ "$status" -eq 0 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
+
+    # A precedent GitHub cannot confirm is no precedent either: #8's lookup fails.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    rm "$T/fixtures/ref-8"
+    tier_outcome 1 'No work owed in this repository: duplicate of #8.'
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
+}
+
+# A duplicate-closed ref the verdict names for context, not as its precedent,
+# leaves the close default alone.
+@test "tiers: a duplicate-closed ref with no precedent claim keeps the close default (#305)" {
+    lachesis_on
+    ref 490 closed-duplicate
+    printf 'No delivery needed: already delivered in the last release (see also #490 for context).\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: close-completed -->" ]]
 }
 
 @test "reason: the owner-secret question names only a variable from the sentence naming the secret" {
@@ -1801,6 +1828,16 @@ LOG
     assert_parked 9
     grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
     ! grep -q 'HTTP_403)' "$LACHESIS_ARGV"
+
+    # Named with a comma and a longer aside, beside a closed precedent.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    printf 'Not done: blocked on the Doppler secret SENTRY_AUTH_TOKEN, which only the owner can set; same as #8.\nReport: /x\n' > "$RUN_LOG"
+    ref 8 closed-issue
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    grep -q '^ask_question .*only the owner can set (SENTRY_AUTH_TOKEN)' "$LACHESIS_ARGV"
 
     # A verdict that is not blocked on the secret keeps the question it would ask.
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"

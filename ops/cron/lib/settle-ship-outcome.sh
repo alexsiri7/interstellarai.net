@@ -728,11 +728,14 @@ suggested_action() {
 }
 
 # no_precedent_close — true when the verdict says the error still recurs, or
-# names a ref closed as a duplicate (its original may be this issue).
+# rests on a precedent whose refs GitHub does not confirm: one closed as a
+# duplicate (its original may be this issue), or one whose lookup failed.
 no_precedent_close() {
   local ref
   grep -qiE "$FC_RECURRING_RE" <<<"$verdict_block" && return 0
+  [ "${fc_cue_precedent:-0}" = 1 ] || return 1
   lookup_ref_kinds
+  [ "$all_refs_known" = 1 ] || return 0
   for ref in "${refs[@]}"; do
     [ "${kind[$ref]:-}" = closed-duplicate ] && return 0
   done
