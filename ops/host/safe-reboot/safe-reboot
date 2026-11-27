@@ -126,8 +126,13 @@ conf_get() {
     [ -r "$CONF" ] || return 0
     sed -nE "s/^[[:space:]]*$1=[\"']?([A-Za-z0-9_.-]*)[\"']?[[:space:]]*(#.*)?\$/\\1/p" "$CONF" | tail -n 1
 }
-MODE="${SAFE_REBOOT_MODE:-$(conf_get SAFE_REBOOT_MODE)}"; MODE="${MODE:-warm}"
-WAKE_S="${SAFE_REBOOT_WAKE_S:-$(conf_get SAFE_REBOOT_WAKE_S)}"; WAKE_S="${WAKE_S:-120}"
+# systemd's EnvironmentFile= keeps a trailing "# comment" as part of the value
+# (SAFE_REBOOT_MODE="cold  # attended test passed ..."), so strip comments,
+# quotes and whitespace from the environment value too. Without this the
+# 2026-11-26 gate rebooted warm despite cold mode being set, and hung.
+conf_norm() { local v="${1%%#*}"; v="${v//[[:space:]\"\']/}"; printf '%s' "$v"; }
+MODE="$(conf_norm "${SAFE_REBOOT_MODE:-$(conf_get SAFE_REBOOT_MODE)}")"; MODE="${MODE:-warm}"
+WAKE_S="$(conf_norm "${SAFE_REBOOT_WAKE_S:-$(conf_get SAFE_REBOOT_WAKE_S)}")"; WAKE_S="${WAKE_S:-120}"
 [[ "$WAKE_S" =~ ^[0-9]+$ ]] && [ "$WAKE_S" -ge 30 ] || WAKE_S=120
 RTC_WAKEALARM="${SAFE_REBOOT_RTC_WAKEALARM:-/sys/class/rtc/rtc0/wakealarm}"
 POWEROFF_CMD="${SAFE_REBOOT_POWEROFF_CMD:-systemctl poweroff}"

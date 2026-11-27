@@ -644,6 +644,17 @@ PROCS
     [[ "$output" == *"mode warm"* ]]
 }
 
+@test "cold mode: EnvironmentFile value with a trailing comment still means cold" {
+    # systemd passes the whole remainder of the line, comment included.
+    pending
+    export SAFE_REBOOT_MODE='cold  # attended test passed 2026-11-06 09:18:19 (back after 323s)'
+    export SAFE_REBOOT_WAKE_S='180 # seconds'
+    run "$SCRIPT" status
+    [[ "$output" == *"mode cold"* ]]
+    [[ "$output" == *"+180s"* ]]
+    [[ "$output" != *"neither warm nor cold"* ]]
+}
+
 @test "cold mode: power-off failure clears the alarm and reports" {
     pending
     export SAFE_REBOOT_MODE=cold
