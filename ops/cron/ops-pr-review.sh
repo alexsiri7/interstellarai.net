@@ -15,7 +15,12 @@
 #     and an entry in the owner's weekly question (lib/owner-digest.sh), never
 #     a merge, no Claude call.
 #   - Otherwise `claude -p`, with no tools and no MCP servers in an empty
-#     directory, reviews the PR text, its linked issues and the diff:
+#     directory, reviews the PR text, its linked issues and the diff. An
+#     escalate that rests on live-host facts names them; the script checks
+#     each read-only with one fixed command (`sudo -n -l`, `command -v`, `id`,
+#     `systemctl --user show`, `stat`) and a second tool-less review over what
+#     it observed is final. A fact it could not check is named "not verified
+#     on the host" in the hold reason.
 #       merge    squash-merge pinned to the reviewed head, then
 #                ops-self-update.sh --approve-reviewed <merge commit> makes
 #                exactly that commit live. A refusal stops this run's merges
@@ -80,7 +85,11 @@ OPS_REVIEW_SCHEMA='{"type":"object","properties":{
     "severity":{"type":"string","enum":["blocking","minor"]},
     "file":{"type":"string"},"line":{"type":"integer"},
     "title":{"type":"string"},"detail":{"type":"string"}},
-    "required":["severity","file","line","title","detail"]}}},
+    "required":["severity","file","line","title","detail"]}},
+  "host_checks":{"type":"array","items":{"type":"object","properties":{
+    "kind":{"type":"string","enum":["sudo","command","user","systemd_unit","path"]},
+    "arg":{"type":"string"},"claim":{"type":"string"}},
+    "required":["kind","arg","claim"]}}},
   "required":["verdict","matches_issue","summary","findings"]}'
 
 log() { echo "$(date -Is) [ops-pr-review] $*"; }
@@ -107,6 +116,55 @@ ops_review_new_hosts() {
         [ -n "$host" ] || continue
         git -C "$2" grep -qiF -e "$host" "$3" -- 2>/dev/null || echo "$host (new network egress host)"
       done
+}
+
+# ops_review_host_checks <verdict-json> <unverified-file> — runs the one fixed,
+# read-only command for each host fact the review named (deduplicated, at most
+# 8) and prints what it observed; appends each check whose output does not
+# settle its fact to <unverified-file>. Nothing from the JSON reaches a shell:
+# each argument is matched against its kind's pattern and passed as one word.
+ops_review_host_checks() {
+  local kind arg claim label out rc ok n=0
+  local -a argv
+  printf 'Checked as %s on %s:\n' "$(id -un)" "$(uname -n)"
+  while IFS=$'\x1f' read -r kind arg claim; do
+    n=$((n + 1)) argv=() ok=""
+    printf '\nClaim: %s\n' "$claim"
+    case "$kind" in
+      sudo) argv=(sudo -n -l) ;;
+      command) [[ "$arg" =~ ^[A-Za-z0-9._+-]+$ ]] && argv=(command -v -- "$arg") ;;
+      user) [[ "$arg" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] && argv=(id -- "$arg") ;;
+      systemd_unit) [[ "$arg" =~ ^[A-Za-z0-9@._:-]+$ ]] \
+        && argv=(systemctl --user show "--property=Id,LoadState,ActiveState,UnitFileState,FragmentPath" -- "$arg") ;;
+      path) [[ "$arg" =~ ^(/|~/)[A-Za-z0-9._/@+-]*$ && "$arg/" != *../* ]] && argv=(stat -- "${arg/#\~\//$HOME/}") ;;
+    esac
+    if [ "${#argv[@]}" -eq 0 ]; then
+      label="$kind $arg"
+      printf '$ %s\nnot verified on the host: not a checkable %s argument\n' "$label" "$kind"
+    elif [ "$n" -gt 8 ]; then
+      label="${argv[*]}"
+      printf '$ %s\nnot verified on the host: over the 8-check cap\n' "$label"
+    else
+      label="${argv[*]}"
+      if [ "$kind" = command ]; then
+        out=$( (command -v -- "$arg") 2>&1)
+      else
+        out=$(LC_ALL=C timeout 10 "${argv[@]}" 2>&1 < /dev/null)
+      fi
+      rc=$?
+      case "$kind:$rc" in
+        sudo:0 | systemd_unit:0 | path:0 | command:[01] | user:[01]) ok=1 ;;
+        path:*) [[ "$out" == *"No such file or directory"* ]] && ok=1 ;;
+      esac
+      printf '$ %s\nexit %s\n' "$label" "$rc"
+      printf '%s\n' "$out" | head -n 40
+      [ -n "$ok" ] || printf 'not verified on the host: the check exited %s\n' "$rc"
+    fi
+    [ -n "$ok" ] || printf '%s\n' "$label" >> "$2"
+  done < <(printf '%s' "$1" | jq -r '
+    reduce (.host_checks // [])[] as $c ([];
+      if any(.[]; .kind == $c.kind and .arg == $c.arg) then . else . + [$c] end)
+    | .[] | [.kind, .arg, .claim] | map(tostring | gsub("[\u001f\n\r]"; " ")) | join("\u001f")')
 }
 
 # checks_green <view-json> — at least one check, every one success, neutral or
@@ -153,8 +211,9 @@ run_review() {
     | select(.verdict | IN("merge", "block", "escalate"))' 2>/dev/null
 }
 
-# review_prompt <view-json> <issues-file> <diff-file> — the fixed instructions,
-# then every piece of PR and issue text fenced as untrusted data.
+# review_prompt <view-json> <issues-file> <diff-file> [host-checks-file] — the
+# fixed instructions, then every piece of PR and issue text, and what the host
+# checks observed, fenced as untrusted data.
 review_prompt() {
   local nonce
   nonce=$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')
@@ -167,6 +226,8 @@ Verdict merge only if there are no blocking findings and matches_issue is true.
 Verdict escalate if the change adds network egress, touches credentials, privileges, sandboxing or the merge/approval gates, or is anything you would not merge without the owner.
 Verdict block otherwise, with each problem as a blocking finding (file, line, title, detail).
 If there is no linked issue, judge against the PR title and body.
+You cannot see the live host. When an escalate or a blocking finding rests on a fact about the live host (sudo rules, installed binaries, users and groups, systemd user units, file paths and permissions), list each such fact in host_checks (kind, arg, claim) and do not state it as true or likely.
+When a host-checks block is present, it is what the script observed on the host. Judge each claim against it, and drop a concern the observed output refutes. Quote only the line or lines that settle a claim, never a whole listing. Write "not verified on the host" for any claim whose check is marked so.
 
 BEGIN UNTRUSTED $nonce pull-request
 EOF
@@ -180,6 +241,11 @@ EOF
   printf 'BEGIN UNTRUSTED %s diff\n' "$nonce"
   cat "$3"
   printf '\nEND UNTRUSTED %s diff\n' "$nonce"
+  if [ -s "${4:-}" ]; then
+    printf '\nBEGIN UNTRUSTED %s host-checks\n' "$nonce"
+    cat "$4"
+    printf '\nEND UNTRUSTED %s host-checks\n' "$nonce"
+  fi
 }
 
 # block_report <sha> <verdict-json> — the archon review-report comment that
@@ -208,6 +274,14 @@ approve() {
     "Ops merge not live"
   decide "$2" "$3" approve-failed "$out"
   return 1
+}
+
+# final_verdict <verdict-json> — its verdict, with a merge that has a blocking
+# finding or does not match its issue taken as a block.
+final_verdict() {
+  printf '%s' "$1" | jq -r '
+    if .verdict == "merge" and (.matches_issue != true or any(.findings[]?; .severity == "blocking"))
+    then "block" else .verdict end'
 }
 
 # skip <why> / field <jq> — for the PR the main loop is on ($NUM, $VIEW).
@@ -317,14 +391,22 @@ for row in "${ROWS[@]}"; do
     fi
     echo "$HEAD_SHA $((N + 1))" > "$STATE/attempts-$NUM"
     REVIEWS=$((REVIEWS + 1))
+    : > "$TMP/unverified"
     review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" > "$TMP/prompt"
     if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
       skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
     fi
-    VERDICT=$(printf '%s' "$VERDICT_JSON" | jq -r '
-      if .verdict == "merge" and (.matches_issue != true or any(.findings[]?; .severity == "blocking"))
-      then "block" else .verdict end')
-    SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""' | tr '\n' ' ')
+    VERDICT=$(final_verdict "$VERDICT_JSON")
+    if [ "$VERDICT" = escalate ] && FACTS=$(printf '%s' "$VERDICT_JSON" | jq -e '.host_checks // [] | length | select(. > 0)'); then
+      ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" > "$TMP/hostfacts"
+      review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" "$TMP/hostfacts" > "$TMP/prompt"
+      log "PR #$NUM: the escalation named $FACTS host facts; checked them and reviewed again"
+      if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
+        skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
+      fi
+      VERDICT=$(final_verdict "$VERDICT_JSON")
+    fi
+    SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""'); SUMMARY=${SUMMARY//$'\n'/ }
     case "$VERDICT" in
       block)
         if gh pr comment "$NUM" --repo "$OPS_REPO" --body "$(block_report "$HEAD_SHA" "$VERDICT_JSON")" >/dev/null 2>&1; then
@@ -336,7 +418,9 @@ for row in "${ROWS[@]}"; do
         fi
         continue ;;
       escalate)
-        if hold_for_owner "$NUM" "$NOTE_ON" escalated "the review escalated it — $SUMMARY"; then
+        UNVERIFIED=""
+        [ -s "$TMP/unverified" ] && UNVERIFIED=" (not verified on the host: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$TMP/unverified"))"
+        if hold_for_owner "$NUM" "$NOTE_ON" escalated "the review escalated it — $SUMMARY$UNVERIFIED"; then
           echo "$HEAD_SHA escalate" > "$STATE/reviewed-$NUM"
           N_OWNER=$((N_OWNER + 1))
         else
