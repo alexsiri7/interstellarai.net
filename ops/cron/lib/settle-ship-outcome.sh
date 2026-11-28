@@ -286,7 +286,7 @@ Released to run again; the next run must not defer to these. ${requeue_note} Run
 }
 
 defers=0
-[[ "$verdict" == "No delivery needed: "* || "$verdict" == "Not done: blocked on "* ]] && defers=1
+[[ "$verdict" == "No delivery needed: "* || "$verdict" == "$VERDICT_BLOCKED"* ]] && defers=1
 
 # Keyed on the marker every pipeline-health issue body carries. A failed
 # lookup counts as health-filed, since any gh failure parks (and releases or
@@ -334,7 +334,7 @@ lookup_ref_kinds() {
 # The verdicts of the scope and ownership calls the factory makes itself (#270,
 # below). The blocked_reason grammar this project's triage policy
 # (.archon/sdlc/policy/triage.md) gives a split, as outcome.ts prints it:
-SPLIT_RE='^Not done: blocked on a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
+SPLIT_RE="^${VERDICT_BLOCKED}"'a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
 # A stop on where the change should land: here or in a shared repository.
 LAND_HERE_RE='(whether|where) to land|land(ing)? it (there|here|locally|upstream)'
 # A ref to another repository's issue: a real dependency on its work.
@@ -347,7 +347,7 @@ PLAN_SPLIT_RE='split off|should be split'
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
   case "$verdict" in
-    "Not done: blocked on "*|"Not done: planning stopped on calls only a person can make"*) ;;
+    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
     *) return 1 ;;
   esac
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
@@ -409,10 +409,10 @@ fi
 tier=$(severity_tier "$declared_tier" "$verdict_block"$'\n'"$title")
 [ "$health_filed" = 1 ] && tier=3
 owner_blocked=0
-[[ "$verdict" == "Not done: blocked on "* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
+[[ "$verdict" == "$VERDICT_BLOCKED"* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
 fc_decided=0
 case "$verdict" in
-  "No delivery needed: "*|"Not done: blocked on "*|"No work owed in this repository: "*) fc_decided=1 ;;
+  "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
 esac
 if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # A judgment close (precedent, spec, feedback) is vetoed on tier 3, on a
@@ -705,7 +705,7 @@ suggested_action() {
       done
       echo close-completed ;;
     "No work owed in this repository: "*) echo close-not-planned ;;
-    "Not done: blocked on "*)
+    "$VERDICT_BLOCKED"*)
       if [ "${#refs[@]}" -eq 1 ] && [ "$all_refs_known" = 1 ] \
           && [ "$(gh api "repos/$repo/issues/${refs[0]}" \
                 --jq 'if .pull_request then "pr" else .state end' 2>/dev/null)" = open ]; then
