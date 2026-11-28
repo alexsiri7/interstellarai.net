@@ -99,13 +99,14 @@ gh_calls() {
 
 fixture() { printf '%s\n' "$2" > "$T/fixtures/$1"; }
 
-# ref <N> open-issue|closed-issue|merged-pr|pr: what GitHub's issues API
-# returns for #N, whose id is 1000 + N.
+# ref <N> open-issue|closed-issue|closed-duplicate|merged-pr|pr: what
+# GitHub's issues API returns for #N, whose id is 1000 + N.
 ref() {
     local json
     case "$2" in
         open-issue)   json='{"state":"open"}' ;;
         closed-issue) json='{"state":"closed","state_reason":"completed"}' ;;
+        closed-duplicate) json='{"state":"closed","state_reason":"duplicate"}' ;;
         merged-pr)    json='{"state":"closed","pull_request":{"merged_at":"2026-09-16T10:00:00Z"}}' ;;
         pr)           json='{"state":"open","pull_request":{"merged_at":null}}' ;;
     esac
@@ -1699,6 +1700,354 @@ LOG
     [ "$status" -eq 0 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [ "$(gh_calls 'factory-closed')" -eq 0 ]
+}
+
+# un-reminder #491 (2026-11-12): blocked on a Worker secret only the owner can
+# rotate, and closed on "precedent" #490, itself closed as a duplicate of #491.
+@test "reason: the real un-reminder #491 verdict (an owner-held secret, a circular duplicate precedent) asks with no default, naming the secret" {
+    lachesis_on
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on Fixing this requires rotating/repairing the Cloudflare Worker secret UR_REQUESTY_KEY (and/or the underlying Requesty.ai API key), which only the owner can do via their Requesty.ai account and wrangler secret access; no code change in this repository can repair an upstream credential that Requesty's router is rejecting.. BLOCKED. The restated 403 "Invalid authorization token" comes from Requesty.ai's own router rejecting the Cloudflare secret UR_REQUESTY_KEY forwarded verbatim by worker/src/lib/requesty.ts:28 — the request-building and retry/Sentry-reporting code there is correct and unchanged by any likely fix. #490, closed as a duplicate of #491, confirms this is the same persistent Sentry issue (159900521) recurring since 2026-11-09, not a transient blip a code retry would absorb. No file in this repo sets or formats that secret; only the owner, via their Requesty.ai account and wrangler secret access, can rotate or repair it. Full evidence in triage.md.
+Report: /x/triage.md
+LOG
+    ref 490 closed-duplicate
+
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    assert_parked 491
+    [ "$(asked_default)" = "" ]
+    grep -q '^ask_question .*only the owner can set (UR_REQUESTY_KEY)' "$LACHESIS_ARGV"
+    [[ "$output" == *"tier 3, default none"* ]]
+}
+
+@test "reason: a precedent closed as a duplicate of this issue is no precedent (#305 duplicate pair)" {
+    printf 'Not done: blocked on a maintainer: this is a duplicate of #490, closed as a duplicate of #491.\nReport: /x\n' > "$RUN_LOG"
+    ref 490 closed-duplicate
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 491
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+
+    : > "$GH_ARGV"
+    lachesis_on
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 491
+    grep -q '^ask_question ' "$LACHESIS_ARGV"
+    ! grep -q 'names closed issue #490' "$LACHESIS_ARGV"
+}
+
+@test "reason: a verdict saying the error is still recurring does not close on its closed precedent" {
+    printf 'No delivery needed: duplicate of #8; the crash keeps firing in Sentry.\nReport: /x\n' > "$RUN_LOG"
+    ref 8 closed-issue
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+
+    local recurs
+    for recurs in 'this happened again, the third time this week' 'it recurred twice since the last close' \
+            'it resurfaced on 2026-11-12' 'it came back after the fix' \
+            'the error has been firing again since Monday' 'the 500s came back on Monday' \
+            'the deploy failed again overnight' 'the sync came back failing after the merge' \
+            'the bugs come back every release' 'the error has come back since the fix' \
+            'the 500s have come back' 'the crash happened again just because the fix was never deployed' \
+            'the build came back failing' \
+            'the flaky test came back' 'the flaky test came back on Monday' \
+            'the failing CI job came back after the merge' 'the timeout in the health check came back' \
+            'the 500 response came back' 'the same 500 response came back' \
+            'the request came back 500 again' 'the health check came back 500' \
+            'the error came back as a regression' \
+            'the crash came back with no fix deployed' \
+            'the 500s came back with no change on our side' \
+            'the error came back 200 times since Monday' \
+            'the upstream rejection persists, same root cause as the precedent' \
+            'the bug remains unresolved despite the precedent fix' \
+            'this issue continues to occur in prod' \
+            'the crash remains an issue after the fix'; do
+        : > "$GH_ARGV"
+        printf 'No delivery needed: duplicate of #8; %s.\nReport: /x\n' "$recurs" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked 9
+        [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    done
+
+    # musenmingle #449: a recurring false-positive pattern is a precedent, and
+    # what came back or failed again here is not the error.
+    local benign
+    for benign in 'false positive, a recurring false-positive pattern, as in #8' \
+            'same as #8: the rerun came back green' \
+            'duplicate of #8; the menu reappears correctly after the fix' \
+            'false positive as in #8: the test failed again only because the runner was offline' \
+            'same as #8: the rerun came back with no errors' 'duplicate of #8; the lookup came back as closed' \
+            'false positive as in #8: the health check came back 200' \
+            'same as #8: the health check came back as expected' \
+            'duplicate of #8; the error has not come back since the fix' \
+            "duplicate of #8; the error hasn't come back since the fix" \
+            'duplicate of #8; the crash did not come back after the fix' \
+            'duplicate of #8; the rerun did not come back failing' \
+            'duplicate of #8; the Sentry issue has not recurred since the fix shipped' \
+            'duplicate of #8; it never recurred after the fix' \
+            'duplicate of #8; it has not happened again since' \
+            'duplicate of #8; nothing failed again' \
+            'duplicate of #8; the error did not reappear' \
+            'duplicate of #8; the 500s have stopped and have not resurfaced'; do
+        : > "$GH_ARGV"
+        printf 'No delivery needed: %s.\nReport: /x\n' "$benign" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_factory_closed 9 "--reason not planned" || { echo "not closed: $benign"; return 1; }
+    done
+}
+
+# A close default taken after two days, or a tier-1 close, would close on the
+# precedent the reason closes above refuse. Also vetoed: a precedent close
+# where another cited ref is still open (an issue or a PR GitHub has not
+# confirmed is settled), the same exclusion the automatic precedent close
+# applies via fc_refs_settled (#305 R4).
+@test "tiers: a still-recurring error or a duplicate-closed ref is offered no close default (#305)" {
+    lachesis_on
+    ref 8 closed-issue
+    ref 490 closed-duplicate
+    ref 20 open-issue
+    local verdict
+    for verdict in 'No delivery needed: duplicate of #8; the crash keeps firing in Sentry.' \
+            'No delivery needed: duplicate of #490.' \
+            'No work owed in this repository: the crash in the upstream SDK keeps firing, as in #8.' \
+            'No work owed in this repository: duplicate of #8 (closed); #20 is also still open, tracking the same report.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
+        run "$SCRIPT" testproj 491 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked 491
+        [[ "$(asked_default)" == *"<!-- archon-settle-default: proceed -->" ]]
+    done
+
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    tier_outcome 1 'No delivery needed: duplicate of #490.'
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
+
+    # A precedent GitHub cannot confirm is no precedent either: #8's lookup fails.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    rm "$T/fixtures/ref-8"
+    tier_outcome 1 'No work owed in this repository: duplicate of #8.'
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [[ "$output" == *"#491 settled by tier-1 action proceed"* ]]
+}
+
+# A "No work owed" verdict has no pr-kind short-circuit ahead of
+# no_precedent_close (unlike "No delivery needed", tested above): its own
+# pr arm is the only thing standing between a precedent GitHub has not
+# confirmed (an open, unmerged PR) and the close-not-planned default (#305 R4).
+@test "tiers: a No-work-owed precedent that is an open PR keeps the close default (#305 R4)" {
+    lachesis_on
+    ref 50 pr
+    printf 'No work owed in this repository: duplicate of #50, which already fixes this.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: proceed -->" ]]
+}
+
+# A verdict that cites no ref at all still gets its ordinary default, even
+# when it says the error recurs: there is nothing here to wait on or to run
+# again differently, unlike the cases above that each name a ref. A
+# cross-repo "owner/repo#N" is not a ref the script reads (refs above
+# excludes it), so it does not save the recurring language from this default
+# either (#305 R1).
+@test "tiers: a still-recurring error that cites no ref at all keeps the close default (#305 R1)" {
+    lachesis_on
+    printf 'No work owed in this repository: the crash comes from the upstream SDK (getsentry/sentry-javascript#123), which still fails; nothing to change here.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: close-not-planned -->" ]]
+
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    tier_outcome 1 'No work owed in this repository: the crash comes from the upstream SDK, which still fails; nothing to change here.'
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 491 --repo alexsiri7/testproj --reason not planned --comment" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-act: close-not-planned -->" "$GH_ARGV"
+}
+
+# A duplicate-closed ref the verdict names for context, not as its precedent,
+# leaves the close default alone.
+@test "tiers: a duplicate-closed ref with no precedent claim keeps the close default (#305)" {
+    lachesis_on
+    ref 490 closed-duplicate
+    printf 'No delivery needed: already delivered in the last release (see also #490 for context).\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 491 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$(asked_default)" == *"<!-- archon-settle-default: close-completed -->" ]]
+}
+
+@test "reason: the owner-secret question names only a variable from the sentence naming the secret" {
+    lachesis_on
+    printf 'Not done: blocked on the Worker secret only the owner can set. Logs show HTTP_403 on every call.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+    ! grep -q 'HTTP_403)' "$LACHESIS_ARGV"
+
+    # Named with a comma and a longer aside, beside a closed precedent.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    printf 'Not done: blocked on the Doppler secret SENTRY_AUTH_TOKEN, which only the owner can set; same as #8.\nReport: /x\n' > "$RUN_LOG"
+    ref 8 closed-issue
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    grep -q '^ask_question .*only the owner can set (SENTRY_AUTH_TOKEN)' "$LACHESIS_ARGV"
+
+    # A verdict that is not blocked on the secret keeps the question it would ask.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    printf 'No delivery needed: the Worker secret is missing (HTTP_403 in logs); see #8.\nReport: /x\n' > "$RUN_LOG"
+    ref 8 closed-issue
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question .*names closed issue #8' "$LACHESIS_ARGV"
+    ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
+}
+
+# The owner action and the variable routinely land in different sentences
+# (the real un-reminder #491 verdicts, 2026-11-12): the sentence naming the
+# variable says only where it lives, with no owner-action/incident clause of
+# its own, so the first pass (which reads only sentences matching
+# SEVERITY_SECRET_RE) finds no name. The fallback names it anyway, by where it
+# lives, and does not pick up an unrelated secret named elsewhere (#305 R2).
+@test "reason: the owner-secret question falls back to a variable named next to where the secret lives, in a different sentence (#305 R2)" {
+    lachesis_on
+    printf 'Not done: blocked on the owner: the app also reads SENTRY_DSN for crash reporting. It is built unconditionally from the Cloudflare Worker secret UR_REQUESTY_KEY. No in-repo change can rotate or verify a third-party credential.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    # The context field quotes the verdict verbatim (so SENTRY_DSN is expected
+    # there); only the question's own naming must not also list it.
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" \
+      | jq -e '.question == "archon-ship finished on #9 without a PR: its verdict says it waits on a secret or credential only the owner can set (UR_REQUESTY_KEY). Set or rotate it, then answer this question to let the factory run it again, or close the issue."'
+}
+
+# Four production phrasings (un-reminder #491, 2026-11-12) that the keyword
+# floor (SEVERITY_SECRET_RE) misses: a bare location with no "secrets?" after
+# it, a bare "Doppler project" with no "secret" word, "only the owner has
+# access" to a noun the floor does not recognize as a secret location, and a
+# third-party account with no owner-action verb the floor's modal/act pairing
+# accepts. Each still asks (never closes on the cited precedent #480), named
+# with its variable where the verdict gives one (#305 R2).
+@test "reason: an owner-secret blocker the keyword floor misses still asks, naming the variable (#305 R2)" {
+    lachesis_on
+    ref 480 closed-issue
+    local verdict
+    for verdict in 'Not done: blocked on the owner: The Worker reads UR_REQUESTY_KEY, which the owner must replace. Same as #480.' \
+            'Not done: blocked on the owner: set UR_REQUESTY_KEY in Doppler project un-reminder. Same as #480.' \
+            'Not done: blocked on the owner: the Requesty key UR_REQUESTY_KEY was rejected; only the owner has access to the Requesty dashboard. Same as #480.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        [ "$(gh_calls 'issue close')" -eq 0 ]
+        [ "$(gh_calls 'factory-closed')" -eq 0 ]
+        assert_parked 9
+        [ "$(asked_default)" = "" ]
+        grep -q '^ask_question .*only the owner can set (UR_REQUESTY_KEY)' "$LACHESIS_ARGV" \
+            || { echo "no secret question naming the variable for: $verdict"; return 1; }
+        [[ "$output" == *"tier 3, default none"* ]]
+    done
+
+    # The third-party-account phrasing names no variable, but still asks,
+    # never closing on the cited precedent.
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    printf 'Not done: blocked on the owner: the third-party account at Requesty needs a new key. Same as #480.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+    [[ "$output" == *"tier 3, default none"* ]]
+}
+
+# PR #345 review round 6 R1: a cue word (key/token/secret/credential/
+# password) sitting mid-identifier (CACHE_KEY_PREFIX) or pluralized
+# (MAX_TOKENS), with no owner, maintainer, owner action or incident word
+# anywhere in its sentence, is not an owner-held secret: tier stays 2 (or
+# whatever the verdict's own wording would otherwise give it) and no secret
+# question is asked.
+@test "reason: an ordinary UPPER_SNAKE identifier beside a secret cue word is not an owner-held secret (#305 R1)" {
+    lachesis_on
+    local verdict
+    for verdict in 'Not done: blocked on CACHE_KEY_PREFIX needing a rename across call sites in this repo.' \
+            'Not done: blocked on raising MAX_TOKENS to 4096, which touches generated code in two repos.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x\n' "$verdict" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked 9
+        [[ "$output" == *"tier 2, default proceed"* ]] || { echo "wrongly raised to tier 3: $verdict"; return 1; }
+        ! grep -q 'only the owner can set' "$LACHESIS_ARGV" || { echo "wrongly asked as an owner secret: $verdict"; return 1; }
+    done
+}
+
+# PR #345 review round 7 R1: the bare-identifier extraction fallback matched
+# any nearby UPPER_SNAKE token, so an unrelated constant in a different
+# sentence from the owner-secret clause could be named as the credential to
+# rotate. Extraction must require the identifier's own trailing segment to be
+# a cue word (severity.sh's SEVERITY_SECRET_IDENT_RE) — MAX_TOKENS's trailing
+# segment is the plural "TOKENS", which the singular-only pattern rejects.
+@test "reason: an unrelated constant elsewhere in the verdict is not named as the secret to rotate (#305 R1)" {
+    lachesis_on
+    printf 'Not done: blocked on the owner: the owner must rotate the Worker secret. The cache uses MAX_TOKENS to bound retries. No code change in this repo can rotate it.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    # The context field quotes the verdict verbatim (so MAX_TOKENS is expected
+    # there); only the question's own naming must not also list it.
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" \
+      | jq -e '.question == "archon-ship finished on #9 without a PR: its verdict says it waits on a secret or credential only the owner can set. Set or rotate it, then answer this question to let the factory run it again, or close the issue."'
+}
+
+# PR #345 review round 7 R3: a secret word in the issue title alone (not the
+# verdict) must not turn an ordinary maintainer question into a
+# secret-rotation question — the title is read only to raise severity_tier
+# (:410, its documented role), never to decide what the park question asks.
+@test "reason: a secret word in the issue title alone does not ask a secret-rotation question (#305 R3)" {
+    lachesis_on
+    fixture "title-9" 'Android build: signing key path is read from the wrong gradle property'
+    printf 'Not done: blocked on a maintainer: decide whether to ship this now or wait for the next release.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question .*does not confirm that nothing is needed' "$LACHESIS_ARGV"
+    ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
+}
+
+# PR #310 review: each owner-held-secret clause's own words, in a sentence
+# saying the secret is handled correctly, are no blocker on a precedent close.
+@test "reason: a benign mention of a secret does not hold up a precedent close (#305)" {
+    ref 8 closed-issue
+    local mention
+    for mention in 'The workflow reads repository secrets and the Worker secret was already set' \
+            'The secrets manager stores secrets access correctly' \
+            'The workflow reads third-party API keys correctly' \
+            'The function validates the upstream credentials correctly'; do
+        : > "$GH_ARGV"
+        printf 'No delivery needed: false positive, duplicate of #8. %s; nothing to fix.\nReport: /x\n' "$mention" > "$RUN_LOG"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_factory_closed 9 "--reason not planned" || { echo "not closed: $mention"; return 1; }
+    done
 }
 
 # lachesis #407 (2026-10-27): the owner said close in the thread; the factory

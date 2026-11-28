@@ -23,7 +23,9 @@
 #                  factory posted under the owner's token) says to close it.
 #   precedent      the verdict calls the issue a false positive, duplicate or
 #                  superseded and names closed same-repo issues (checked by
-#                  settle) as the precedent.
+#                  settle) as the precedent: not a ref itself closed as a
+#                  duplicate (its original is the precedent), and not when the
+#                  verdict says the error still recurs (#305).
 #   spec           the verdict says the spec already decides it, citing a
 #                  spec file that exists on the default branch.
 #   feedback       in-app feedback whose text describes no defect, which the
@@ -43,6 +45,46 @@ FACTORY_CLOSED_LABEL="${FACTORY_CLOSED_LABEL:-factory-closed}"
 FC_PRECEDENT_RE='false[- ]positive|false premise|premise (is|was) false|not a (real )?bug|duplicat|same (as|issue|report|claim|false positive)|precedent|supersed|supersession'
 # shellcheck disable=SC2034
 FC_PRECEDENT_NEG_RE='not (a |an )?(false[- ]positive|duplicate)|is ?n.t (a |an )?(false[- ]positive|duplicate)'
+# A verdict saying the error is still live: a closed precedent did not end it.
+# A veto, so a phrasing it misses lets the close through: it lists the ways a
+# verdict says an error came back, with any subject ("the deploy failed again",
+# "the 500s came back"), but not a bare "recurring", since "a recurring
+# false-positive pattern" (musenmingle #449) is a precedent.
+# shellcheck disable=SC2034
+FC_RECURRING_RE='still (recurring|recurs|firing|fires|occurring|occurs|happening|happens|failing|fails|crashing|crashes|broken|live|active|ongoing|reproduces)|(keeps?|kept) (recurring|firing|happening|failing|crashing|coming back)|recurring since|recur(s|red)([^a-z]|$)|(happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|(came|comes|coming|come) back|resurfac(e|es|ed|ing)|reappear(s|ed|ing)?|persis(t|ts|ted|ting)([^a-z]|$)|remains? (unresolved|open|broken|an issue)|continu(e|es|ed|ing) to (occur|happen|fail|recur)|unresolved|unfixed'
+# What came back, or failed again, that is not the error: "the rerun came back
+# green", "the lookup came back as closed", "the menu reappears correctly", "the
+# test failed again only because the runner was offline", "the error has not
+# come back since the fix". A check or run that came back is its result, not
+# the error, unless FC_RECURRING_RESULT_RE says the result is the failure; an
+# error that came back again "because" the fix never shipped is still the
+# error. A bare check-noun subject needs its own benign result word ("the
+# health check came back" alone, with no result, names the error returning,
+# not its result) and a negated recurrence verb (come back, recur, happen/
+# fail/crash/occur/break again, resurface, reappear) is never a recurrence
+# (#305 R3, R10, R11).
+_FC_CHECK='\b(rerun|re-run|run|retry|test|check|health ?check|lookup|query|search|probe|request|response|result|build|job|ci|pipeline|workflow)s?'
+# A 2xx code (not any three-digit number, which admits 4xx/5xx error codes)
+# and a fixed list of benign "as …" forms (not any following word, which
+# admits "as a regression") — a bare error code or an open-ended "as X" struck
+# an error's own return as benign (#305 R2). Only struck beside a
+# $_FC_CHECK-subject "came back" (below): without that subject requirement, an
+# error's own subject ("the crash came back with no fix deployed", "the 500s
+# came back 200 times") was struck as benign too (#305 R2).
+_FC_BENIGN_RESULT='(green|clean|passing|fine|ok|okay|empty|healthy|successful|correct(ly)?|as (closed|expected|empty)|with no [a-z]+|2[0-9]{2})'
+_FC_NEG='(not|n.t|never|no longer|nothing)'
+FC_RECURRING_BENIGN_RE="$_FC_NEG (come|came|comes|coming) back( \\w+)?|$_FC_CHECK (has |have )?(came|comes|coming|come) back $_FC_BENIGN_RESULT|reappear(s|ed|ing)? (correctly|as expected|normally|fine)|$_FC_CHECK (failed|fails|failing) again,? (only|just) because|$_FC_NEG recur(s|red)([^a-z]|\$)|$_FC_NEG (happened|happening|fired|firing|failed|failing|crashed|crashing|occurred|occurring|broke) again|$_FC_NEG resurfac(e|es|ed|ing)|$_FC_NEG reappear(s|ed|ing)?"
+# A check or run that came back failing: the error, whatever it came back as.
+FC_RECURRING_RESULT_RE='(came|comes|coming|come) back (failing|failed|red|broken|erroring|with (the same |new )?(errors?|failures?|500s?))'
+
+# fc_still_recurring <verdict> — true when the verdict says the error is still
+# live, once each benign phrasing (including a negated "come back") is struck
+# out first.
+fc_still_recurring() {
+  local struck
+  struck=$(sed -E "s/$FC_RECURRING_BENIGN_RE//Ig" <<<"$1")
+  grep -qiE "$FC_RECURRING_RESULT_RE" <<<"$struck" || grep -qiE "$FC_RECURRING_RE" <<<"$struck"
+}
 # shellcheck disable=SC2034
 FC_OWNER_CUE_RE='(owner|maintainer|author)[^.]{0,120}(decided|said|asked|answered|confirmed|agreed|wrote|stated|instructed|directed|ruled)'
 # shellcheck disable=SC2034

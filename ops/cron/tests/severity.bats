@@ -37,6 +37,53 @@ setup() {
     done
 }
 
+# un-reminder #491 (2026-11-12): "rotating/repairing" kept the rotate clause
+# from matching, and the run's owner-only secret closed as a precedent.
+@test "an owner-held secret or third-party credential is tier 3 (#305)" {
+    local text
+    for text in \
+        'Not done: blocked on Fixing this requires rotating/repairing the Cloudflare Worker secret UR_REQUESTY_KEY (and/or the underlying Requesty.ai API key), which only the owner can do via their Requesty.ai account and wrangler secret access; no code change in this repository can repair an upstream credential that Requesty'"'"'s router is rejecting.' \
+        'set it as the RAILWAY_TOKEN GitHub Actions secret' \
+        'rotate or verify a third-party credential' \
+        'blocked on the Worker secret only the owner can set' \
+        'blocked on the Doppler secret SENTRY_AUTH_TOKEN, which only the owner can set' \
+        'the RAILWAY_TOKEN Actions secret, which only the owner can rotate' \
+        'blocked on a secret only the owner can set' \
+        'blocked on a secret only the owner has' 'blocked on a secret only the owner holds' \
+        'blocked on a secret only the owner knows' 'blocked on credentials only the maintainer controls' \
+        'blocked on a secret only the owner can access' 'blocked on a secret only the owner can change' \
+        'blocked on a secret only the owner can fix' 'blocked on a secret only the owner can supply' \
+        'blocked on a secret only the owner can see' 'blocked on a secret only the owner can view' \
+        'blocked on a secret only the owner can retrieve' 'blocked on a secret only the owner can reset' \
+        'the upstream API key is rejected by the provider' \
+        'an invalid third-party API key' \
+        'configure the secrets manager access for the deploy' \
+        'blocked on the third-party account only the owner has' \
+        'blocked on the upstream API key only the owner holds'; do
+        [ "$(severity_tier 1 "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+        [ "$(severity_tier '' "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+    done
+}
+
+# #305's own wording ("has to be rotated") and other passive-voice owner
+# actions stayed tier 2: the modal clause required a bare verb form directly
+# after it, never "be" plus a participle (#305 R1).
+@test "a passive-voice owner-held-secret blocker is tier 3 (#305 R1)" {
+    local text
+    for text in \
+        'Not done: blocked on the owner: Requesty returns 403 Invalid authorization token; the UR_REQUESTY_KEY Worker secret has to be rotated.' \
+        'Not done: blocked on the Worker secret UR_REQUESTY_KEY, which must be rotated.' \
+        'Not done: blocked on the owner: the Worker secret needs to be rotated.' \
+        'blocked on the Doppler secret SENTRY_AUTH_TOKEN, which needs to be set'; do
+        [ "$(severity_tier 1 "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+        [ "$(severity_tier '' "$text")" = 3 ] || { echo "not raised: $text"; return 1; }
+    done
+}
+
+@test "a router that rejects (not just rejected/rejecting) a secret is tier 3 (#305 R1)" {
+    [ "$(severity_tier '' "Requesty.ai's router rejects the Cloudflare secret UR_REQUESTY_KEY forwarded by the worker.")" = 3 ]
+}
+
 @test "the floor never lowers a tier" {
     [ "$(severity_tier 3 'GDPR')" = 3 ]
 }
@@ -44,7 +91,23 @@ setup() {
 @test "ordinary words near the categories stay below 3" {
     local text
     for text in 'truncate the log line' 'add a schema migration' 'fix the button visibility' \
-            'the Claude account ran out' 'illegal state exception' 'rotate the logs'; do
+            'the Claude account ran out' 'illegal state exception' 'rotate the logs' \
+            'read the API key from env in the client' 'the session token expires too early' \
+            'the secret binding name is misspelled in code' \
+            'the workflow reads repository secrets correctly' 'the secrets manager stores them correctly' \
+            'it reads third-party API keys correctly' 'it validates the upstream credentials correctly' \
+            'the Worker secret was already set' \
+            'the credentials check passed and only the maintainer can merge the fix' \
+            'the secrets manager stores them correctly, and only the maintainer can merge this' \
+            'the credentials check passed; only the owner has to merge it' \
+            'the secrets check passed and only the maintainer merges the fix' \
+            'the credentials check passed and only the owner can fix the flaky test' \
+            'the credentials check passed and only the maintainer can change the branch protection' \
+            'the credentials check passed and only the owner can see the deploy logs' \
+            'the secrets check passed and only the maintainer can view the CI dashboard' \
+            'the credentials check passed and only the maintainer can supply a review' \
+            'the secrets scan passed, only the owner knows why the test flakes' \
+            'the credentials check passed and only the owner has the merge rights'; do
         [ "$(severity_tier 1 "$text")" = 1 ] || { echo "raised: $text"; return 1; }
     done
 }

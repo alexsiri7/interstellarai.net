@@ -14,7 +14,9 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     outcome (name the change);
   - it is an alert whose condition is false now (say what was checked and when);
   - it is a false positive or a duplicate of a closed issue, or a closed issue
-    superseded it: name that closed issue by `#N` as the precedent;
+    superseded it: name that closed issue by `#N` as the precedent (not when that
+    closed issue is itself closed as a duplicate of this one, or when the error is
+    still recurring, #305);
   - the owner already decided in the thread: say that the owner decided, and quote the
     owner's own comment (not one the factory posted);
   - the spec already decides it: cite the spec file and line (`path:line`);
@@ -48,5 +50,7 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     `Decision (factory, <date>): land it here` settles where the change lands.
 - **Everything else goes to the owner.** Ask only when closing would change what the
   project should be (a spec decision: say that the spec would have to change), or when
-  no reason above applies and no rule above decides it. Give the reason the item looks
-  closable, if any, and what you recommend.
+  no reason above applies and no rule above decides it, or when the item waits on a
+  secret or credential only the owner can set (a Worker, Doppler or Actions secret, a
+  third-party account): declare `BLOCKED` on it, naming the variable, never close it
+  (#305). Give the reason the item looks closable, if any, and what you recommend.

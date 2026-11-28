@@ -11,7 +11,9 @@
 #   2 default  reversible but visible: ask, with the verdict's own suggested
 #              action as the default taken after two days.
 #   3 wait     prod data deletion or migration, history rewrites, repo
-#              visibility, legal/GDPR, money or accounts, secret rotation, store
+#              visibility, legal/GDPR, money or accounts, secret rotation or a
+#              secret the owner holds outside the repo (a Worker, Doppler or
+#              Actions secret, a third-party credential, #305), store
 #              publishing: ask with no default.
 # A "Not done: blocked on" verdict whose blocker only the owner can clear
 # (owner_only_blocker) is asked with no default whatever its tier (#320).
@@ -22,6 +24,95 @@
 
 [ -n "${_SEVERITY_SH:-}" ] && return 0
 _SEVERITY_SH=1
+
+# Secrets and credentials only the owner can rotate or set: each clause names
+# where the secret lives or whose it is, or says only the owner holds it, never
+# a bare key, token or secret. A secret named by where it lives counts only
+# beside an owner action or an incident ("set the Worker secret", "the upstream
+# key is rejected", "the Doppler secret X, which only the owner can set"): "the
+# workflow reads repository secrets correctly" must not hold up an unrelated
+# close. "Only the owner" counts when the owner alone acts on the secret or has
+# it ("only the owner has", "can access"), not when the owner merges something
+# beside it ("only the maintainer can merge", "only the owner has to merge").
+# The access/possession verbs ("knows", "has", "can fix/see/view/supply/
+# change") take an arbitrary object in ordinary English ("only the owner can
+# fix the flaky test"), so each is admitted only at a clause end or before a
+# pronoun/"access": a bare object noun after them ("the flaky test", "the merge
+# rights") does not count as the secret (#305 R9).
+_SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
+# The modal before the owner action, including the passive "has to be
+# rotated"/"needs to be set" (issue #305's own wording) alongside the bare
+# "must rotate": each may take an optional "be " before the participle, which
+# $act(e?d)? below admits for every verb in _SEVERITY_OWNER_ACT (#305 R1).
+_SEVERITY_OWNER_MODAL='(can|could|must|should|has to|have to|needs? to|needs?|to)'
+_SEVERITY_INCIDENT='(missing|invalid|expired|rejected|rejecting|rejects|revoked|unset|wrong|stale|not set)'
+_SEVERITY_WORD='[^ .;:!?]+'
+_SEVERITY_OWNER_END="(\$|[,.;:!?)]| (it|them|access))"
+_SEVERITY_OWNER_ONLY="only (the )?(owner|maintainer) (holds?|owns?|controls?|knows?$_SEVERITY_OWNER_END|has(\$|[,.;:!?)]| (access|it|them))|($_SEVERITY_WORD ){0,2}($_SEVERITY_OWNER_ACT|(can|could) (access|see|view|retrieve|fix|supply|change)$_SEVERITY_OWNER_END))"
+_severity_owner_held() {
+  local act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT w=$_SEVERITY_WORD modal=$_SEVERITY_OWNER_MODAL
+  printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
+    "($1),?( $w){0,6} ($bad|$modal (be )?$act(e?d)?|$_SEVERITY_OWNER_ONLY)"
+}
+# Where an owner-held secret lives, reused by lib/settle-ship-outcome.sh (#305
+# R2) to find the variable name next to it when the sentence that names the
+# owner action does not also name the variable.
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_LOCATION_RE='(worker|wrangler|cloudflare|doppler|github|actions|repository|repo|deployment|environment|production|prod) secrets?'
+mapfile -t SEVERITY_SECRET_WORDS < <(
+  printf '%s\n' \
+    'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' \
+    'secret rotation' \
+    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
+  _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
+  _severity_owner_held 'secrets? (access|store|manager)'
+  _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
+  _severity_owner_held '(upstream|external|owner.?s) (api )?(credentials?|keys?|tokens?|secrets?)'
+  printf '%s\n' "(secrets?|credentials?),?( $_SEVERITY_WORD){0,6} $_SEVERITY_OWNER_ONLY"
+)
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_RE=$(IFS='|'; echo "${SEVERITY_SECRET_WORDS[*]}")
+
+# A credential cue word, matched as a plain substring (not `-w`) so a
+# variable name like UR_REQUESTY_KEY counts on its own, without needing a
+# bare "key"/"token"/"secret" word beside it.
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_CUE_WORD_RE='(key|token|secret|credential|password)s?'
+
+# An UPPER_SNAKE identifier whose own trailing segment is itself a cue word
+# (UR_REQUESTY_KEY, not CACHE_KEY_PREFIX or MAX_TOKENS, whose cue word sits
+# mid-identifier or is pluralized): the only pattern that correctly picks the
+# secret's own name out of a verdict's prose, as opposed to any nearby
+# UPPER_SNAKE identifier (#305 R1).
+# shellcheck disable=SC2034  # read by lib/settle-ship-outcome.sh
+SEVERITY_SECRET_IDENT_RE='[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)\b'
+
+# severity_owner_secret_sentence <text> — true when some sentence of <text>
+# names a credential cue word beside an UPPER_SNAKE variable whose own last
+# segment is itself a cue word (UR_REQUESTY_KEY, not CACHE_KEY_PREFIX or
+# MAX_TOKENS, whose cue word sits mid-identifier or is pluralized), or beside
+# a "third-party account", and the same sentence also names an owner/
+# maintainer or an owner action or incident: a structural fallback for an
+# owner-held secret blocker whose own wording misses the keyword floor above
+# (SEVERITY_SECRET_RE reads fixed phrasings of where a secret lives or whose
+# it is; a plain "the owner must replace UR_REQUESTY_KEY", a bare "Doppler
+# project", or an "only the owner has access to <noun>" that names no
+# location word falls outside it). Read only for a "Not done: blocked on"
+# verdict (lib/settle-ship-outcome.sh), which already declares no code fix
+# possible, so a false positive here costs only a question, never a close
+# (#305 R2). Without both the trailing-segment and owner/incident
+# requirements, an ordinary identifier like CACHE_KEY_PREFIX or MAX_TOKENS
+# beside unrelated prose was enough to misfire (#305 R1).
+severity_owner_secret_sentence() {
+  local sentence act=$_SEVERITY_OWNER_ACT bad=$_SEVERITY_INCIDENT
+  while IFS= read -r sentence; do
+    grep -qiE "$SEVERITY_SECRET_CUE_WORD_RE" <<<"$sentence" || continue
+    grep -qiE "\\b(owner|maintainer)\\b|\\b($act)\\b|\\b($bad)\\b" <<<"$sentence" || continue
+    { grep -qE "$SEVERITY_SECRET_IDENT_RE" <<<"$sentence" \
+        || grep -qiE 'third[- ]party accounts?' <<<"$sentence"; } && return 0
+  done < <(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$1")
+  return 1
+}
 
 # Whole words, case-insensitive. Bare "migration", "truncate", "visibility" and
 # "account" are left out: ordinary code issues use them (a schema migration,
@@ -44,10 +135,8 @@ SEVERITY_TIER3_WORDS=(
   'billing' 'payments?' 'invoices?' 'refunds?' 'stripe' 'paypal' 'pricing'
   'subscriptions?' 'in-app purchases?' 'credit cards?'
   '(delete|close|cancel|transfer) (the |an |a |my |user )?accounts?'
-  # secret rotation
-  'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
-  'secret rotation' 'revok(e|es|ed|ing)'
-  'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
+  # secret rotation, owner-held secrets
+  "${SEVERITY_SECRET_WORDS[@]}" 'revok(e|es|ed|ing)'
   # store publishing
   'play store' 'google play' 'app store' 'testflight' 'store listing' 'production track'
 )
