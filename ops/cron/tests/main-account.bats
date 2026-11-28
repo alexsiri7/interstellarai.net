@@ -246,6 +246,7 @@ hold_run() {
     [ "$(lachesis_kind_for archon-security-audit)" = audit ]
     [ "$(lachesis_kind_for archon-smart-pr-review)" = audit ]
     [ "$(lachesis_kind_for archon-architect)" = "spec work" ]
+    [ "$(lachesis_kind_for archon-architect-sweep)" = "spec work" ]
     [ "$(lachesis_kind_for archon-assist)" = implementation ]
 }
 
