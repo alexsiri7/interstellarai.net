@@ -768,7 +768,8 @@ else
         dst="$wf/$(basename "$w")"
         if [ -L "$dst" ]; then fail home "$dst is a symlink — not writing through it as root"
         elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
-        else run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst" && done_ "installed workflow $(basename "$w")"; fi
+        elif run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst"; then done_ "installed workflow $(basename "$w")"
+        else fail home "could not install workflow $(basename "$w") to $dst"; fi
     done
     for w in "$OWNER_HOME"/.archon/workflows/*.yaml; do
         [ -f "$w" ] || continue
