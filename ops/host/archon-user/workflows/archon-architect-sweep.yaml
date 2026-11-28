@@ -1,0 +1,449 @@
+name: archon-architect-sweep
+description: |
+  Use when: User wants an architectural sweep, complexity reduction, or codebase health improvement.
+  Triggers: "architect", "simplify codebase", "reduce complexity", "architectural sweep",
+            "clean up architecture", "codebase health", "fix architecture".
+  Does: Scans codebase metrics -> analyzes architecture with principled lens -> plans targeted
+        simplifications -> executes fixes with self-review loops (hooks) -> validates -> creates PR.
+  NOT for: Single-file fixes, feature development, bug fixes, PR reviews.
+  Run by ops/cron/sweep-audits.sh for Lachesis's architecture audits; installed by ops/host/archon-user/install.sh (interstellarai.net).
+
+provider: claude
+
+nodes:
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 1: MEASURE
+  # Gather raw metrics across all source languages in the repo.
+  # Scans TypeScript, Python, Kotlin, and Dart simultaneously —
+  # mixed-stack repos (e.g. Python API + TS frontend) get full coverage.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: scan-metrics
+    bash: |
+      EXCLUDE_DIRS=(-not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/dist/*'
+                    -not -path '*/.next/*' -not -path '*/__pycache__/*' -not -path '*/.venv/*'
+                    -not -path '*/venv/*' -not -path '*/build/*' -not -path '*/.dart_tool/*'
+                    -not -path '*/.gradle/*' -not -path '*/generated/*')
+
+      echo "=== FILE SIZE HOTSPOTS (top 30 largest source files) ==="
+      find . \( -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.kt' -o -name '*.dart' \) \
+        "${EXCLUDE_DIRS[@]}" 2>/dev/null \
+        | xargs -r wc -l 2>/dev/null | sort -rn | head -30
+
+      echo ""
+      echo "=== IMPORT FAN-OUT (files with 8+ imports) ==="
+      while IFS= read -r f; do
+        ext="${f##*.}"
+        case "$ext" in
+          ts|tsx) pattern="^import " ;;
+          py)     pattern="^import |^from .* import" ;;
+          kt)     pattern="^import " ;;
+          dart)   pattern="^import " ;;
+          *)      continue ;;
+        esac
+        count=$(grep -cE "$pattern" "$f" 2>/dev/null || echo 0)
+        [ "$count" -gt 8 ] && echo "$count imports: $f"
+      done < <(find . \( -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.kt' -o -name '*.dart' \) \
+        "${EXCLUDE_DIRS[@]}" 2>/dev/null) | sort -rn | head -20
+
+      echo ""
+      echo "=== LONG FUNCTIONS / METHODS (potential SRP violations) ==="
+      echo "-- TypeScript --"
+      grep -rn "^\s*\(export \)\?\(async \)\?function \|=> {$" \
+        --include='*.ts' --include='*.tsx' \
+        --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next --exclude-dir=.git \
+        . 2>/dev/null | head -20
+      echo "-- Python --"
+      grep -rn "^\s*\(async \)\?def " \
+        --include='*.py' \
+        --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=venv --exclude-dir=.git \
+        . 2>/dev/null | head -20
+      echo "-- Kotlin --"
+      grep -rn "^\s*\(override \)\?\(suspend \)\?fun " \
+        --include='*.kt' \
+        --exclude-dir=build --exclude-dir=.gradle --exclude-dir=.git \
+        . 2>/dev/null | head -20
+      echo "-- Dart --"
+      grep -rn "^\s*\(Future\|void\|String\|int\|bool\|Widget\|List\|Map\)[^;]*{$" \
+        --include='*.dart' \
+        --exclude-dir=build --exclude-dir=.dart_tool --exclude-dir=.git \
+        . 2>/dev/null | head -20
+
+      echo ""
+      echo "=== TYPE SAFETY ESCAPE HATCHES ==="
+      echo "TS any:"
+      grep -rn ": any\b\|as any\b" --include='*.ts' --include='*.tsx' \
+        --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git . 2>/dev/null | wc -l
+      echo "Python type: ignore:"
+      grep -rn "# type: ignore" --include='*.py' \
+        --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=.git . 2>/dev/null | wc -l
+      echo "Python bare except:"
+      grep -rn "^\s*except\s*:" --include='*.py' \
+        --exclude-dir=__pycache__ --exclude-dir=.venv --exclude-dir=.git . 2>/dev/null | wc -l
+      echo "Kotlin !! (non-null assert):"
+      grep -rn "!!" --include='*.kt' \
+        --exclude-dir=build --exclude-dir=.gradle --exclude-dir=.git . 2>/dev/null | wc -l
+      echo "Dart dynamic:"
+      grep -rn "\bdynamic\b" --include='*.dart' \
+        --exclude-dir=build --exclude-dir=.dart_tool --exclude-dir=.git . 2>/dev/null | wc -l
+    timeout: 60000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 2: ANALYZE
+  # Read hotspots with an architectural lens.
+  # PostToolUse hooks inject 5 focused assessment criteria after each read.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: analyze
+    prompt: |
+      You are a senior software architect performing a codebase health assessment.
+
+      ## Codebase Metrics
+
+      $scan-metrics.output
+
+      ## User Focus
+
+      $ARGUMENTS
+
+      ## Instructions
+
+      1. Read the top 10-15 files flagged by the metrics above (largest, most imports)
+      2. For each file, assess the five criteria injected after you read it
+      3. Build a running list of architectural concerns
+      4. Focus on:
+         - Modules doing too many things (SRP violations)
+         - Code that cannot be extended without modification (OCP violations)
+         - Dependencies on concretions instead of abstractions (DIP violations)
+         - God files or god functions (over 40 lines deserves scrutiny)
+         - Premature abstractions or unnecessary indirection
+         - Dead code or unused exports
+         - Rule of Three violations — patterns duplicated without extraction
+      5. Do NOT suggest changes yet — only diagnose
+
+      ## Output
+
+      Write a structured assessment to $ARTIFACTS_DIR/architecture-assessment.md with:
+      - Executive summary (3-5 sentences)
+      - Top findings ranked by impact
+      - For each finding: file, what's wrong, why it matters, estimated effort
+    depends_on: [scan-metrics]
+    context: fresh
+    denied_tools: [Write, Edit, Bash]
+    hooks:
+      PostToolUse:
+        - matcher: "Read"
+          response:
+            hookSpecificOutput:
+              hookEventName: PostToolUse
+              additionalContext: >
+                For the file you just read, assess these five things:
+                (1) SRP — does this module do exactly one thing? List every distinct concern you see.
+                (2) OCP — can new behavior be added without modifying this file? Flag growing
+                    if/elif chains or switch blocks that need editing for each new type/case.
+                (3) DIP — does this code depend on abstractions or concretions? Flag direct
+                    instantiation of dependencies, hard-coded implementations, global state access.
+                (4) Function size — flag every function/method over 30 lines by name and line range.
+                    Long functions almost always violate SRP at the function level.
+                (5) Abstraction value — does every abstraction earn its complexity?
+                    Flag wrappers, base classes, or helpers that add indirection without reducing code.
+                Add concerns to your running list. Be specific — cite line ranges and names.
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 3: PLAN
+  # Prioritize and scope the changes — pure reasoning, no edits
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: plan
+    prompt: |
+      You are planning targeted architectural improvements.
+
+      ## Assessment
+
+      $analyze.output
+
+      ## Principles
+
+      - KISS: prefer straightforward over clever
+      - YAGNI: remove speculative abstractions
+      - Rule of Three: only extract when a pattern appears 3+ times
+      - DIP: where a concrete dependency causes pain, introduce a narrow interface/protocol at the boundary
+      - Each change must be independently revertable
+      - Do NOT mix refactoring with behavior changes
+      - Scope to what can be done safely in one pass (max 5-7 files)
+
+      ## Instructions
+
+      1. From the assessment, select the top 3-5 highest-impact, lowest-risk improvements
+      2. For each, write a precise plan: which file, what to change, why
+      3. Order them so each change is independent (no cascading dependencies between changes)
+      4. Estimate blast radius — how many other files are affected
+
+      ## Output
+
+      Write the plan as a numbered list. Be specific about exactly what code to change.
+      Keep it concise — the implement node will follow this literally.
+    depends_on: [analyze]
+    allowed_tools: [Read]
+    context: fresh
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 4: EXECUTE
+  # Make the changes with hooks creating quality feedback loops
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: simplify
+    prompt: |
+      You are implementing targeted architectural simplifications.
+
+      ## Plan
+
+      $plan.output
+
+      ## Rules
+
+      - Follow the plan exactly — do not add extra improvements you notice along the way
+      - Each change must preserve existing behavior (refactor only, no feature changes)
+      - After each file edit, you'll be prompted to validate — follow those instructions
+      - If a change turns out to be harder than expected, skip it and move on
+      - Commit each logical change separately with a clear commit message
+
+      ## Instructions
+
+      1. Work through the plan items in order
+      2. For each item: read the file, make the change, follow the post-edit checklist
+      3. After all changes, do a final `git diff --stat` to verify scope
+    depends_on: [plan]
+    context: fresh
+    hooks:
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              additionalContext: >
+                Before writing: Is this file in your plan? If not, explain why you're
+                touching it. Check how many files import from this module — changes to
+                widely-imported modules need extra scrutiny.
+      PostToolUse:
+        - matcher: "Write|Edit"
+          response:
+            systemMessage: >
+              You just modified a file. Do these things NOW before moving on:
+              1. Run the appropriate type/lint check for this file's language
+              2. Re-read the file you changed — is it ACTUALLY simpler, or did you just move complexity around?
+              3. State in ONE sentence why this change reduces complexity. If you cannot justify it, revert it.
+        - matcher: "Read"
+          response:
+            hookSpecificOutput:
+              hookEventName: PostToolUse
+              additionalContext: >
+                Before modifying this file, consider: will your change reduce or increase
+                the number of concepts a reader needs to hold in their head?
+        - matcher: "Bash"
+          response:
+            hookSpecificOutput:
+              hookEventName: PostToolUse
+              additionalContext: >
+                Check the exit code. If the command failed, diagnose the root cause
+                before attempting a fix. Do not blindly retry.
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 5: VALIDATE
+  # Run full validation for whatever stack is present in the repo.
+  # Detects TypeScript, Python, Kotlin/Android, and Dart/Flutter.
+  # Each check's full output is kept in $ARTIFACTS_DIR/validate/; only its
+  # tail reaches the next nodes.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: validate
+    bash: |
+      LOG_DIR="$ARTIFACTS_DIR/validate"
+      mkdir -p "$LOG_DIR"
+      VALIDATION_STATUS="PASS"
+
+      # Each check's full output goes to $LOG_DIR/<check>.log; only its verdict and
+      # its last lines reach this node's output, which fix-failures and create-pr
+      # read whole (a full flutter test log overflowed their context, #352).
+      show_tail() { tail -n 40 "$1" | cut -c1-300; }
+      log_for() { echo "$LOG_DIR/$(echo "$1" | tr 'A-Z ' 'a-z-').log"; }
+
+      # run_check <label> <cmd...> — a failure fails validation.
+      run_check() {
+        local label="$1"; shift
+        local log; log=$(log_for "$label")
+        echo "=== $label ==="
+        if "$@" > "$log" 2>&1; then
+          echo "$label: PASS"
+        else
+          echo "$label: FAIL (last lines below; full output in $log)"
+          show_tail "$log"
+          VALIDATION_STATUS="FAIL"
+        fi
+        echo ""
+      }
+
+      # run_soft <label> <cmd...> — informational: its tail is shown, it never fails validation.
+      run_soft() {
+        local label="$1"; shift
+        local log rc=0; log=$(log_for "$label")
+        echo "=== $label ==="
+        "$@" > "$log" 2>&1 || rc=$?
+        echo "$label: exit $rc (informational; last lines below; full output in $log)"
+        show_tail "$log"
+        echo ""
+      }
+
+      # TypeScript / JavaScript
+      if [ -f package.json ]; then
+        echo "--- TypeScript stack detected ---"
+        run_check "TYPE CHECK" bun run type-check
+        run_check "LINT"       bun run lint
+        # Tests: soft failure — don't block on pre-existing test failures
+        run_soft "TESTS" bun run test
+      fi
+
+      # Python
+      if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ]; then
+        echo "--- Python stack detected ---"
+        if command -v ruff >/dev/null 2>&1; then
+          run_check "RUFF" ruff check .
+        elif command -v flake8 >/dev/null 2>&1; then
+          run_check "FLAKE8" flake8 .
+        fi
+        if command -v mypy >/dev/null 2>&1; then run_soft "MYPY" mypy .; fi   # type errors are informational
+        if command -v pytest >/dev/null 2>&1; then run_soft "PYTEST" pytest; fi
+      fi
+
+      # Dart / Flutter
+      if [ -f pubspec.yaml ]; then
+        echo "--- Flutter/Dart stack detected ---"
+        if command -v flutter >/dev/null 2>&1; then
+          run_check "FLUTTER ANALYZE" flutter analyze
+          run_soft "FLUTTER TEST" flutter test
+        elif command -v dart >/dev/null 2>&1; then
+          run_check "DART ANALYZE" dart analyze
+        fi
+      fi
+
+      # Kotlin / Android (Gradle)
+      if [ -f build.gradle ] || [ -f build.gradle.kts ]; then
+        echo "--- Kotlin/Android stack detected ---"
+        if [ -x ./gradlew ]; then
+          run_check "GRADLE BUILD" ./gradlew build --quiet
+        fi
+      fi
+
+      echo "VALIDATION_STATUS: $VALIDATION_STATUS"
+    depends_on: [simplify]
+    timeout: 300000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 6: FIX VALIDATION FAILURES (if any)
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: fix-failures
+    model: haiku
+    prompt: |
+      Review the validation output below.
+
+      ## Validation Output
+
+      $validate.output
+
+      ## Instructions
+
+      If the output ends with "VALIDATION_STATUS: PASS", respond with
+      "All checks passed — no fixes needed." and stop.
+
+      If there are failures:
+
+      1. Read the validation failures carefully
+      2. Fix ONLY what's broken — do not make additional improvements
+      3. If a fix requires changing behavior (not just fixing a type/lint error),
+         revert the original change instead
+      4. Run the specific failing check after each fix to confirm it passes
+      5. After all fixes, run the full validation suite for the detected stack
+    depends_on: [validate]
+    context: fresh
+    hooks:
+      PostToolUse:
+        - matcher: "Write|Edit"
+          response:
+            systemMessage: >
+              You just made a fix. Run the specific failing validation check NOW
+              to verify your fix works. Do not batch fixes — verify each one.
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              additionalContext: >
+                You are fixing validation failures only. Do not make any changes
+                beyond what's needed to pass the failing checks. If in doubt, revert
+                the original change that caused the failure.
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 7: CREATE PR
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: create-pr
+    model: haiku
+    prompt: |
+      Create a pull request for the architectural improvements.
+
+      ## Context
+
+      - Architecture assessment: $analyze.output
+      - Plan: $plan.output
+      - Validation: $validate.output
+
+      ## Instructions
+
+      1. Stage all changes and create a single commit (or verify existing commits)
+      2. Push the branch: `git push -u origin HEAD`
+      3. Check if a PR already exists: `gh pr list --head $(git branch --show-current)`
+      4. Create the PR with:
+         - Title: concise description of what was simplified (under 70 chars)
+         - Body: use the format below
+      5. Save the PR URL to `$ARTIFACTS_DIR/.pr-url`
+
+      ## PR Body Format
+
+      ```markdown
+      ## Architectural Sweep
+
+      **Focus**: $ARGUMENTS
+
+      ### Assessment
+
+      [3-5 sentence summary from the architecture assessment]
+
+      ### Changes
+
+      [For each change: what file, what was simplified, why]
+
+      ### Validation
+
+      - [x] Type check / lint passes
+      - [x] Tests pass (or pre-existing failures unchanged)
+      - [x] Each change preserves existing behavior
+      ```
+    depends_on: [fix-failures]
+    context: fresh
+    hooks:
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              permissionDecision: deny
+              permissionDecisionReason: "PR creation node — do not modify source files. Use only git and gh commands."
+      PostToolUse:
+        - matcher: "Bash"
+          response:
+            hookSpecificOutput:
+              hookEventName: PostToolUse
+              additionalContext: >
+                Verify this command succeeded. If git push or gh pr create failed,
+                read the error message carefully before retrying.

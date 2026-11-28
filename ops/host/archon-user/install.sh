@@ -751,16 +751,25 @@ done
 # Global workflow overrides: owned by the owner (who edits them without sudo),
 # readable by archon, not writable by it. (Nominally: archon owns the parent
 # ~/.archon, so it can rename the directory away and make its own.) The only
-# step that writes into archon's home as root: it creates the directory and
-# copies files that do not exist yet, never through a symlink it can see.
-# A race with archon swapping a component between the check and the write
-# remains; it only matters on a first install or for a newly added override.
+# step that writes into archon's home as root: it creates the directory, keeps
+# the workflows this repository ships (ops/host/archon-user/workflows/) in step
+# with the checkout on every install, and copies the owner's files only when
+# they do not exist yet, never through a symlink it can see. A race with archon
+# swapping a component between the check and the write remains; it only
+# matters on a first install, a newly added override or a changed shipped one.
 wf="$AH/.archon/workflows"
 if [ -L "$AH/.archon" ] || [ -L "$wf" ] || { [ -e "$wf" ] && [ ! -d "$wf" ]; }; then
     fail home "$AH/.archon or $wf is a symlink or not a directory — not writing there as root; look at it (archon made it)"
 else
     if [ -d "$wf" ]; then done_ "$wf already there"
     else run install -d -m 0755 -o "$OWNER" -g "$ARCHON_USER" "$wf"; fi
+    for w in "$SCRIPT_DIR"/workflows/*.yaml; do
+        [ -f "$w" ] || continue
+        dst="$wf/$(basename "$w")"
+        if [ -L "$dst" ]; then fail home "$dst is a symlink — not writing through it as root"
+        elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
+        else run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst" && done_ "installed workflow $(basename "$w")"; fi
+    done
     for w in "$OWNER_HOME"/.archon/workflows/*.yaml; do
         [ -f "$w" ] || continue
         dst="$wf/$(basename "$w")"

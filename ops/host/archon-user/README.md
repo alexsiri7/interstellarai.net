@@ -251,7 +251,7 @@ Removing it entirely:
 ## Living with it
 
 - **Running archon by hand.** `archon workflow …` as asiri goes through the shim to the factory user; the wrapper refuses anything outside the verbs in its header. Anything else: `sudo -n -u archon -H bash -c '…'`, no password since `--install-sudo-ops` (for instance `sudo -n -u archon -H bash -c 'cd ~/repos/reli && ~/.bun/bin/archon workflow list'`). That shell gets sudo's reset environment, not the wrapper's allowlist, so do not start factory runs that way; use `archon workflow run …` (the shim) for those. Do not use the `CLAUDECODE=0 bun /mnt/ext-fast/archon/packages/cli/src/cli.ts workflow run …` form from `archon-playground/AGENTS.md` after the cutover. It runs the agent as asiri, with every secret in reach, against the old DB.
-- **Global workflow overrides** live in `/mnt/ext-fast/archon-home/.archon/workflows/`. They are owned by asiri, readable by archon and not writable by it. `~/.archon/workflows` is no longer read.
+- **Global workflow overrides** live in `/mnt/ext-fast/archon-home/.archon/workflows/`. They are owned by asiri, readable by archon and not writable by it. `~/.archon/workflows` is no longer read. The workflows this repository ships in `ops/host/archon-user/workflows/` (`archon-architect-sweep`, the one `sweep-audits.sh` runs for architecture audits) are installed there and kept in step with the checkout by `install.sh` on every run, so edit them in the repo, not in place; the owner's own overrides are still only copied when missing.
 - **Adding a project.**
   1. Add it to `ops/cron/archon-projects.txt`. This also enrolls it in `daily-release-cron.sh`'s
      daily auto-release (tag, workflow dispatch, or dated GitHub release, per its own
@@ -403,6 +403,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
 - `/mnt/ext-fast/archon/.archon/{workflows,commands}` (sdlc pack, defaults, legacy)
 - `~/.archon/workflows` (`archon-architect`, `archon-pr-maintenance`, `archon-triage-issue`)
+- `ops/host/archon-user/workflows/archon-architect-sweep.yaml` (a copy of `archon-architect` with a bounded `validate`; it reads no secrets either)
 - each project's `.archon/`
 
 | Where | What | Decision |
