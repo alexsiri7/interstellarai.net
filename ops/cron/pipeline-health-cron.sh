@@ -55,6 +55,11 @@
 #      (dedup per-PR)
 #  8b. A PR a factory ship run published now answers 404 (hidden or deleted)
 #      → ntfy once per PR per episode, marker cleared when it resolves again
+#  8d. Host-wide ship failures: 3+ repos' ship runs failing at the same node
+#      with the same error, and no ship run passing that node since (the
+#      failures the ship breaker does not count, lib/ship-breaker.sh) → one
+#      manual-review issue on interstellarai.net + ntfy per signature episode
+#      (#342)
 #  9e. Claude accounts: once a day, a real request against every config dir in
 #      CLAUDE_ACCOUNTS (lib/claude-auth.sh) → ntfy once per day per failing
 #      account + one `human-needed` tracking issue, closed on recovery
@@ -2970,6 +2975,90 @@ check_published_prs() {
 }
 
 # ----------------------------------------------------------------------------
+# Check 8d: Host-wide ship failures (#342).
+#   On 2026-11-22/24 every ship run failed at its forge node for ~33h (the
+#   v0.14.0 engine had no forge plugin), and the breaker turned that into 11
+#   per-issue questions. The breaker no longer counts such host-wide failures
+#   (lib/ship-breaker.sh); this makes sure a person hears of each one once:
+#   one manual-review issue + ntfy per (node, error) signature. The marker
+#   $STATE_DIR/host-wide-failure-<key> holds the issue URL and goes once the
+#   signature has had no host-wide run in SHIP_BREAKER_HOST_WIDE_HOURS, so a
+#   recurrence escalates again. A failed issue create leaves no marker: the
+#   next tick retries.
+# ----------------------------------------------------------------------------
+check_host_wide_failures() {
+  local rows node err project issue started key marker
+  local -A nodes=() errs=() runs=() repos=()
+  if ! rows=$(ship_breaker_host_wide_runs); then
+    log "host-wide: run DB unreadable — skipped"
+    return 0
+  fi
+  while IFS=$'\t' read -r node err project issue started; do
+    [ -n "$node" ] || continue
+    key=$(printf '%s\t%s' "$node" "$err" | sha256sum | cut -c1-16)
+    nodes[$key]="$node"
+    errs[$key]="$err"
+    runs[$key]+="- $project #$issue ($started UTC)"$'\n'
+    repos[$key]+="$project"$'\n'
+  done <<<"$rows"
+  for key in "${!runs[@]}"; do
+    [ -f "$STATE_DIR/host-wide-failure-$key" ] && continue
+    escalate_host_wide_failure "$key" "${nodes[$key]}" "${errs[$key]}" \
+      "$(printf '%s' "${repos[$key]}" | sort -u | grep -c .)" "${runs[$key]}"
+  done
+  for marker in "$STATE_DIR"/host-wide-failure-*; do
+    [ -e "$marker" ] || continue
+    key="${marker##*/host-wide-failure-}"
+    [ -n "${runs[$key]+set}" ] && continue
+    rm -f "$marker"
+    log "host-wide: $key clear"
+  done
+}
+
+# escalate_host_wide_failure <key> <node> <error> <repo count> <run lines>
+escalate_host_wide_failure() {
+  local key="$1" node="$2" err="$3" nrepos="$4" runs="$5" url body
+  err=$(printf '%s\n' "$err" | ship_breaker_redact)
+  log "host-wide: $node fails in $nrepos repo(s): ${err:0:160}"
+  gh label create --repo "$SYSTEM_MAINT_REPO" manual-review \
+    --color B60205 \
+    --description "Factory escalation — needs human attention" \
+    --force >/dev/null 2>&1 || true
+  body=$(cat <<EOF
+## Host-wide failure — archon-ship runs in several repos fail the same way
+
+**Node**: \`$node\`
+**Error** (the repo's name replaced by \`<repo>\`):
+
+\`\`\`
+$err
+\`\`\`
+
+**Runs** (oldest first):
+
+$runs
+The ship circuit breaker does not count these failures against the issues (lib/ship-breaker.sh, #342); they run again once the cause is fixed. Close this once it is.
+
+Auto-filed by \`pipeline-health-cron.sh\` (\`check_host_wide_failures\`, #342).
+
+<!-- pipeline-health-host-wide: $key -->
+<!-- lachesis:automated -->
+EOF
+)
+  if ! url=$(gh issue create --repo "$SYSTEM_MAINT_REPO" --label manual-review \
+      --title "Host-wide failure: archon-ship runs in $nrepos repos fail at $node" \
+      --body "$body" 2>/dev/null | tail -n 1) || [ -z "$url" ]; then
+    log "host-wide: could not file the manual-review issue for $key — retrying next tick"
+    return 0
+  fi
+  printf '%s\n' "$url" > "$STATE_DIR/host-wide-failure-$key"
+  log "host-wide: filed $url"
+  notify "Host-wide failure: $node" \
+    "$nrepos repos' ship runs fail with: ${err:0:200}. $url" \
+    high warning
+}
+
+# ----------------------------------------------------------------------------
 # Check 8: Sweep stale `archon:in-progress` labels off closed issues.
 #   archon's fix workflow closes issues via "Fixes #N" on a merged PR, but
 #   GitHub doesn't auto-update the label, and the workflow doesn't always
@@ -3637,6 +3726,7 @@ done
 reconcile_zombies
 check_parked_runs
 check_stalled_tool_calls
+check_host_wide_failures
 check_daily_trim
 check_disk
 check_archon_tmp_trim
