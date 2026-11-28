@@ -86,6 +86,7 @@ KINDS = {
     "archon-security-audit": "audit",
     "archon-requirements-audit": "audit",
     "archon-architect": "spec work",
+    "archon-architect-sweep": "spec work",
 }
 
 # Archon's provider id for Antigravity runs (ANTIGRAVITY_PROVIDER_ID in lib/antigravity.sh).

@@ -158,7 +158,7 @@ PROJECT_ROOT="${ARCHON_UPDATE_PROJECT_ROOT:-/mnt/ext-fast}"
 # What the ops crons launch (issue-pickup, pr-review, pr-maintenance,
 # pipeline-health, sweep-audits), archon-user/install.sh + verify.sh run, and
 # archon-update's own forge check.
-REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect archon-security-audit archon-test-audit archon-requirements-audit archon-forge-check}"
+REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect-sweep archon-security-audit archon-test-audit archon-requirements-audit archon-forge-check}"
 # The plugins the bundled workflows need, installed at the engine's tag: from
 # v0.14.0 the engine reaches GitHub only through forge-github (#339).
 REQUIRED_PLUGINS="${ARCHON_UPDATE_REQUIRED_PLUGINS-coleam00/Archon/plugins/forge-github}"
