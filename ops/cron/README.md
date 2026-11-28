@@ -452,3 +452,19 @@ Bats tests live in `tests/`. Run them all with:
 ```
 bunx bats ops/cron/tests/
 ```
+
+## Antigravity (Google's agy CLI) as a second capacity source (#358)
+
+`lib/antigravity.sh` is off unless the owner writes `ANTIGRAVITY=on` to `~/.config/archon-cron/antigravity`. When it is on:
+
+- **Daily, from `pipeline-health-cron.sh` (`antigravity_daily`):**
+  - It installs the provider plugin (`alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0`, source in alexsiri7/Archon#9) for the factory's engine when it is missing. An engine older than 0.15.0 refuses the install; the refusal is logged and retried the next day.
+  - It probes the factory user's `agy` login with a real request (`agy models`). A failure sends one ntfy a day and opens one `human-needed` issue that names the sign-in command; the issue closes on recovery. Under `ARCHON_RUN_AS=archon` both steps run as archon, through `sudo -n -u archon setpriv --no-new-privs -- env -i …`, the same path `archon-update.sh` uses for plugins.
+- **Routing (`lib/quota-pause.sh`):** when Lachesis `route_run` answers `via: antigravity` with a model, the launch keeps the factory account, and the ship run gets `--model small|medium|large=antigravity/<model>` (`QUOTA_MODEL_ARGS`, appended in `fire_ship`). Nodes that pin a Claude model keep it. A model id that isn't plain `[a-z0-9.-]` never reaches the command line. With the switch off, such a route launches nothing.
+
+Owner steps before it routes anything:
+
+1. Install `agy` for the archon user and sign in as that user.
+2. Lachesis must be able to name an Antigravity model (alexsiri7/lachesis#468).
+
+Google says that driving `agy` from an orchestrator on a consumer login is not supported and may lead to enforcement; the owner accepted that risk on 2026-11-28.

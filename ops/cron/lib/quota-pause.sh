@@ -151,6 +151,21 @@ quota_route_account() {
   via=$(jq -r '.via // ""' <<<"$json")
   account=$(jq -r '.account // ""' <<<"$json")
   reason=$(jq -r '.reason // ""' <<<"$json")
+  # An Antigravity model (lib/antigravity.sh, #358): the launch keeps the
+  # factory account for any node that pins Claude, and its tiers go to agy.
+  QUOTA_MODEL_ARGS=()
+  if [ "$via" = antigravity ]; then
+    # shellcheck source=lib/antigravity.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/antigravity.sh"
+    mapfile -t QUOTA_MODEL_ARGS < <(antigravity_model_args "$json")
+    if [ "${#QUOTA_MODEL_ARGS[@]}" -gt 0 ]; then
+      QUOTA_ACCOUNT=factory
+      echo "$(date -Is) [lachesis-route] $1: $kind on antigravity/$(jq -r '.model' <<<"$json") (${reason})"
+      return 0
+    fi
+    echo "$(date -Is) [lachesis-route] $1: Lachesis names Antigravity for $kind, but it is off here or the model is not usable — no launch"
+    return 1
+  fi
   if [ "$via" != allowance ] || [ -z "$account" ]; then
     echo "$(date -Is) [lachesis-route] $1: no Claude account for $kind — ${reason:-route_run named none}"
     return 1
@@ -185,9 +200,13 @@ quota_route_account() {
 # while it is held and the owner's main account is on and within its paced cap
 # (lib/main-account.sh). False, with one log line, when nothing may launch.
 QUOTA_ACCOUNT=factory
+# Extra `archon workflow run` flags for the routed model (lib/antigravity.sh);
+# empty for a Claude route.
+QUOTA_MODEL_ARGS=()
 quota_launch_account() {
   local until rc
   QUOTA_ACCOUNT=factory
+  QUOTA_MODEL_ARGS=()
   # shellcheck source=lib/lachesis.sh
   source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
   if lachesis_route_enabled; then
