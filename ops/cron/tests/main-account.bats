@@ -250,6 +250,14 @@ hold_run() {
     [ "$(lachesis_kind_for archon-assist)" = implementation ]
 }
 
+@test "route: every workflow lachesis_report.py reports maps to the same kind" {
+    source "$LIB/lachesis.sh"
+    local workflow kind
+    while IFS=$'\t' read -r workflow kind; do
+        [ "$(lachesis_kind_for "$workflow")" = "$kind" ] || { echo "$workflow: $kind in KINDS, $(lachesis_kind_for "$workflow") in lachesis_kind_for"; false; }
+    done < <(cd "$LIB" && python3 -c 'from lachesis_report import KINDS; print("\n".join(f"{w}\t{k}" for w, k in KINDS.items()))')
+}
+
 @test "route off: Lachesis is never asked, and the launch is recorded on factory" {
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
     export LACHESIS_CALL_CMD="$T/no-such-lachesis"
