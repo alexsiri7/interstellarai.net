@@ -119,24 +119,29 @@ audit_spec() {
 
 # audit_key <repo> <kind> <capability> — the audit's file name in $HOLD_DIR and
 # $STREAK_DIR.
-audit_key() { echo "${1//\//_}-$2${3:+-$3}"; }
+audit_key() { echo "${1//\//_}-$2${3:+-${3//\//_}}"; }
 audit_held() { [ -f "$HOLD_DIR/$(audit_key "$@")" ]; }
 
 # record_failure — after a failed workflow run: the second consecutive failure
 # of this audit at the same node holds it (and ends the streak, so a released
-# audit gets two runs again); any other failure starts its streak.
+# audit gets two runs again); any other failure starts its streak. A failure
+# that names no node (the CLI failed before any node ran) ends the streak: its
+# cause cannot be compared.
 record_failure() {
   local key sig
   key=$(audit_key "$repo" "$kind" "$capability")
   sig=$(grep -m1 -oE '\[[A-Za-z0-9_-]+\] Failed:' "$logfile" | sed -E 's/^\[(.*)\] Failed:$/\1/')
-  sig=${sig:-unknown}
-  if [ "$(cat "$STREAK_DIR/$key" 2>/dev/null)" = "$sig" ]; then
-    printf 'signature=%s\nheld_at=%s\nlog=%s\n' "$sig" "$(date -Is)" "$logfile" > "$HOLD_DIR/$key"
+  if [ -z "$sig" ]; then
+    rm -f "$STREAK_DIR/$key"
+  elif [ "$(cat "$STREAK_DIR/$key" 2>/dev/null)" != "$sig" ]; then
+    echo "$sig" > "$STREAK_DIR/$key" || log "WARNING: could not record $sweep_name's failure streak in $STREAK_DIR/$key"
+  elif printf 'signature=%s\nheld_at=%s\nlog=%s\n' "$sig" "$(date -Is)" "$logfile" > "$HOLD_DIR/$key"; then
     rm -f "$STREAK_DIR/$key"
     log "$sweep_name on $repo_name failed at $sig twice running — held ($HOLD_DIR/$key)"
     notify "Sweep held: $repo_name" "$sweep_name failed at $sig twice running; it is not run again until the cause is fixed and $HOLD_DIR/$key is removed" high x
   else
-    echo "$sig" > "$STREAK_DIR/$key"
+    log "ERROR: $sweep_name on $repo_name failed at $sig twice running, but $HOLD_DIR/$key could not be written — not held"
+    notify "Sweep hold failed: $repo_name" "$sweep_name failed at $sig twice running, but $HOLD_DIR/$key could not be written, so it will run again" high warning
   fi
 }
 

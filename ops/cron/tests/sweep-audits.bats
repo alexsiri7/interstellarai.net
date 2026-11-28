@@ -443,10 +443,42 @@ EOF
     [ "$(wc -l < "$HOME/archon-calls")" -eq 1 ]
     [ "$(summary repo)" = filmduel ]
 
-    # Removing the hold file releases it.
+    # Removing the hold file releases it, and it gets two runs again.
     rm -f "$held"
+    archon_outcome fail fix-failures
     run "$SCRIPT"
     [ "$(summary repo)" = reli ]
+    [ ! -e "$held" ]
+    run "$SCRIPT"
+    [ -f "$held" ]
+}
+
+@test "a capability with a slash keeps the hold inside the held directory" {
+    offer '{"repo":"alexsiri7/reli","kind":"tests","capability":"../../x","model":"claude"}'
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    run "$SCRIPT"
+    [ -f "$HOME/.archon/sweep-state/held/alexsiri7_reli-tests-.._.._x" ]
+}
+
+@test "a hold that cannot be written is reported, not claimed" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    mkdir -p "$held"
+    run "$SCRIPT"
+    [[ "$output" == *"could not be written — not held"* ]]
+    grep -q '^Sweep hold failed: reli' "$HOME/ntfy"
+    ! grep -q '^Sweep held' "$HOME/ntfy" || false
+}
+
+@test "failures that name no node never hold" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    printf '#!/usr/bin/env bash\necho "Error: worktree creation failed"\nexit 1\n' > "$HOME/.local/bin/archon"
+    run "$SCRIPT"
+    run "$SCRIPT"
+    [ ! -e "$held" ]
+    [ ! -e "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security" ]
 }
 
 @test "a held audit is skipped by the fallback too" {
