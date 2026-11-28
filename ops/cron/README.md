@@ -391,10 +391,12 @@ Status lives in `~/.archon/pipeline-health-state/archon-update-status` (`last_ru
 ## Script index
 
 Each script has one short row here and its full description in its own `### <script>`
-section under "Scripts" below, wrapped at 88 columns. A change to a script edits only that
-script's section, and touches its row only when the cadence or the one-line summary stops
-being true, so PRs that change different scripts never touch the same lines. A new script
-adds one row (at most 200 characters) and one section.
+section under "Scripts" below, wrapped at 88 columns; a row that already says everything
+has no section (`ROW_ONLY` in `tests/readme-layout.bats` lists them). A change to a script
+edits only that script's section, and touches its row only when the cadence or the one-line
+summary stops being true, so PRs that change different scripts never touch the same lines.
+A new script adds one row (at most 200 characters) and, unless that row already says
+everything, one section.
 
 | Script | Cadence | What it does |
 |---|---|---|
