@@ -1763,10 +1763,16 @@ load_trust() {
     [[ "$loop" == *'release_lag_check "$project"'* ]]
 }
 
-# Unlike the grep check above, this actually runs the tick loop: a future
-# comment-out or flag-gate of release_lag_check would keep the grep green
-# while this test catches the call never happening (#248 R2).
-@test "the per-project tick loop actually invokes release_lag_check" {
+@test "the per-project tick loop still calls check_checkout (#340: dropping it brings back the silent skip of a project with no clone)" {
+    loop=$(awk '/pipeline health check/{p=1} p{print} p && /^done$/{exit}' "$SCRIPT_FILE")
+    [[ "$loop" == *'check_checkout "$project"'* ]]
+}
+
+# Unlike the grep checks above, this actually runs the tick loop: a future
+# comment-out or flag-gate of release_lag_check or check_checkout would keep
+# the grep green while this test catches the call never happening (#248 R2).
+@test "the per-project tick loop actually invokes check_checkout and release_lag_check" {
+    check_checkout() { echo "called:$1" >> "$STATE_DIR/checkout-calls"; }
     check_main_ci() { :; }
     check_main_push_ci() { :; }
     check_build_drift() { :; }
@@ -1788,4 +1794,5 @@ load_trust() {
     source <(awk '/pipeline health check/{p=1} p{print} p && /^done$/{exit}' "$SCRIPT_FILE")
 
     [ "$(cat "$STATE_DIR/lag-calls")" = "called:test-project" ]
+    [ "$(cat "$STATE_DIR/checkout-calls")" = "called:test-project" ]
 }
