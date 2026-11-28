@@ -124,10 +124,14 @@ fi
 
 say "Step 4 of 5 — install the App"
 cat <<EOF
-Open:  https://github.com/apps/$slug/installations/new
-Install it on each of: $OWNERS
+Open the App's own settings, "Install App" tab:
+  https://github.com/organizations/$ORG/settings/apps/$slug/installations
+It lists the accounts you can install it on. For each of: $OWNERS
+  • press "Install" next to it,
   • choose "All repositories" (new repos are covered without another step),
   • press Install.
+(The public page https://github.com/apps/$slug/installations/new also works,
+but only once the App is installable on any account.)
 EOF
 read -r -p "Press Enter once it is installed on all of them… " _
 
