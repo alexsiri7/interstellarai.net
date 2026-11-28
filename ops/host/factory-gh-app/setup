@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# setup — walk the owner through creating the factory's GitHub App, then store
+# its id and private key for the `archon` user and check that tokens work.
+#
+# Run as the owner (asiri), in a terminal; it works over SSH. Nothing is sent
+# anywhere except GitHub. The private key is never printed or logged.
+#
+#   ops/host/factory-gh-app/setup 2>&1 | tee ~/.local/state/claude-cmd/factory-gh-app-setup.log
+#
+# Steps it guides:
+#   1. create the App under the organisation (a pre-filled GitHub link)
+#   2. type the App ID and slug shown on the App's page
+#   3. generate a private key, then give its path on this machine or paste it
+#   4. install the App on the owners that hold factory repos (a link)
+#   5. it checks: lists installations and mints one token per owner
+#
+# `setup --check` re-runs only step 5.
+# Re-running is safe: it overwrites the stored id/key with what you give it.
+# Env: FACTORY_APP_ORG (default Alex-Siri-ltd), FACTORY_APP_OWNERS (default
+# "alexsiri7 Alex-Siri-ltd"), FACTORY_APP_RUNAS (default "sudo -n -u archon -H";
+# empty = current user, for testing).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORG="${FACTORY_APP_ORG:-Alex-Siri-ltd}"
+OWNERS="${FACTORY_APP_OWNERS:-alexsiri7 Alex-Siri-ltd}"
+read -r -a RUNAS <<<"${FACTORY_APP_RUNAS-sudo -n -u archon -H}"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+die() { printf '\nsetup: %s\n' "$*" >&2; exit 1; }
+as_archon() { if [ ${#RUNAS[@]} -gt 0 ]; then "${RUNAS[@]}" "$@"; else "$@"; fi; }
+minter() { as_archon bash -s -- "$@" <"$HERE/factory-gh-token"; }
+
+if [ ${#RUNAS[@]} -gt 0 ]; then
+    as_archon true 2>/dev/null || die "cannot run commands as archon without a password (${RUNAS[*]} true failed)"
+fi
+
+check() {
+    say "Step 5 of 5 — check"
+    minter --jwt >/dev/null || die "could not sign a JWT with the stored key"
+    installs=$(minter --installations) || die "GitHub refused the App's JWT (check the App ID)"
+    echo "Installations:"; while IFS= read -r l; do echo "  $l"; done <<<"$installs"
+    ok=1
+    for o in $OWNERS; do
+        if tok=$(minter --owner "$o" 2>&1); then
+            n=$(curl -fsS -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/installation/repositories?per_page=1" | jq -r .total_count 2>/dev/null)
+            echo "  $o: token OK, ${n:-?} repos reachable"
+        else
+            echo "  $o: FAILED — $tok"; ok=0
+        fi
+    done
+    unset tok
+    [ "$ok" = 1 ] || die "not every owner works yet; fix the install and re-run step 5 with: $0 --check"
+}
+
+if [ "${1:-}" = --check ]; then check; say "Done."; exit 0; fi
+
+# Permissions are the factory's needs and no more: no administration, no
+# secrets, no members. Webhooks off: the crons poll.
+perms="contents=write&pull_requests=write&issues=write&workflows=write&actions=write&checks=read&statuses=read&metadata=read"
+create_url="https://github.com/organizations/$ORG/settings/apps/new?name=$ORG%20Factory&description=Archon%20factory%20bot%20(issues%2C%20PRs%2C%20merges)&url=https%3A%2F%2Finterstellarai.net&public=true&webhook_active=false&$perms"
+
+say "Step 1 of 5 — create the App"
+cat <<EOF
+Open this link while signed in to GitHub (any device):
+
+  $create_url
+
+Everything is pre-filled. Check that:
+  • the name is free (change it if GitHub says it is taken),
+  • "Webhook → Active" is unticked,
+  • "Where can this GitHub App be installed?" is "Any account"
+    (needed so it can reach your personal repos until they move to $ORG),
+then press "Create GitHub App".
+EOF
+read -r -p "Press Enter once it is created… " _
+
+say "Step 2 of 5 — App ID and slug"
+echo "On the App's settings page (General), near the top: \"App ID: 1234567\"."
+read -r -p "App ID: " app_id
+[[ "$app_id" =~ ^[0-9]+$ ]] || die "the App ID is a number, got '$app_id'"
+echo "Its public link is https://github.com/apps/<slug> (lower-case name with dashes)."
+read -r -p "Slug: " slug
+[[ "$slug" =~ ^[a-z0-9-]+$ ]] || die "the slug is lower-case letters, digits and dashes, got '$slug'"
+
+say "Step 3 of 5 — private key"
+cat <<EOF
+On the same page, scroll to "Private keys" → "Generate a private key".
+Your browser downloads a .pem file. Either
+  • copy it to this machine (e.g. scp) and type its path, or
+  • open it, copy all of it, and paste it here (the text is not shown).
+EOF
+read -r -p "Path to the .pem on this machine (leave empty to paste): " pem_path
+tmp=$(mktemp) || die "mktemp failed"
+trap 'rm -f "$tmp"' EXIT
+chmod 600 "$tmp"
+if [ -n "$pem_path" ]; then
+    pem_path="${pem_path/#\~/$HOME}"
+    [ -r "$pem_path" ] || die "cannot read $pem_path"
+    cat -- "$pem_path" >"$tmp"
+else
+    echo "Paste the key now (it ends with -----END RSA PRIVATE KEY-----):"
+    stty -echo 2>/dev/null || true
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >>"$tmp"
+        [[ "$line" == -----END*PRIVATE\ KEY----- ]] && break
+    done
+    stty echo 2>/dev/null || true
+fi
+openssl pkey -in "$tmp" -noout 2>/dev/null || die "that is not a valid private key"
+echo "Key OK."
+
+as_archon bash -c 'umask 077; mkdir -p ~/.config/factory-gh-app && cat > ~/.config/factory-gh-app/key.pem' <"$tmp" \
+    || die "could not store the key for archon"
+printf 'FACTORY_APP_ID=%s\nFACTORY_APP_SLUG=%s\nFACTORY_APP_OWNERS="%s"\nFACTORY_APP_OWNER=%s\n' \
+    "$app_id" "$slug" "$OWNERS" "${OWNERS%% *}" \
+    | as_archon bash -c 'umask 077; cat > ~/.config/factory-gh-app/app.env && rm -rf ~/.cache/factory-gh-app' \
+    || die "could not store app.env for archon"
+echo "Stored in archon's ~/.config/factory-gh-app/ (key 0600)."
+if [ -n "$pem_path" ]; then
+    echo "You can now delete $pem_path (archon has its own copy)."
+fi
+
+say "Step 4 of 5 — install the App"
+cat <<EOF
+Open:  https://github.com/apps/$slug/installations/new
+Install it on each of: $OWNERS
+  • choose "All repositories" (new repos are covered without another step),
+  • press Install.
+EOF
+read -r -p "Press Enter once it is installed on all of them… " _
+
+check
+say "Done. The App is ready; nothing uses it yet. Tell Claude so it can switch the factory over."

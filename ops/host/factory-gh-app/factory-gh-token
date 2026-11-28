@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# factory-gh-token — print a GitHub App installation token for the factory.
+#
+# Runs as `archon`. Reads the App's id and private key from
+# ~/.config/factory-gh-app/ (written by ./setup), signs a short JWT with
+# openssl, finds the App's installation on the requested owner and exchanges
+# the JWT for an installation token (valid 1 hour). Tokens are cached in
+# ~/.cache/factory-gh-app/ and reused while they have more than 10 minutes left.
+#
+# Usage:
+#   factory-gh-token [--owner LOGIN]   # token for LOGIN's installation (default: FACTORY_APP_OWNER)
+#   factory-gh-token --jwt             # the App JWT itself (for /app endpoints)
+#   factory-gh-token --installations   # list installations as "id<TAB>account"
+#
+# Only owners listed in FACTORY_APP_OWNERS get a token: the App is installable
+# on any account (it has to reach the owner's personal repos until they move
+# to the organisation), so an installation someone else adds is ignored.
+#
+# Env overrides (tests): FACTORY_APP_DIR, FACTORY_APP_CACHE, GITHUB_API,
+# FACTORY_APP_NOW (epoch seconds).
+set -euo pipefail
+
+APP_DIR="${FACTORY_APP_DIR:-$HOME/.config/factory-gh-app}"
+CACHE_DIR="${FACTORY_APP_CACHE:-$HOME/.cache/factory-gh-app}"
+API="${GITHUB_API:-https://api.github.com}"
+
+die() { echo "factory-gh-token: $*" >&2; exit 1; }
+
+[ -r "$APP_DIR/app.env" ] || die "no $APP_DIR/app.env (run ops/host/factory-gh-app/setup)"
+[ -r "$APP_DIR/key.pem" ] || die "no $APP_DIR/key.pem (run ops/host/factory-gh-app/setup)"
+# shellcheck source=/dev/null
+. "$APP_DIR/app.env"
+: "${FACTORY_APP_ID:?app.env has no FACTORY_APP_ID}"
+: "${FACTORY_APP_OWNERS:?app.env has no FACTORY_APP_OWNERS}"
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+jwt() {
+    local now header payload unsigned sig
+    now="${FACTORY_APP_NOW:-$(date +%s)}"
+    header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+    # iat 60 s in the past absorbs clock drift; GitHub caps exp at 10 minutes.
+    payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$FACTORY_APP_ID" | b64url)
+    unsigned="$header.$payload"
+    sig=$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$APP_DIR/key.pem" -binary | b64url) \
+        || die "could not sign with $APP_DIR/key.pem"
+    printf '%s.%s\n' "$unsigned" "$sig"
+}
+
+api() { # api METHOD PATH  (JWT auth)
+    curl -fsS -X "$1" "$API$2" \
+        -H "Authorization: Bearer $JWT" \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28"
+}
+
+mode=token owner="${FACTORY_APP_OWNER:-}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --owner) owner="${2:?--owner needs a login}"; shift 2 ;;
+        --jwt) mode=jwt; shift ;;
+        --installations) mode=list; shift ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+JWT=$(jwt)
+case "$mode" in
+    jwt) printf '%s\n' "$JWT"; exit 0 ;;
+    list) api GET /app/installations | jq -r '.[] | "\(.id)\t\(.account.login)"'; exit 0 ;;
+esac
+
+[ -n "$owner" ] || die "no owner: pass --owner or set FACTORY_APP_OWNER in app.env"
+allowed=0
+for o in $FACTORY_APP_OWNERS; do [ "${o,,}" = "${owner,,}" ] && allowed=1; done
+[ "$allowed" = 1 ] || die "owner '$owner' is not in FACTORY_APP_OWNERS ($FACTORY_APP_OWNERS)"
+
+now="${FACTORY_APP_NOW:-$(date +%s)}"
+cache="$CACHE_DIR/${owner,,}.json"
+if [ -r "$cache" ]; then
+    exp=$(jq -r '.expires_at // empty' "$cache" 2>/dev/null || true)
+    if [ -n "$exp" ] && [ "$(date -d "$exp" +%s 2>/dev/null || echo 0)" -gt $((now + 600)) ]; then
+        jq -r .token "$cache"; exit 0
+    fi
+fi
+
+inst=$(api GET /app/installations | jq -r --arg o "${owner,,}" \
+    '.[] | select((.account.login | ascii_downcase) == $o) | .id' | head -1)
+[ -n "$inst" ] || die "the App is not installed on '$owner' (install it: https://github.com/apps/${FACTORY_APP_SLUG:-<slug>}/installations/new)"
+
+resp=$(api POST "/app/installations/$inst/access_tokens") || die "token request for installation $inst failed"
+token=$(jq -r '.token // empty' <<<"$resp")
+[ -n "$token" ] || die "no token in the response for installation $inst"
+( umask 077; mkdir -p "$CACHE_DIR"; jq '{token, expires_at}' <<<"$resp" >"$cache.tmp" && mv "$cache.tmp" "$cache" )
+printf '%s\n' "$token"
