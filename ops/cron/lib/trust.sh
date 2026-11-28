@@ -42,7 +42,7 @@
 [ -n "${_ARCHON_TRUST_SH:-}" ] && return 0
 _ARCHON_TRUST_SH=1
 
-: "${TRUSTED_AUTHORS=alexsiri7 alexsiri7-factory}"
+: "${TRUSTED_AUTHORS=alexsiri7 alexsiri7-factory alex-siri-ltd-factory[bot]}"
 : "${TRUSTED_ISSUE_BOTS=sentry[bot] github-actions[bot]}"
 : "${TRUSTED_MERGE_ONLY_AUTHORS=dependabot[bot] github-actions[bot]}"
 : "${TRUSTED_COMMENT_BOTS=cloudflare-workers-and-pages[bot] vercel[bot] railway-app[bot] dependabot[bot] github-actions[bot] netlify[bot] sentry-io[bot]}"

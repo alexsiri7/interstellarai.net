@@ -21,6 +21,30 @@ statuses, metadata = read. No administration, secrets or members. Webhooks off.
 The App is installable on any account so it can reach the owner's personal repos
 until they move to the org; set it back to "Only on this account" after the move.
 
-Not wired yet: archon's `gh`/git still use the owner token. Next steps: a gh/git
-credential helper calling `factory-gh-token`, trust gates (ops-self-update, the
-public-repo trust gate, Lachesis) accepting `<slug>[bot]`, then a one-repo pilot.
+## Switching the factory over
+
+`setup --enable` (only after `setup --check` passes) writes `FACTORY_APP_ENABLED=1`
+to archon's `app.env`. `setup --disable` removes it. With it on:
+
+- **Archon runs** (`archon-as-archon`'s `factory_app_env`) get `GITHUB_APP_ID`,
+  `GITHUB_APP_SLUG` and `GITHUB_APP_PRIVATE_KEY_PATH`. Archon's built-in App mode
+  then mints a per-repository installation token for each run and installs its own
+  `gh` shim and git credential helper, so PRs, comments and pushes come from
+  `alex-siri-ltd-factory[bot]`. Commits are authored by the bot too
+  (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`). Archon fails a run whose token cannot be
+  resolved rather than fall back to the owner, which is why this is a switch.
+- **pipeline-health / issue-pickup's gh-factory gate** probes the App: a minted
+  token's rate limit, identity `<slug>[bot]`, and the *owner's* profile (a flagged
+  owner still hides the repos and stops Actions). "Not installed" holds launches;
+  the hosts.yml owner switch is skipped.
+- **Trust gates** already list `alex-siri-ltd-factory[bot]` in `TRUSTED_AUTHORS`
+  (also in `~/.config/archon-cron/trust.env`). `ops-self-update.sh` treats bot PRs
+  like any non-owner PR: held for `--approve`/ops-pr-review.
+
+Not covered yet (phase 2): the crons that run as asiri with the owner's own gh
+(pr-maintenance merges, ops-pr-review, labels, review comments) still act as the
+owner. They can use `factory-gh-token` the same way once phase 1 is proven.
+`archon-serve.service` (webhook server) does not get the App env either.
+
+Pilot after the App is installed: `setup --check`, `setup --enable`, watch one
+factory run end to end (issue → bot PR → CI → merge), then leave it on.

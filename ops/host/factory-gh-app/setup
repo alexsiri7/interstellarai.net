@@ -15,6 +15,10 @@
 #   5. it checks: lists installations and mints one token per owner
 #
 # `setup --check` re-runs only step 5.
+# `setup --enable` runs the check and, only if it passes, switches the factory
+# to the App (FACTORY_APP_ENABLED=1 in archon's app.env: archon-as-archon then
+# gives every run GITHUB_APP_* and the bot as commit author, and the gh-factory
+# probe follows). `setup --disable` switches back to the stored owner token.
 # Re-running is safe: it overwrites the stored id/key with what you give it.
 # Env: FACTORY_APP_ORG (default Alex-Siri-ltd), FACTORY_APP_OWNERS (default
 # "alexsiri7 Alex-Siri-ltd"), FACTORY_APP_RUNAS (default "sudo -n -u archon -H";
@@ -54,7 +58,41 @@ check() {
     [ "$ok" = 1 ] || die "not every owner works yet; fix the install and re-run step 5 with: $0 --check"
 }
 
-if [ "${1:-}" = --check ]; then check; say "Done."; exit 0; fi
+# app_set KEY VALUE / app_unset KEY — edit archon's app.env in place.
+app_set() {
+    # shellcheck disable=SC2016  # expanded by archon's shell
+    as_archon bash -c 'f=~/.config/factory-gh-app/app.env; umask 077
+        { grep -v "^$1=" "$f" 2>/dev/null; printf "%s=%s\n" "$1" "$2"; } > "$f.tmp" && mv "$f.tmp" "$f"' _ "$1" "$2"
+}
+app_unset() {
+    # shellcheck disable=SC2016  # expanded by archon's shell
+    as_archon bash -c 'f=~/.config/factory-gh-app/app.env; umask 077
+        { grep -v "^$1=" "$f" 2>/dev/null || true; } > "$f.tmp" && mv "$f.tmp" "$f"' _ "$1"
+}
+app_get() { as_archon bash -c 'cat ~/.config/factory-gh-app/app.env' 2>/dev/null | sed -nE "s/^$1=[\"']?([^\"']*)[\"']?\$/\1/p" | tail -n 1; }
+# bot_id <slug> — the numeric id of <slug>[bot], for its noreply commit email.
+bot_id() {
+    curl -fsS "${GITHUB_API:-https://api.github.com}/users/$1%5Bbot%5D" | jq -r '.id // empty'
+}
+
+case "${1:-}" in
+    --check) check; say "Done."; exit 0 ;;
+    --enable)
+        check
+        slug=$(app_get FACTORY_APP_SLUG); id=$(app_get FACTORY_APP_BOT_ID)
+        [ -n "$id" ] || id=$(bot_id "$slug") || true
+        [[ "$id" =~ ^[0-9]+$ ]] || die "could not look up the id of ${slug}[bot]"
+        app_set FACTORY_APP_BOT_ID "$id"
+        app_set FACTORY_APP_ENABLED 1
+        say "Enabled: new factory runs act as ${slug}[bot]. Undo: $0 --disable"
+        exit 0 ;;
+    --disable)
+        app_unset FACTORY_APP_ENABLED
+        say "Disabled: new factory runs use the stored owner token again."
+        exit 0 ;;
+    "") ;;
+    *) die "unknown argument: $1 (use --check, --enable or --disable)" ;;
+esac
 
 # Permissions are the factory's needs and no more: no administration, no
 # secrets, no members. Webhooks off: the crons poll.
@@ -113,8 +151,9 @@ echo "Key OK."
 
 as_archon bash -c 'umask 077; mkdir -p ~/.config/factory-gh-app && cat > ~/.config/factory-gh-app/key.pem' <"$tmp" \
     || die "could not store the key for archon"
-printf 'FACTORY_APP_ID=%s\nFACTORY_APP_SLUG=%s\nFACTORY_APP_OWNERS="%s"\nFACTORY_APP_OWNER=%s\n' \
-    "$app_id" "$slug" "$OWNERS" "${OWNERS%% *}" \
+bot=$(bot_id "$slug" 2>/dev/null) || bot=""
+printf 'FACTORY_APP_ID=%s\nFACTORY_APP_SLUG=%s\nFACTORY_APP_OWNERS="%s"\nFACTORY_APP_OWNER=%s\nFACTORY_APP_BOT_ID=%s\n' \
+    "$app_id" "$slug" "$OWNERS" "${OWNERS%% *}" "$bot" \
     | as_archon bash -c 'umask 077; cat > ~/.config/factory-gh-app/app.env && rm -rf ~/.cache/factory-gh-app' \
     || die "could not store app.env for archon"
 echo "Stored in archon's ~/.config/factory-gh-app/ (key 0600)."
@@ -136,4 +175,4 @@ EOF
 read -r -p "Press Enter once it is installed on all of them… " _
 
 check
-say "Done. The App is ready; nothing uses it yet. Tell Claude so it can switch the factory over."
+say "Done. The App is ready; nothing uses it yet. Switch the factory over with: $0 --enable"

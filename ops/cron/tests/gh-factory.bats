@@ -95,6 +95,67 @@ owner_rate_limit() { rate_limit "$@" owner_rate_limit.json; }  # the owner accou
     grep -q '^curl .*https://github.com/alexsiri7-factory$' "$ARGV"
 }
 
+app_mode() {  # app_mode [enabled=1]: archon mode with the GitHub App switched on
+    export ARCHON_RUN_AS=archon GH_FACTORY_HOME="$T/ah" GH_FACTORY_APP_MINT="$T/bin/mint"
+    mkdir -p "$T/ah/.config/factory-gh-app"
+    printf 'FACTORY_APP_ID=5968592\nFACTORY_APP_SLUG=alex-siri-ltd-factory\nFACTORY_APP_ENABLED=%s\n' "${1:-1}" \
+        > "$T/ah/.config/factory-gh-app/app.env"
+    cat > "$T/bin/mint" <<'STUB'
+#!/usr/bin/env bash
+printf 'mint %s\n' "$*" >> "$ARGV"
+[ -z "${STUB_MINT_FAIL:-}" ] || { echo "$STUB_MINT_FAIL" >&2; exit 1; }
+echo ghs_apptoken
+STUB
+    chmod +x "$T/bin/mint"
+}
+
+@test "App mode: rate limit with a minted installation token, identity is the bot, the owner's profile is checked" {
+    app_mode
+    gh_factory_probe
+    [ "$GH_FACTORY_STATE" = ok ]
+    [ "$GH_FACTORY_LOGIN" = "alex-siri-ltd-factory[bot]" ]
+    grep -q '^mint --owner alexsiri7$' "$ARGV"
+    grep -q '^gh api rate_limit HOME=' "$ARGV"
+    ! grep -q 'api user' "$ARGV"
+    ! grep -q 'ghs_apptoken' "$ARGV"
+    grep -q '^curl .*https://github.com/alexsiri7$' "$ARGV"
+}
+
+@test "App mode: a flagged owner is blocked, and no gh account switch is tried" {
+    app_mode
+    export STUB_PROFILE_CODE=404
+    run gh_factory_probe
+    [ "$status" -eq 1 ]
+    gh_factory_probe || true
+    [[ "$GH_FACTORY_DETAIL" == *"github.com/alexsiri7 is 404"* ]]
+    run gh_factory_try_switch test
+    [ "$status" -eq 1 ]
+    ! grep -q 'auth switch' "$ARGV"
+}
+
+@test "App mode: an App not installed on the owner is blocked with the reason; another mint failure is unknown" {
+    app_mode
+    export STUB_MINT_FAIL="factory-gh-token: the App is not installed on 'alexsiri7' (install it: …)"
+    gh_factory_probe || true
+    [ "$GH_FACTORY_STATE" = blocked ]
+    [[ "$GH_FACTORY_DETAIL" == *"not installed on alexsiri7"* ]]
+    export STUB_MINT_FAIL="curl: (6) Could not resolve host"
+    gh_factory_probe || true
+    [ "$GH_FACTORY_STATE" = unknown ]
+}
+
+@test "App switched off (or no app.env): the stored gh account is probed as before" {
+    app_mode 0
+    gh_factory_probe
+    [ "$GH_FACTORY_LOGIN" = alexsiri7-factory ]
+    ! grep -q '^mint' "$ARGV"
+    rm "$T/ah/.config/factory-gh-app/app.env"
+    : > "$ARGV"
+    gh_factory_probe
+    [ "$GH_FACTORY_LOGIN" = alexsiri7-factory ]
+    ! grep -q '^mint' "$ARGV"
+}
+
 @test "asiri mode probes the owner's gh directly; archon and drain go through sudo -u archon with archon's HOME" {
     gh_factory_probe
     ! grep -q '^sudo' "$ARGV"
