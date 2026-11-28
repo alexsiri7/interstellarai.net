@@ -44,6 +44,22 @@ lachesis_flag_on() {
 lachesis_pickup_enabled() { lachesis_flag_on "$LACHESIS_PICKUP_FLAG" LACHESIS_PICKUP; }
 lachesis_route_enabled() { lachesis_flag_on "$LACHESIS_ROUTE_FLAG" LACHESIS_ROUTE; }
 
+# lachesis_release_issue <repo> <issue> — drop archon:in-progress so the issue
+# runs again (with pickup off, re-queued as archon:queued: the label scan sees
+# nothing else) and set requeue_note to say how; false when GitHub refused the
+# edit.
+requeue_note=""
+# shellcheck disable=SC2034  # requeue_note is read by the callers
+lachesis_release_issue() {
+  local -a relabel=(--remove-label "archon:in-progress")
+  requeue_note="Lachesis next_issue decides when it runs again."
+  if ! lachesis_pickup_enabled; then
+    relabel+=(--add-label "archon:queued")
+    requeue_note="Re-queued as archon:queued."
+  fi
+  gh issue edit "$2" --repo "$1" "${relabel[@]}" >/dev/null 2>&1
+}
+
 # lachesis_kind_for <workflow> — Lachesis's kind of work for an archon
 # workflow, as route_run and report_usage take it (lachesis_report.py KINDS).
 lachesis_kind_for() {
