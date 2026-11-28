@@ -748,6 +748,20 @@ for n in pgrep pidwait; do
 " || fail no-self-match "could not write the $n shim in $AH/.local/bin"
 done
 
+# install_shipped_workflows <src dir> <workflows dir> — every <src>/*.yaml kept
+# identical in <workflows dir>; a copy that fails is a failed home step.
+install_shipped_workflows() {
+    local w dst
+    for w in "$1"/*.yaml; do
+        [ -f "$w" ] || continue
+        dst="$2/$(basename "$w")"
+        if [ -L "$dst" ]; then fail home "$dst is a symlink — not writing through it as root"
+        elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
+        elif run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst"; then done_ "installed workflow $(basename "$w")"
+        else fail home "could not install workflow $(basename "$w") to $dst"; fi
+    done
+}
+
 # Global workflow overrides: owned by the owner (who edits them without sudo),
 # readable by archon, not writable by it. (Nominally: archon owns the parent
 # ~/.archon, so it can rename the directory away and make its own.) The only
@@ -763,14 +777,7 @@ if [ -L "$AH/.archon" ] || [ -L "$wf" ] || { [ -e "$wf" ] && [ ! -d "$wf" ]; }; 
 else
     if [ -d "$wf" ]; then done_ "$wf already there"
     else run install -d -m 0755 -o "$OWNER" -g "$ARCHON_USER" "$wf"; fi
-    for w in "$SCRIPT_DIR"/workflows/*.yaml; do
-        [ -f "$w" ] || continue
-        dst="$wf/$(basename "$w")"
-        if [ -L "$dst" ]; then fail home "$dst is a symlink — not writing through it as root"
-        elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
-        elif run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst"; then done_ "installed workflow $(basename "$w")"
-        else fail home "could not install workflow $(basename "$w") to $dst"; fi
-    done
+    install_shipped_workflows "$SCRIPT_DIR/workflows" "$wf"
     for w in "$OWNER_HOME"/.archon/workflows/*.yaml; do
         [ -f "$w" ] || continue
         dst="$wf/$(basename "$w")"
