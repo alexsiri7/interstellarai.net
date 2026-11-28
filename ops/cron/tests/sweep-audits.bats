@@ -472,6 +472,14 @@ EOF
     ! grep -q '^Sweep held' "$HOME/ntfy" || false
 }
 
+@test "a failure streak that cannot be written is reported" {
+    archon_outcome fail fix-failures
+    mkdir -p "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security"
+    run "$SCRIPT"
+    [[ "$output" == *"could not record"*"it cannot be held"* ]]
+    grep -q '^Sweep streak failed: reli' "$HOME/ntfy"
+}
+
 @test "failures that name no node never hold" {
     local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
     printf '#!/usr/bin/env bash\necho "Error: worktree creation failed"\nexit 1\n' > "$HOME/.local/bin/archon"

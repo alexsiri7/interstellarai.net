@@ -134,7 +134,10 @@ record_failure() {
   if [ -z "$sig" ]; then
     rm -f "$STREAK_DIR/$key"
   elif [ "$(cat "$STREAK_DIR/$key" 2>/dev/null)" != "$sig" ]; then
-    echo "$sig" > "$STREAK_DIR/$key" || log "WARNING: could not record $sweep_name's failure streak in $STREAK_DIR/$key"
+    if ! echo "$sig" > "$STREAK_DIR/$key"; then
+      log "ERROR: could not record $sweep_name's failure streak in $STREAK_DIR/$key — it cannot be held"
+      notify "Sweep streak failed: $repo_name" "$sweep_name failed at $sig, but $STREAK_DIR/$key could not be written, so it will not be held however often it fails" high warning
+    fi
   elif printf 'signature=%s\nheld_at=%s\nlog=%s\n' "$sig" "$(date -Is)" "$logfile" > "$HOLD_DIR/$key"; then
     rm -f "$STREAK_DIR/$key"
     log "$sweep_name on $repo_name failed at $sig twice running — held ($HOLD_DIR/$key)"
