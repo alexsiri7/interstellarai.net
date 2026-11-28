@@ -337,3 +337,31 @@ STUB
     install_default="$owner_home/.archon/state/gh-factory-switch.lock"
     [ "$gh_factory_default" = "$install_default" ]
 }
+
+# install.sh's step-5 install_shipped_workflows with its helpers: the step only
+# runs as root, so the function is loaded on its own with `install` stubbed.
+shipped_workflows() {
+    mkdir -p "$T/src" "$T/wf"
+    echo 'name: x' > "$T/src/x.yaml"
+    bash -c '
+        DRY=0 OWNER=$(id -un) ARCHON_USER=$(id -gn) FAILED=()
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^install_shipped_workflows() {/,/^}/p" "$1")"
+        install_shipped_workflows "$2/src" "$2/wf"
+        echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$T"
+}
+
+@test "step 5: a shipped workflow that cannot be installed is a failed home step" {
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/install"; chmod +x "$T/bin/install"
+    PATH="$T/bin:$PATH" run shipped_workflows
+    [[ "$output" == *"ERROR: could not install workflow x.yaml"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+}
+
+@test "step 5: a shipped workflow is installed, then already done" {
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    [[ "$output" == *"FAILED=" ]]
+    cmp -s "$T/src/x.yaml" "$T/wf/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"$T/wf/x.yaml already done"* ]]
+}
