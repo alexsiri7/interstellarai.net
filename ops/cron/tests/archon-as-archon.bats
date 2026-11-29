@@ -17,6 +17,7 @@ setup() {
     export ARCHON_AS_TEST=1 ARCHON_AS_DRY_EXEC=1
     export ARCHON_AS_HOME="$T/home" ARCHON_AS_PROJECTS_FILE="$T/projects" ARCHON_AS_OWNER_BASE="$T/owner"
     export ARCHON_AS_ARCHON_BIN=/usr/local/lib/archon-user/bin/archon
+    export ARCHON_AS_APP_ENV_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../host/factory-gh-app" && pwd)/app-env.sh"
     unset SUDO_USER
     # A secret in the caller's environment must never reach the child.
     export RELI_DB_URL=postgres://secret NTFY_TOPIC=secret-topic GH_TOKEN=ghp_secret CLAUDE_CONFIG_DIR=/home/asiri/.claude

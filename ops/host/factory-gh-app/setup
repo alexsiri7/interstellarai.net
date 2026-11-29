@@ -26,6 +26,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=app-env.sh
+source "$HERE/app-env.sh"
 ORG="${FACTORY_APP_ORG:-Alex-Siri-ltd}"
 OWNERS="${FACTORY_APP_OWNERS:-alexsiri7 Alex-Siri-ltd}"
 read -r -a RUNAS <<<"${FACTORY_APP_RUNAS-sudo -n -u archon -H}"
@@ -69,7 +71,7 @@ app_unset() {
     as_archon bash -c 'f=~/.config/factory-gh-app/app.env; umask 077
         { grep -v "^$1=" "$f" 2>/dev/null || true; } > "$f.tmp" && mv "$f.tmp" "$f"' _ "$1"
 }
-app_get() { as_archon bash -c 'cat ~/.config/factory-gh-app/app.env' 2>/dev/null | sed -nE "s/^$1=[\"']?([^\"']*)[\"']?\$/\1/p" | tail -n 1; }
+app_get() { as_archon bash -c 'cat ~/.config/factory-gh-app/app.env' 2>/dev/null | factory_app_env_get "$1"; }
 # bot_id <slug> — the numeric id of <slug>[bot], for its noreply commit email.
 bot_id() {
     curl -fsS "${GITHUB_API:-https://api.github.com}/users/$1%5Bbot%5D" | jq -r '.id // empty'
@@ -82,12 +84,12 @@ case "${1:-}" in
         slug=$(app_get FACTORY_APP_SLUG); id=$(app_get FACTORY_APP_BOT_ID)
         [ -n "$id" ] || id=$(bot_id "$slug") || true
         [[ "$id" =~ ^[0-9]+$ ]] || die "could not look up the id of ${slug}[bot]"
-        app_set FACTORY_APP_BOT_ID "$id"
-        app_set FACTORY_APP_ENABLED 1
+        app_set FACTORY_APP_BOT_ID "$id" || die "could not write app.env"
+        app_set FACTORY_APP_ENABLED 1 || die "could not enable: app.env was not written"
         say "Enabled: new factory runs act as ${slug}[bot]. Undo: $0 --disable"
         exit 0 ;;
     --disable)
-        app_unset FACTORY_APP_ENABLED
+        app_unset FACTORY_APP_ENABLED || die "could not disable: app.env was not cleared"
         say "Disabled: new factory runs use the stored owner token again."
         exit 0 ;;
     "") ;;

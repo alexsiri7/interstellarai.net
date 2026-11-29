@@ -24,9 +24,21 @@
 #   - core.limit below GH_FACTORY_CORE_MIN_LIMIT (default 1000; a working
 #     token gets 5000, an unauthenticated or flagged one 60)
 #   - the account's public profile (github.com/<login>) answers 404
-# Unknown: the probe itself failed (sudo, gh, network, timeout). Unknown never
-# holds a launch (the same rule as lib/quota-pause.sh: a gate that cannot read
-# its evidence lets the per-run checks decide); pipeline-health logs it.
+#   - App mode only: factory-gh-token could not mint a token at all, for any
+#     reason — a missing/unreadable key.pem, a bad signature, an owner
+#     dropped from the allow-list, the App not installed, or a plain network
+#     blip hitting GitHub during the mint itself. Deliberately as durable as
+#     "not installed" (interstellarai.net#362 review R4): a run that cannot
+#     mint a token cannot open a PR either way, so the conservative choice is
+#     to hold launches and alert rather than burn Claude tokens on work that
+#     can never land, even though a transient blip would eventually clear on
+#     its own. This is the one case where "blocked" is not pure positive
+#     evidence of an account problem — see gh-factory.bats's App-mode tests.
+# Unknown: the probe mechanism itself failed (sudo, gh, network, timeout)
+# *after* a token was already minted (or in non-App mode, probing the stored
+# account directly). Unknown never holds a launch (the same rule as
+# lib/quota-pause.sh: a gate that cannot read its evidence lets the per-run
+# checks decide); pipeline-health logs it.
 #
 # Owner fallback (#272): since 2026-10-17 the factory runs as the owner's own
 # account (GH_FACTORY_OWNER_LOGIN) on purpose, and archon's hosts.yml holds
@@ -44,6 +56,8 @@ _GH_FACTORY_SH=1
 
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
+# shellcheck source=../../host/factory-gh-app/app-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../host/factory-gh-app/app-env.sh"
 
 GH_FACTORY_HOME="${GH_FACTORY_HOME:-/mnt/ext-fast/archon-home}"
 GH_FACTORY_GRAPHQL_MIN="${GH_FACTORY_GRAPHQL_MIN:-200}"
@@ -82,8 +96,8 @@ gh_factory_app_mode() {
   local env
   # shellcheck disable=SC2016  # expanded by the factory user's shell
   env=$(_gh_factory_exec sh -c 'cat "$HOME/.config/factory-gh-app/app.env"' 2>/dev/null) || return 1
-  grep -qE '^FACTORY_APP_ENABLED=["'\'']?1["'\'']?[[:space:]]*$' <<<"$env" || return 1
-  GH_FACTORY_APP_SLUG=$(sed -nE 's/^FACTORY_APP_SLUG=["'\'']?([a-z0-9-]+)["'\'']?[[:space:]]*$/\1/p' <<<"$env" | tail -n 1)
+  [ "$(factory_app_env_get FACTORY_APP_ENABLED <<<"$env")" = 1 ] || return 1
+  GH_FACTORY_APP_SLUG=$(factory_app_env_get FACTORY_APP_SLUG <<<"$env")
   [ -n "$GH_FACTORY_APP_SLUG" ]
 }
 
@@ -126,10 +140,18 @@ gh_factory_probe() {
     # a bad signature, an owner not on the allow-list, a failed mint
     # request, ... -- every one is a durable credential break the run
     # cannot route around, the same class as "is not installed on" (the
-    # only message this used to recognize). A sudo/exec/timeout failure
-    # against the probe mechanism itself, or `gh api rate_limit` failing
-    # after a real mint, exits some other way and is left genuinely
-    # "unknown" below (interstellarai.net#362 review R2).
+    # only message this used to recognize) -- deliberately, including a
+    # plain network blip during the mint itself: see the header's "Blocked"
+    # list. That means the same transient blip is "blocked" when the cached
+    # token has already expired (so this call has to mint) but "unknown"
+    # when it hits `gh api rate_limit` instead, a few lines below, because a
+    # cached token was still fresh enough to skip minting -- an accepted
+    # inconsistency, not a bug: minting is believed durable until it isn't,
+    # so a failure there is never free to assume "try again later" the way a
+    # bare rate_limit call is (interstellarai.net#362 review R4). A
+    # sudo/exec/timeout failure against the probe mechanism itself, or `gh
+    # api rate_limit` failing after a real mint, exits some other way and is
+    # left genuinely "unknown" below (interstellarai.net#362 review R2).
     if [ -n "$GH_FACTORY_APP_SLUG" ] && [ "$rc" -eq 3 ]; then
       GH_FACTORY_STATE=blocked GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]"
       GH_FACTORY_DETAIL="factory-gh-token could not mint a token for $GH_FACTORY_OWNER_LOGIN: $(tail -n 1 <<<"$rl" | cut -c1-200)"

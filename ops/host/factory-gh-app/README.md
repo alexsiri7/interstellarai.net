@@ -35,8 +35,12 @@ to archon's `app.env`. `setup --disable` removes it. With it on:
   resolved rather than fall back to the owner, which is why this is a switch.
 - **pipeline-health / issue-pickup's gh-factory gate** probes the App: a minted
   token's rate limit, identity `<slug>[bot]`, and the *owner's* profile (a flagged
-  owner still hides the repos and stops Actions). "Not installed" holds launches;
-  the hosts.yml owner switch is skipped.
+  owner still hides the repos and stops Actions). Any way the mint itself can fail
+  — not installed, a bad key, an owner off the allow-list, or a plain network blip
+  hitting GitHub during the mint — holds launches, deliberately as durable as
+  "not installed": a run that cannot mint a token cannot open a PR either way. The
+  hosts.yml owner switch is skipped in App mode (there is no stored gh account to
+  switch).
 - **Trust gates** already list `alex-siri-ltd-factory[bot]` in `TRUSTED_AUTHORS`
   (also in `~/.config/archon-cron/trust.env`). `ops-self-update.sh` treats bot PRs
   like any non-owner PR: held for `--approve`/ops-pr-review.

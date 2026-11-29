@@ -850,6 +850,12 @@ else run install -m 0755 -o root -g root "$SCRIPT_DIR/gh-shim/gh" "$LIBDIR/gh-sh
 APP_MINT_SRC="$SCRIPT_DIR/../factory-gh-app/factory-gh-token"
 if [ -r "$LIBDIR/factory-gh-app/factory-gh-token" ] && cmp -s "$APP_MINT_SRC" "$LIBDIR/factory-gh-app/factory-gh-token"; then done_ "$LIBDIR/factory-gh-app/factory-gh-token already done"
 else run install -m 0755 -o root -g root "$APP_MINT_SRC" "$LIBDIR/factory-gh-app/factory-gh-token" && done_ "installed $LIBDIR/factory-gh-app/factory-gh-token"; fi
+# The one app.env parsing grammar archon-as-archon's factory_app_env sources
+# (interstellarai.net#362 review R5); setup and gh-factory.sh use their own
+# copy straight from the repo checkout.
+APP_ENV_LIB_SRC="$SCRIPT_DIR/../factory-gh-app/app-env.sh"
+if [ -r "$LIBDIR/factory-gh-app/app-env.sh" ] && cmp -s "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh"; then done_ "$LIBDIR/factory-gh-app/app-env.sh already done"
+else run install -m 0644 -o root -g root "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh" && done_ "installed $LIBDIR/factory-gh-app/app-env.sh"; fi
 install_ops_entrypoints
 install_sudoers
 if [ -r "$UNIT_DST" ] && cmp -s "$SCRIPT_DIR/$UNIT" "$UNIT_DST"; then done_ "$UNIT_DST already done"

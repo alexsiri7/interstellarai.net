@@ -77,6 +77,9 @@ OWNER_BASE=/mnt/ext-fast
 TMP_ROOT=/tmp
 ARCHON_BIN=/usr/local/lib/archon-user/bin/archon     # symlink -> <archon checkout>/packages/cli/src/cli.ts
 FUEL_PROBE=/usr/local/lib/archon-user/fuel_probe.py
+# The one app.env parsing grammar, shared with setup and gh-factory.sh
+# (interstellarai.net#362 review R5).
+APP_ENV_LIB=/usr/local/lib/archon-user/factory-gh-app/app-env.sh
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
 GH_SHIM_DIR=/usr/local/lib/archon-user/gh-shim
 GH_OWNER=alexsiri7
@@ -96,6 +99,7 @@ if [ "${ARCHON_AS_TEST:-}" = 1 ] && [ -z "${SUDO_USER:-}" ]; then
     TMP_ROOT="${ARCHON_AS_TMP_ROOT:-$TMP_ROOT}"
     ARCHON_BIN="${ARCHON_AS_ARCHON_BIN:-$ARCHON_BIN}"
     FUEL_PROBE="${ARCHON_AS_FUEL_PROBE:-$FUEL_PROBE}"
+    APP_ENV_LIB="${ARCHON_AS_APP_ENV_LIB:-$APP_ENV_LIB}"
     GH_SHIM_DIR="${ARCHON_AS_GH_SHIM_DIR:-$GH_SHIM_DIR}"
     SYSTEM_PATH_TAIL="${ARCHON_AS_SYSTEM_PATH_TAIL:-$SYSTEM_PATH_TAIL}"
     DRY_EXEC="${ARCHON_AS_DRY_EXEC:-0}"
@@ -211,9 +215,11 @@ archon_env() {
 factory_app_env() {
     local f="$FACTORY_APP_DIR/app.env" en id slug bot
     [ -r "$f" ] && [ -r "$FACTORY_APP_DIR/key.pem" ] || return 0
-    _app_val() { sed -nE "s/^$1=[\"']?([A-Za-z0-9-]+)[\"']?[[:space:]]*\$/\\1/p" "$f" | tail -n 1; }
-    en=$(_app_val FACTORY_APP_ENABLED) id=$(_app_val FACTORY_APP_ID)
-    slug=$(_app_val FACTORY_APP_SLUG) bot=$(_app_val FACTORY_APP_BOT_ID)
+    [ -r "$APP_ENV_LIB" ] || return 0
+    # shellcheck disable=SC1090
+    source "$APP_ENV_LIB" || return 0
+    en=$(factory_app_env_get FACTORY_APP_ENABLED <"$f") id=$(factory_app_env_get FACTORY_APP_ID <"$f")
+    slug=$(factory_app_env_get FACTORY_APP_SLUG <"$f") bot=$(factory_app_env_get FACTORY_APP_BOT_ID <"$f")
     [ "$en" = 1 ] || return 0
     [[ "$id" =~ ^[1-9][0-9]*$ && "$slug" =~ ^[a-z0-9][a-z0-9-]*$ && "$bot" =~ ^[1-9][0-9]*$ ]] || return 0
     ENV+=("GITHUB_APP_ID=$id" "GITHUB_APP_SLUG=$slug" "GITHUB_APP_PRIVATE_KEY_PATH=$FACTORY_APP_DIR/key.pem"

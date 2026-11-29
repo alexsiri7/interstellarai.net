@@ -26,8 +26,13 @@ printf '%s\n' "$*" >> "$ARGV"
 url=""
 for a in "$@"; do [[ "$a" == http*://* ]] && url="$a"; done
 case "$url" in
-    */app/installations) echo '[{"id":4242,"account":{"login":"good-login"}}]' ;;
-    */app/installations/4242/access_tokens) echo '{"token":"ghs_realtoken","expires_at":"2099-01-01T00:00:00Z"}' ;;
+    */app/installations)
+        if [ -n "${STUB_INSTALLATIONS:-}" ]; then printf '%s' "$STUB_INSTALLATIONS"
+        else echo '[{"id":4242,"account":{"login":"good-login"}}]'
+        fi ;;
+    */app/installations/*/access_tokens)
+        id="${url##*/installations/}"; id="${id%/access_tokens}"
+        printf '{"token":"ghs_realtoken_for_%s","expires_at":"2099-01-01T00:00:00Z"}' "$id" ;;
     *) echo "curl stub: unexpected URL $url" >&2; exit 1 ;;
 esac
 STUB
@@ -56,7 +61,7 @@ app_env() {  # app_env <space-separated FACTORY_APP_OWNERS>
     app_env good-login
     run "$SCRIPT" --owner good-login
     [ "$status" -eq 0 ]
-    [ "$output" = ghs_realtoken ]
+    [ "$output" = ghs_realtoken_for_4242 ]
     grep -q '/app/installations ' "$ARGV"
     grep -q '/app/installations/4242/access_tokens' "$ARGV"
 }
@@ -74,5 +79,37 @@ app_env() {  # app_env <space-separated FACTORY_APP_OWNERS>
     app_env Good-Login
     run "$SCRIPT" --owner GOOD-LOGIN
     [ "$status" -eq 0 ]
-    [ "$output" = ghs_realtoken ]
+    [ "$output" = ghs_realtoken_for_4242 ]
+}
+
+@test "a cache entry outside the 10-minute refresh margin is reused, no mint round-trip" {
+    app_env good-login
+    export FACTORY_APP_NOW=1700000000
+    printf '{"token":"ghs_cached","expires_at":"%s"}' \
+        "$(date -u -d @1700001000 +%Y-%m-%dT%H:%M:%SZ)" > "$T/cache/good-login.json"
+    run "$SCRIPT" --owner good-login
+    [ "$status" -eq 0 ]
+    [ "$output" = ghs_cached ]
+    ! grep -q 'app/installations' "$ARGV"
+}
+
+@test "a cache entry inside the 10-minute refresh margin is not reused" {
+    app_env good-login
+    export FACTORY_APP_NOW=1700000000
+    printf '{"token":"ghs_stale","expires_at":"%s"}' \
+        "$(date -u -d @1700000300 +%Y-%m-%dT%H:%M:%SZ)" > "$T/cache/good-login.json"
+    run "$SCRIPT" --owner good-login
+    [ "$status" -eq 0 ]
+    [ "$output" = ghs_realtoken_for_4242 ]
+    grep -q '/app/installations ' "$ARGV"
+}
+
+@test "two installations for two owners: the token request goes to the matching owner's installation, never the other (R3)" {
+    app_env "alpha-login beta-login"
+    export STUB_INSTALLATIONS='[{"id":1001,"account":{"login":"alpha-login"}},{"id":2002,"account":{"login":"beta-login"}}]'
+    run "$SCRIPT" --owner beta-login
+    [ "$status" -eq 0 ]
+    [ "$output" = ghs_realtoken_for_2002 ]
+    grep -q '/app/installations/2002/access_tokens' "$ARGV"
+    ! grep -q '/app/installations/1001/access_tokens' "$ARGV"
 }
