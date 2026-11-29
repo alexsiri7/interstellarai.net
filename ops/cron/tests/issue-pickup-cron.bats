@@ -34,6 +34,8 @@ setup() {
     # A body-named blocker recorded as a native dependency (POST blocked_by)
     # succeeds unless GH_DEPEND_RC says otherwise; issue #N's id is 90N.
     # An issue's body (`issue view --json body`), from body-<N>; absent = empty.
+    # An owner-step lookup (#356) on repos/o/r/<path> answers from the fixture
+    # <path> with / as _ (absent = HTTP 404; a line starting "gh:" is that error).
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_ARGV"
@@ -45,6 +47,11 @@ api_list() {
 }
 owned() { jq -c 'map(.author //= {"login":"alexsiri7"} | if .comments then .comments |= map(.author //= {"login":"alexsiri7"}) else . end)' "$1"; }
 case "$*" in
+  "api repos/"*/environments/*|"api repos/"*/actions/secrets/*)
+    p=${2#repos/*/*/} f="$GH_FIXTURES/${p//\//_}"
+    [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    grep -q '^gh:' "$f" && { cat "$f" >&2; exit 1; }
+    jq -r "$4" "$f" ;;
   *"issue list"*"--label archon:blocked"*)     owned "$GH_FIXTURES/blocked.json" ;;
   *"issue list"*"--label archon:queued"*)      owned "$GH_FIXTURES/queued.json" ;;
   *"issue list"*"--label archon:in-progress"*) owned "$GH_FIXTURES/in-progress.json" ;;
@@ -306,7 +313,15 @@ STUB
     chmod +x "$T/lib/settle-ship-outcome.sh"
     export SETTLE_RECORD="$T/settle-record"
     : > "$SETTLE_RECORD"
+    load_owner_recheck
     load_fn settle_parked
+}
+
+load_owner_recheck() {
+    unset _OWNER_CONDITIONS_SH _SEVERITY_SH
+    # shellcheck source=../lib/owner-conditions.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/owner-conditions.sh"
+    load_fn recheck_owner_conditions
 }
 
 @test "settle_parked re-checks a skipped issue whose last comment is the parked verdict" {
@@ -376,6 +391,177 @@ STUB
 
     grep -q "^ARGS --recheck testproj 7 " "$SETTLE_RECORD"
     [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
+# ── recheck_owner_conditions (#356) ─────────────────────────────────────────
+
+AUTOMATED='\n\n<!-- lachesis:automated -->'
+ENV_SECRET='env-secret staging RAILWAY_PROJECT_TOKEN present'
+REPO_SECRET='repo-secret RAILWAY_TOKEN absent'
+# blocked_park <condition>... — settle's park comment for a blocked verdict
+# recording <condition>s.
+blocked_park() {
+    local markers="" c
+    for c in "$@"; do markers="$markers<!-- archon-owner-condition: $c -->\\n"; done
+    comment "${PARKED_PREFIX}Not done: blocked on the RAILWAY_PROJECT_TOKEN secret.${PARK_TAIL}\\n\\n${markers}<!-- lachesis:automated -->"
+}
+secret_set() { printf '{"updated_at":"2026-11-19T10:00:00Z"}\n' > "$T/fixtures/environments_staging_secrets_RAILWAY_PROJECT_TOKEN"; }
+secret_refused() { echo 'gh: Resource not accessible by personal access token (HTTP 403)' > "$T/fixtures/environments_staging_secrets_RAILWAY_PROJECT_TOKEN"; }
+# questions <issue> — one open settle question on testproj#<issue> (id 41),
+# plus an author's question (42) and another issue's settle question (43).
+questions() {
+    jq -nc --argjson n "$1" '
+      {id: 41, repo_name: "alexsiri7/testproj", asker: "factory", blocks: [$n], issue: $n,
+       question: "archon-ship finished on #\($n) without a PR: its verdict says it waits on a secret."},
+      {id: 42, repo_name: "alexsiri7/testproj", asker: "author", blocks: [$n], issue: $n,
+       question: "archon-ship finished on #\($n) without a PR, a lookalike."},
+      {id: 43, repo_name: "alexsiri7/testproj", asker: "factory", blocks: [($n + 1)], issue: ($n + 1),
+       question: "archon-ship finished on #\($n + 1) without a PR."}' > "$T/fixtures/questions.json"
+}
+recheck() { recheck_owner_conditions testproj "$(cat "$T/fixtures/skipped.json")"; }
+
+@test "owner steps: once every recorded step holds, pickup on answers the issue's settle question with the evidence" {
+    lachesis_on
+    load_owner_recheck
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET" "$REPO_SECRET"),$(comment "The question.$AUTOMATED")")]" > "$T/fixtures/skipped.json"
+    secret_set
+    questions 12
+
+    recheck
+
+    [ "$(grep -c '^answer_question ' "$LACHESIS_ARGV")" -eq 1 ]
+    sed -n 's/^answer_question //p' "$LACHESIS_ARGV" | jq -e '.id == 41 and .repo == "alexsiri7/testproj" and .answerer == "factory" and .outcome == "none"'
+    sed -n 's/^answer_question //p' "$LACHESIS_ARGV" | jq -r .answer > "$T/answer"
+    grep -qx -- '- environment `staging` has secret `RAILWAY_PROJECT_TOKEN` (updated 2026-11-19T10:00:00Z)' "$T/answer"
+    grep -qx -- '- repository secret `RAILWAY_TOKEN` is gone (GitHub answers 404)' "$T/answer"
+    grep -qx -- "<!-- archon-owner-condition-met: $ENV_SECRET -->" "$T/answer"
+    grep -qx -- "<!-- archon-owner-condition-met: $REPO_SECRET -->" "$T/answer"
+    grep -qx -- '<!-- lachesis:automated -->' "$T/answer"
+    [ "$(gh_calls 'issue ')" -eq 0 ]
+    [ "$SUMMARY_SETTLED" -eq 1 ]
+    grep -q "#12 — owner-step conditions hold; released (#356)" "$LOGGED"
+}
+
+@test "owner steps: pickup off re-queues the issue, then comments the evidence" {
+    load_owner_recheck
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
+    secret_set
+
+    recheck
+
+    local edit_at comment_at
+    edit_at=$(grep -n -- "^issue edit 12 --repo alexsiri7/testproj --remove-label archon:skipped --add-label archon:queued" "$GH_ARGV" | cut -d: -f1)
+    comment_at=$(grep -n -- "^issue comment 12 --repo alexsiri7/testproj --body \*\*Owner step done (factory check, " "$GH_ARGV" | cut -d: -f1)
+    [ "$edit_at" -lt "$comment_at" ]
+    grep -qx -- "<!-- archon-owner-condition-met: $ENV_SECRET -->" "$GH_ARGV"
+    [ "$SUMMARY_SETTLED" -eq 1 ]
+}
+
+@test "owner steps: settle_parked re-checks them on the issues it lists" {
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
+    secret_set
+    stub_settle
+
+    settle_parked testproj
+
+    grep -q -- "--add-label archon:queued" "$GH_ARGV"
+    [ ! -s "$SETTLE_RECORD" ]
+}
+
+@test "owner steps: a step not done yet, or a lookup that failed, waits without a word" {
+    lachesis_on
+    load_owner_recheck
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET" "$REPO_SECRET")")]" > "$T/fixtures/skipped.json"
+    secret_set
+    echo '{"updated_at":"2026-01-01T00:00:00Z"}' > "$T/fixtures/actions_secrets_RAILWAY_TOKEN"
+    questions 12
+
+    recheck
+    echo 'gh: HTTP 502: Bad Gateway' > "$T/fixtures/actions_secrets_RAILWAY_TOKEN"
+    recheck
+
+    [ ! -s "$LACHESIS_ARGV" ]
+    [ "$(gh_calls 'issue ')" -eq 0 ]
+    [ ! -s "$LOGGED" ]
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
+@test "owner steps: a step GitHub refuses to show is said so on the issue once" {
+    lachesis_on
+    load_owner_recheck
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
+    secret_refused
+    questions 12
+
+    recheck
+
+    [ "$(gh_calls 'issue comment 12')" -eq 1 ]
+    grep -qx -- '- environment `staging` has secret `RAILWAY_PROJECT_TOKEN`' "$GH_ARGV"
+    grep -qx -- "<!-- archon-owner-condition-unreadable: $ENV_SECRET -->" "$GH_ARGV"
+    [ ! -s "$LACHESIS_ARGV" ]
+
+    : > "$GH_ARGV"
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET"),$(comment "Cannot check.\\n\\n<!-- archon-owner-condition-unreadable: $ENV_SECRET -->$AUTOMATED")")]" > "$T/fixtures/skipped.json"
+    recheck
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+
+    # Granted later, the same issue is released.
+    secret_set
+    recheck
+    [ "$(grep -c '^answer_question ' "$LACHESIS_ARGV")" -eq 1 ]
+}
+
+@test "owner steps: a person's comment, a later settle, a release already made or a stranger's park leave the issue alone" {
+    lachesis_on
+    load_owner_recheck
+    secret_set
+    questions 12
+    printf '[%s,%s,%s,%s]\n' \
+        "$(skipped_issue 12 "$(blocked_park "$ENV_SECRET"),$(comment 'I set it, but please wait.')")" \
+        "$(skipped_issue 13 "$(blocked_park "$ENV_SECRET"),$(comment "${PARKED_PREFIX}Not done: blocked on something else.${PARK_TAIL}$AUTOMATED")")" \
+        "$(skipped_issue 14 "$(blocked_park "$ENV_SECRET"),$(comment "Done.\\n\\n<!-- archon-owner-condition-met: $ENV_SECRET -->$AUTOMATED")")" \
+        "$(skipped_issue 15 "$(blocked_park "$ENV_SECRET" | sed 's/"login":"alexsiri7"/"login":"stranger"/')")" \
+        > "$T/fixtures/skipped.json"
+
+    recheck
+
+    [ ! -s "$LACHESIS_ARGV" ]
+    [ ! -s "$GH_ARGV" ]
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
+@test "owner steps: a step released once is not released again from a later park" {
+    lachesis_on
+    load_owner_recheck
+    secret_set
+    questions 12
+    echo "[$(skipped_issue 12 "$(comment "Done.\\n\\n<!-- archon-owner-condition-met: $ENV_SECRET -->$AUTOMATED"),$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
+
+    recheck
+
+    [ ! -s "$LACHESIS_ARGV" ]
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
+@test "owner steps: an answer Lachesis does not take, or no open question, releases nothing" {
+    lachesis_on
+    load_owner_recheck
+    echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
+    secret_set
+    questions 12
+    export LACHESIS_ANSWER_RC=1
+
+    recheck
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+    grep -q "Lachesis did not take the answer to question 41" "$LOGGED"
+
+    unset LACHESIS_ANSWER_RC
+    questions 99
+    LACHESIS_QUESTIONS_STATE=""   # a new tick
+    recheck
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+    grep -q "no open settle question to answer" "$LOGGED"
+    [ "$(gh_calls 'issue ')" -eq 0 ]
 }
 
 # ── unstick_stale ────────────────────────────────────────────────────────────
@@ -1100,12 +1286,16 @@ JSON
 
 # Lachesis stands in as a stub: next_issue prints fixtures/next.json (or fails
 # with LACHESIS_NEXT_RC), ask_question records its arguments and answers {}
-# (or fails with LACHESIS_ASK_RC).
+# (or fails with LACHESIS_ASK_RC), list_open_questions prints
+# fixtures/questions.json (or fails with LACHESIS_LIST_RC), and answer_question
+# fails with LACHESIS_ANSWER_RC.
 # shellcheck disable=SC2034  # read by the functions under test
 lachesis_on() {
     LACHESIS_PICKUP_ON=1
     LACHESIS_NEXT_JSON=""
     LACHESIS_NEXT_STATE=""
+    LACHESIS_QUESTIONS_JSON=""
+    LACHESIS_QUESTIONS_STATE=""
     cat > "$T/bin/lachesis" <<'STUB'
 #!/usr/bin/env bash
 printf '%s %s\n' "$1" "${2:-}" >> "$LACHESIS_ARGV"
@@ -1115,6 +1305,9 @@ case "$1" in
   ask_question) [ -n "${LACHESIS_ASK_RC:-}" ] && exit "$LACHESIS_ASK_RC"
                 echo '{}' ;;
   add_dependency) exit "${LACHESIS_DEPEND_RC:-0}" ;;
+  list_open_questions) [ -n "${LACHESIS_LIST_RC:-}" ] && exit "$LACHESIS_LIST_RC"
+                       cat "$GH_FIXTURES/questions.json" 2>/dev/null ;;
+  answer_question) exit "${LACHESIS_ANSWER_RC:-0}" ;;
 esac
 STUB
     chmod +x "$T/bin/lachesis"
@@ -1128,6 +1321,7 @@ STUB
     # shellcheck source=../lib/severity.sh
     source "$(dirname "$SCRIPT_FILE")/lib/severity.sh"
     load_fn lachesis_next_fetch
+    load_fn lachesis_questions_fetch
     load_fn lachesis_issue_for
     load_fn lachesis_why_none
     load_fn lachesis_pick

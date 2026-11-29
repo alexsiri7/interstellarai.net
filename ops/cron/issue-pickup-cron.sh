@@ -85,6 +85,8 @@ source "$SCRIPT_DIR/lib/screen.sh"
 source "$SCRIPT_DIR/lib/lachesis.sh"
 # shellcheck source=lib/severity.sh
 source "$SCRIPT_DIR/lib/severity.sh"
+# shellcheck source=lib/owner-conditions.sh
+source "$SCRIPT_DIR/lib/owner-conditions.sh"
 LACHESIS_PICKUP_ON=0
 lachesis_pickup_enabled && LACHESIS_PICKUP_ON=1
 
@@ -477,7 +479,8 @@ dedupe_sentry() {
 # A human comment after the verdict opts the issue out; so does the close
 # comment on a reopened issue, which lacks the park marker. Human-intent labels
 # do not: they keep autonomous work from starting, and this starts none — the
-# run-time settle already closes such issues on the same evidence.
+# run-time settle already closes such issues on the same evidence. The same
+# list feeds recheck_owner_conditions first, for parked blocked verdicts.
 settle_parked() {
   local project="$1"
   local issues nums num verdict_file
@@ -485,6 +488,7 @@ settle_parked() {
     --limit 100 --json number,comments,author 2>/dev/null || echo "[]")
   # Author only: a re-check starts no archon run; it closes or leaves the issue.
   issues=$(TRUST_AUTHOR_ONLY=1 trust_filter_issues "$project" <<<"$issues")
+  recheck_owner_conditions "$project" "$issues"
   # issue list returns at most the oldest 100 comments of each issue, so on a
   # longer thread [-1] is not the last comment and could hide a human's reply.
   nums=$(echo "$issues" | jq -r '.[]
@@ -509,6 +513,112 @@ settle_parked() {
     fi
   done
   rm -f "$verdict_file"
+}
+
+# --- Phase -1c: re-check the owner-only steps a blocked verdict waits on ---
+# settle-ship-outcome.sh records on its park comment, as markers, the owner-only
+# setup steps a "Not done: blocked on" verdict names that GitHub can show the
+# factory (lib/owner-conditions.sh, #356). Nothing told the factory when the
+# owner did them: reli #1803 waited nine days after both secrets were set. Every
+# tick this tests the conditions on each issue whose newest park carries them
+# and where only automated comments came since. Once all of them hold, it
+# answers the issue's settle question with the evidence (pickup on: Lachesis
+# then drops needs-author and next_issue offers it again), or re-queues it as
+# archon:queued (pickup off), once per condition (a -met marker). A condition
+# GitHub refuses to show is said so on the issue once per condition, and is
+# still tested every tick, so a permission granted later just works. An unmet
+# condition, or a lookup that failed, waits for the next tick without a word.
+recheck_owner_conditions() {
+  local project="$1" issues="$2" repo="alexsiri7/$1" row n by park all
+  local c ev rc held evidence unreadable_note ids id answered
+  local -a conditions unreadable
+  while IFS= read -r row; do
+    n=$(jq -r .number <<<"$row") by=$(jq -r .by <<<"$row")
+    park=$(jq -r .park <<<"$row") all=$(jq -r .all <<<"$row")
+    trust_commenter_ok "$by" || continue
+    conditions=() unreadable=() evidence=""
+    while IFS= read -r c; do
+      c=${c#"<!-- $OC_MARKER: "} c=${c%" -->"}
+      oc_valid "$c" && conditions+=("$c")
+    done < <(grep -oE "<!-- $OC_MARKER: [^>]* -->" <<<"$park")
+    [ "${#conditions[@]}" -gt 0 ] || continue
+    held=1
+    for c in "${conditions[@]}"; do
+      rc=0; ev=$(oc_check "$repo" "$c") || rc=$?
+      case "$rc" in
+        0) evidence+="- ${ev}"$'\n' ;;
+        2) held=0
+           grep -qF "<!-- $OC_MARKER-unreadable: $c -->" <<<"$all" || unreadable+=("$c") ;;
+        *) held=0 ;;
+      esac
+      grep -qF "<!-- $OC_MARKER-met: $c -->" <<<"$all" && held=0
+    done
+
+    if [ "${#unreadable[@]}" -gt 0 ]; then
+      unreadable_note=""
+      for c in "${unreadable[@]}"; do unreadable_note+="- $(oc_describe "$c")"$'\n'; done
+      if gh issue comment "$n" --repo "$repo" --body "The factory cannot check what this issue waits on: GitHub refuses its token (HTTP 401/403) a look at whether
+${unreadable_note}
+Answer the question here by hand once the step is done; the factory keeps checking, and once it can read the step and it holds, it releases the issue itself (#356).
+
+$(for c in "${unreadable[@]}"; do echo "<!-- $OC_MARKER-unreadable: $c -->"; done)
+<!-- lachesis:automated -->" >/dev/null 2>&1; then
+        log "$project: #$n — owner-step conditions GitHub refuses to show the factory: ${unreadable[*]}"
+      else
+        log "$project: #$n — could not comment the owner-step conditions GitHub refuses to show"
+      fi
+    fi
+    [ "$held" = 1 ] || continue
+
+    answered="**Owner step done (factory check, $(date +%F)):** every condition recorded with this issue's question holds now:
+${evidence}
+Released to run again; the next run checks what, if anything, still remains (#356).
+
+$(for c in "${conditions[@]}"; do echo "<!-- $OC_MARKER-met: $c -->"; done)
+<!-- lachesis:automated -->"
+    if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
+      lachesis_questions_fetch || continue
+      ids=$(jq -r --arg repo "$repo" --argjson n "$n" '
+        if type == "array" then .[] else . end
+        | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
+                 and .asker == "factory" and ((.blocks // []) | index($n)) != null
+                 and ((.question // "") | startswith("archon-ship finished on #\($n) without a PR")))
+        | .id' <<<"$LACHESIS_QUESTIONS_JSON" 2>/dev/null)
+      if [ -z "$ids" ]; then
+        log "$project: #$n — owner-step conditions hold, but no open settle question to answer"
+        continue
+      fi
+      for id in $ids; do
+        if ! lachesis_call answer_question "$(jq -nc --arg repo "$repo" --argjson id "$id" --arg a "$answered" \
+            '{repo: $repo, id: $id, answer: $a, answerer: "factory", outcome: "none"}')" >/dev/null; then
+          log "$project: #$n — owner-step conditions hold, but Lachesis did not take the answer to question $id; tried again next tick"
+          continue 2
+        fi
+      done
+    else
+      if ! gh issue edit "$n" --repo "$repo" --remove-label "archon:skipped" --add-label "archon:queued" >/dev/null 2>&1; then
+        log "$project: #$n — owner-step conditions hold, but could not re-queue it"
+        continue
+      fi
+      gh issue comment "$n" --repo "$repo" --body "$answered" >/dev/null 2>&1 \
+        || log "$project: #$n — re-queued, but could not comment the owner-step evidence"
+    fi
+    SUMMARY_SETTLED=$((SUMMARY_SETTLED + 1))
+    log "$project: #$n — owner-step conditions hold; released (#356)"
+  done < <(jq -c --arg marker "<!-- $OC_MARKER: " --arg met "<!-- $OC_MARKER-met: " '.[]
+    | select((.comments // []) | length < 100)
+    | (.comments // []) as $c
+    | ([range(0; $c | length)
+        | select(($c[.].body // "") as $b
+                 | ($b | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'"))
+                   and ($b | contains("\n\nParked as archon:skipped.")) and ($b | contains($marker)))]
+       | last) as $i
+    | select($i != null)
+    | select(all($c[$i + 1:][]; (.body // "") as $b
+        | ($b | contains("<!-- lachesis:automated -->"))
+          and ($b | startswith("archon-ship finished") | not) and ($b | contains($met) | not)))
+    | {number, by: ($c[$i].author.login // ""), park: $c[$i].body,
+       all: ([$c[].body // ""] | join("\n"))}' <<<"$issues" 2>/dev/null)
 }
 
 # --- Phase 0: un-stick stale archon:in-progress issues ---
@@ -979,6 +1089,25 @@ lachesis_next_fetch() {
   # pipeline-health and pipeline-status report a streak of these as a failure.
   lachesis_next_record failed
   log "Lachesis next_issue could not be read — no pickup this tick"
+  return 1
+}
+
+LACHESIS_QUESTIONS_JSON=""
+LACHESIS_QUESTIONS_STATE=""   # "" not asked yet this tick, ok, failed
+
+# lachesis_questions_fetch — list_open_questions into LACHESIS_QUESTIONS_JSON,
+# once per tick (recheck_owner_conditions).
+lachesis_questions_fetch() {
+  case "$LACHESIS_QUESTIONS_STATE" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  if LACHESIS_QUESTIONS_JSON=$(lachesis_call list_open_questions '{}'); then
+    LACHESIS_QUESTIONS_STATE=ok
+    return 0
+  fi
+  LACHESIS_QUESTIONS_STATE=failed
+  log "Lachesis list_open_questions could not be read — no owner-step release this tick"
   return 1
 }
 
