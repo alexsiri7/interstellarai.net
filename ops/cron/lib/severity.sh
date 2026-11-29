@@ -198,3 +198,61 @@ severity_tier() {
 owner_only_blocker() {
   grep -qiwE "$SETTLE_OWNER_BLOCKER_RE" <<<"$1"
 }
+
+# An owner question on a security finding opens with a plain risk assessment
+# (#357, the owner's answer on reli#1802 of 2026-11-28: "Too complex to
+# understand. Don't ask questions without good context and real risk
+# assessment"). A security finding is what the security audit files
+# (sweep-audits.sh audit_spec): label `security`, title `[Security] SEC-…`.
+# Either marks one; an issue with neither is not a security finding here.
+#
+# security_finding <label names, one per line> <title>
+security_finding() {
+  grep -qxiF security <<<"$1" || grep -qiE '^\[security\]' <<<"$2"
+}
+
+# _risk_framing_part <impact|likelihood|options> <text> — the text after the
+# first "<Label>:" (case-insensitive, optionally **bold**) up to the next
+# Impact/Likelihood/Options/Detail label or the end; nothing when it is absent.
+# mawk (CI's awk) has no IGNORECASE, so the label is matched on tolower($0).
+_risk_framing_part() {
+  sed -E 's/(\*\*)?\b(impact|likelihood|options|detail)(\*\*)?:(\*\*)?/\n&/Ig' <<<"$2" \
+    | awk -v want="$1" '
+        { low = tolower($0) }
+        match(low, /^(\*\*)?(impact|likelihood|options|detail)(\*\*)?:(\*\*)?/) {
+          label = substr(low, 1, RLENGTH); gsub(/[*:]/, "", label)
+          if (got || label != want) { if (got) exit; next }
+          got = 1; $0 = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "")
+        }
+        got { print }'
+}
+
+_risk_words() { tr -cs 'A-Za-z0-9' '\n' <<<"$1" | grep -c .; }
+
+# risk_framing_missing <text> — the parts <text> lacks, comma-separated in the
+# order impact,likelihood,options; empty when it carries all three. Each needs
+# three words; Impact must also say whether data is exposed (the word "data")
+# and Options must mark one option recommended. These are structural checks:
+# whether a Likelihood speaks to this app, not just the audit's severity, is
+# for the direction settle gives the run (lib/settle-ship-outcome.sh).
+risk_framing_missing() {
+  local part
+  local -a missing=()
+  part=$(_risk_framing_part impact "$1")
+  { [ "$(_risk_words "$part")" -ge 3 ] && grep -qiw data <<<"$part"; } || missing+=(impact)
+  part=$(_risk_framing_part likelihood "$1")
+  [ "$(_risk_words "$part")" -ge 3 ] || missing+=(likelihood)
+  part=$(_risk_framing_part options "$1")
+  { [ "$(_risk_words "$part")" -ge 3 ] && grep -qi recommended <<<"$part"; } || missing+=(options)
+  local IFS=,
+  echo "${missing[*]}"
+}
+
+# risk_framing_parts <text> — "Impact: …", "Likelihood: …" and "Options: …",
+# in that order, each from its own line, without the Detail that follows them.
+risk_framing_parts() {
+  local label
+  for label in Impact Likelihood Options; do
+    printf '%s: %s\n' "$label" "$(_risk_framing_part "${label,,}" "$1")"
+  done
+}

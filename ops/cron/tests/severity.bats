@@ -206,6 +206,62 @@ setup() {
     done
 }
 
+# ── Plain risk framing on security findings (#357) ──────────────────────────
+
+# The question the owner could not decide (reli#1802, 2026-11-28), abridged.
+RELI_1802_VERDICT='Not done: planning stopped on calls it cannot make itself. Blocked on two owner decisions. Fixing #1802 needs the limiter to recognise the connector grant without breaking three invariants.
+- Q1: choose the literal ordering, HMAC-tagged refresh tokens, or another option.
+- Q2: may issued refresh tokens be invalidated by the token-format redesign?'
+
+RISK_INLINE='Not done: planning stopped on calls it cannot make itself. Two owner calls on the rate-limit lockout.
+- Impact: one anonymous caller sending ~11 requests a minute can keep the connector refresh refused; no data is exposed and it stops when they stop. Likelihood: low for a one-user app; the attacker must find this deploy and sustain the flood. Options: (a) accept the risk, no effort, nothing breaks, the nuisance remains (recommended); (b) HMAC-tagged refresh tokens, a day of work, breaks issued tokens. Detail: invariants 1-3 and the token-format redesign are in plan.md.'
+
+RISK_BOLD='Not done: blocked on an owner call.
+**Impact:** an attacker can read other users data.
+**Likelihood:** high, the endpoint is public and needs no account.
+**Options:**
+- (a) patch the query, an hour, nothing breaks (recommended)
+- (b) disable the endpoint
+**Detail:** the query builder invariants.'
+
+@test "risk_framing_missing names every part the real reli#1802 question lacked" {
+    [ "$(risk_framing_missing "$RELI_1802_VERDICT")" = impact,likelihood,options ]
+}
+
+@test "risk_framing_missing passes a question carrying the three plain parts, inline or as bold lines" {
+    [ -z "$(risk_framing_missing "$RISK_INLINE")" ]
+    [ -z "$(risk_framing_missing "$RISK_BOLD")" ]
+}
+
+@test "risk_framing_missing rejects options with none recommended and an impact that says nothing about data" {
+    [ "$(risk_framing_missing 'Not done: blocked on x. Impact: lockout only, no data exposed at all. Likelihood: low for this one-user app. Options: a, b or c, each with costs.')" = options ]
+    [[ "$(risk_framing_missing 'Not done: blocked on x. Impact: an attacker can lock users out. Likelihood: low for this one-user app. Options: (a) accept it, no effort (recommended).')" == impact ]]
+    [[ "$(risk_framing_missing 'Not done: blocked on x. Impact: no data. Likelihood: low. Options: (a) accept it, no effort (recommended).')" == impact,likelihood ]]
+}
+
+@test "risk_framing_parts prints impact, likelihood and options in order, without the detail" {
+    run risk_framing_parts "$RISK_INLINE"
+    [ "${#lines[@]}" -eq 3 ]
+    [[ "${lines[0]}" == "Impact: one anonymous caller"* ]]
+    [[ "${lines[1]}" == "Likelihood: low for a one-user app"* ]]
+    [[ "${lines[2]}" == "Options: (a) accept the risk"* ]]
+    [[ "$output" != *invariants* ]]
+
+    run risk_framing_parts "$RISK_BOLD"
+    [[ "$output" == *$'Options: \n- (a) patch the query, an hour, nothing breaks (recommended)\n- (b) disable the endpoint' ]]
+    [[ "$output" != *invariants* ]]
+}
+
+@test "security_finding reads the security label or a [Security] title" {
+    security_finding $'bug\nsecurity' 'x'
+    security_finding $'bug\nSecurity' 'x'
+    security_finding '' '[Security] SEC-002: x'
+    run security_finding 'security-review' 'Security docs'
+    [ "$status" -eq 1 ]
+    run security_finding '' 'Fix the [Security] page'
+    [ "$status" -eq 1 ]
+}
+
 @test "severity.sh passes shellcheck" {
     command -v shellcheck >/dev/null || skip "shellcheck not installed"
     cd "$(dirname "$BATS_TEST_FILENAME")/.."
