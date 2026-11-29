@@ -562,7 +562,7 @@ recheck_owner_conditions() {
 ${unreadable_note}
 Answer the question here by hand once the step is done; the factory keeps checking, and once it can read the step and it holds, it releases the issue itself (#356).
 
-$(for c in "${unreadable[@]}"; do echo "<!-- $OC_MARKER-unreadable: $c -->"; done)
+$(oc_markers "$(printf '%s\n' "${unreadable[@]}")" -unreadable)
 <!-- lachesis:automated -->" >/dev/null 2>&1; then
         log "$project: #$n — owner-step conditions GitHub refuses to show the factory: ${unreadable[*]}"
       else
@@ -575,7 +575,7 @@ $(for c in "${unreadable[@]}"; do echo "<!-- $OC_MARKER-unreadable: $c -->"; don
 ${evidence}
 Released to run again; the next run checks what, if anything, still remains (#356).
 
-$(for c in "${conditions[@]}"; do echo "<!-- $OC_MARKER-met: $c -->"; done)
+$(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 <!-- lachesis:automated -->"
     if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
       lachesis_questions_fetch || continue

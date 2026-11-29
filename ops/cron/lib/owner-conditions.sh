@@ -132,11 +132,13 @@ oc_pending() {
   done < <(oc_extract "$1" "$2")
 }
 
-# oc_markers <conditions> — the park comment's marker for each condition.
+# oc_markers <conditions> [suffix] — the marker for each condition: the park
+# comment's with no suffix, the release's with -met, the refusal's with
+# -unreadable.
 oc_markers() {
   local c
   while IFS= read -r c; do
-    [ -n "$c" ] && echo "<!-- $OC_MARKER: $c -->"
+    [ -n "$c" ] && echo "<!-- $OC_MARKER${2:-}: $c -->"
   done <<<"$1"
 }
 
