@@ -49,6 +49,8 @@ test("the title neutralises mentions, closing keywords, Markdown and HTML", () =
     ["@alexsiri7 look here", "Bug: @‍alexsiri7 look here"],
     ["Fixes #1 crash on start", "Bug: #1 crash on start"],
     ["closes: alexsiri7/cosmic-match#2", "Bug: alexsiri7/cosmic-match#2"],
+    ["Fixes Fixes #1 #2 crash", "Bug: #1 #2 crash"],
+    ["closes closes alexsiri7/x#3 #4", "Bug: alexsiri7/x#3 #4"],
     ["Fix the crash", "Bug: Fix the crash"],
     ["![x](https://evil.example/p.png) [click](https://evil.example)", "Bug: x click"],
     ["<b>bold</b> `code` **strong**", "Bug: bold code strong"],
@@ -96,6 +98,15 @@ test("context fields are capped and rendered as code spans", () => {
       `**OS:** \`@alexsiri7 ${"x".repeat(89)}\``,
       "**Device:** `` `Pixel` ![x](https://evil.example) ``",
     ].join("\n"),
+  );
+});
+
+test("a context code span outgrows every backtick run in its value", () => {
+  const device = "``x`` [click](https://evil.example)";
+  const { body } = buildIssue(feedback({ context: { device } }), null);
+  assert.ok(
+    fencedMessage(body).rest.endsWith("**Device:** ``` ``x`` [click](https://evil.example) ```"),
+    body,
   );
 });
 

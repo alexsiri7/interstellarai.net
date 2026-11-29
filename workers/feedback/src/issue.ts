@@ -46,14 +46,24 @@ function codeSpan(text: string): string {
   return `${ticks}${pad}${text}${pad}${ticks}`;
 }
 
+// Removing one keyword can bring an earlier one up against the reference, as
+// in "Fixes Fixes #1", so strip until nothing changes.
+function withoutClosingKeywords(s: string): string {
+  let previous;
+  do {
+    previous = s;
+    s = s.replace(CLOSING_KEYWORD, "");
+  } while (s !== previous);
+  return s;
+}
+
 function plainTitleText(line: string): string {
+  const plain = line
+    .replace(/<[^>]*>/g, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_~<>[\]\\]/g, "");
   return singleLine(
-    line
-      .replace(/<[^>]*>/g, "")
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[`*_~<>[\]\\]/g, "")
-      .replace(CLOSING_KEYWORD, "")
-      .replace(/@/g, `@${ZERO_WIDTH_JOINER}`),
+    withoutClosingKeywords(plain).replace(/@/g, `@${ZERO_WIDTH_JOINER}`),
   );
 }
 
