@@ -295,6 +295,30 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     ! grep -q 'ghp_abcdefghijklmnop' "$T/prompt-2"
 }
 
+@test "a unit fact whose values are redacted is 'not verified on the host'" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\nprintf "Environment=HOST=0.0.0.0\\nEnvironment=PORT=3090\\n"\n' > "$STUB_BIN/systemctl"
+    chmod +x "$STUB_BIN/systemctl"
+    out_n 1 escalate '[{"kind": "systemd_unit", "arg": "archon-serve.service", "claim": "the unit binds HOST=0.0.0.0"}]'
+    out_n 2 escalate
+    review
+    grep -qF 'Environment=HOST=[redacted]' "$T/prompt-2"
+    grep -qF 'not verified on the host: values in its output are redacted' "$T/prompt-2"
+    grep -qF 'looked at it (not verified on the host: systemctl --user cat -- archon-serve.service)' "$T/comments"
+}
+
+@test "a unit fact with nothing to redact is settled" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "ExecStart=/usr/bin/archon serve"\n' > "$STUB_BIN/systemctl"
+    chmod +x "$STUB_BIN/systemctl"
+    out_n 1 escalate '[{"kind": "systemd_unit", "arg": "archon-serve.service", "claim": "the unit runs archon serve"}]'
+    out_n 2 escalate
+    review
+    grep -qF 'ExecStart=/usr/bin/archon serve' "$T/prompt-2"
+    ! grep -q 'not verified on the host' "$T/prompt-2"
+    ! grep -q 'not verified on the host' "$T/comments"
+}
+
 @test "an unverified host fact of one PR is not in another PR's hold reason" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     mark 501 "$SHA2"; pr 501 "$SHA2"

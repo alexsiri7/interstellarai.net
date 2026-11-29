@@ -126,11 +126,12 @@ ops_review_new_hosts() {
 # read-only command and prints the claim, the command and what it observed,
 # redacted (ship_breaker_redact: a unit file can carry a token; a sudo listing
 # carries none, and its NOPASSWD: tags would read as one); appends the command
-# of each check whose result does not settle its fact to <unverified-file>.
+# of each check whose result does not settle its fact, or whose output lost
+# values to redaction, to <unverified-file>.
 # The JSON never reaches a shell: an argument must match its kind's pattern
 # and is passed as one word.
 ops_review_host_checks() {
-  local kind arg claim label out rc settled n=0
+  local kind arg claim label out redacted rc settled why n=0
   local -a argv
   printf 'Checked as %s on %s:\n' "$(id -un)" "$(uname -n)"
   while IFS=$'\x1f' read -r kind arg claim; do
@@ -158,10 +159,13 @@ ops_review_host_checks() {
         systemd_unit:1) [[ "$out" == *"No files found"* ]] && settled=1 ;;
         path:1) [[ "$out" == *"No such file or directory"* ]] && settled=1 ;;
       esac
+      why="the check exited $rc"
+      redacted=$out
+      [ "$kind" = sudo ] || redacted=$(ship_breaker_redact <<<"$out")
+      [ "$redacted" = "$out" ] || out=$redacted settled="" why="values in its output are redacted"
       printf '$ %s\nexit %s\n' "$label" "$rc"
-      [ "$kind" = sudo ] || out=$(ship_breaker_redact <<<"$out")
       printf '%s\n' "$out" | head -n 40
-      [ -n "$settled" ] || printf 'not verified on the host: the check exited %s\n' "$rc"
+      [ -n "$settled" ] || printf 'not verified on the host: %s\n' "$why"
     fi
     [ -n "$settled" ] || printf '%s\n' "$label" >> "$2"
   done < <(printf '%s' "$1" | jq -r '
