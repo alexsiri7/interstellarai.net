@@ -762,6 +762,29 @@ install_shipped_workflows() {
     done
 }
 
+# architect_drift_check <live file> <baseline file> <repo dir> — the sweep
+# workflow (ops/host/archon-user/workflows/archon-architect-sweep.yaml)
+# hand-copies its six non-validate nodes from the owner's live
+# archon-architect.yaml override. CI never has that live file, so this is the
+# only place the real comparison against it can run; a mismatch is a failed
+# home step, not a skip (#352/R1).
+architect_drift_check() {
+    local live="$1" baseline="$2" repo="$3" drift
+    [ -f "$live" ] || return 0
+    if [ ! -f "$baseline" ]; then
+        fail home "missing $baseline — cannot check $live for drift from the shipped archon-architect-sweep workflow"
+        return 0
+    fi
+    # shellcheck source=../../cron/lib/archon-architect-nodes.sh
+    source "$repo/ops/cron/lib/archon-architect-nodes.sh"
+    if drift=$(diff <(nodes "$live") <(nodes "$baseline")); then
+        done_ "$live's shared nodes match the checked-in $baseline"
+    else
+        fail home "$live's shared nodes differ from the checked-in $baseline — sync the fixture (and ops/host/archon-user/workflows/archon-architect-sweep.yaml) to the live override before this install can proceed:
+$drift"
+    fi
+}
+
 # Global workflow overrides: owned by the owner (who edits them without sudo),
 # readable by archon, not writable by it. (Nominally: archon owns the parent
 # ~/.archon, so it can rename the directory away and make its own.) The only
@@ -784,6 +807,8 @@ else
         if [ -e "$dst" ] || [ -L "$dst" ]; then done_ "$dst exists — kept (edit it there; the owner's copy is no longer read)"
         else run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst" && done_ "copied workflow $(basename "$w")"; fi
     done
+    architect_drift_check "$OWNER_HOME/.archon/workflows/archon-architect.yaml" \
+        "$REPO_DIR/ops/cron/tests/fixtures/archon-architect.yaml" "$REPO_DIR"
 fi
 owner_git() { if [ "$(id -u)" = "$OWNER_UID" ]; then git config --global "$1"; else runuser -u "$OWNER" -- git config --global "$1"; fi; }
 gname=$(owner_git user.name 2>/dev/null || echo "Archon factory")
