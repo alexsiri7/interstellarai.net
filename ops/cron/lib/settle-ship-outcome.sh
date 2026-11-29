@@ -371,9 +371,11 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 # A verdict whose own work waits on another repository's change: "blocked on
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first",
-# "before this part can proceed", "until it ships", "pending their release".
-# This issue still owes work, so it is a dependency, not tracked there.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|before (it|this|that|the rest)( [a-z]+)? can|until [^.;]*(lands?|ships?|merges?|exists?|released|merged|shipped)|pending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)'
+# "this part cannot start until it ships", "before this part can proceed",
+# "pending their release". This issue still owes work, so it is a dependency,
+# not tracked there. "Until" and "before" count only beside this issue's own
+# part: the rest of the reason describes the fix, in the same words.
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) part\b([^.;]|\.[^ ])*\b(until|before|pending)\b|\b(until|before) (this|our|the remaining) part\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
