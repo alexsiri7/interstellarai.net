@@ -1260,16 +1260,20 @@ required_workflows_default() {
     sed -n 's/^REQUIRED_WORKFLOWS="\${ARCHON_UPDATE_REQUIRED_WORKFLOWS-\(.*\)}"$/\1/p' "$SCRIPT"
 }
 
-sweep_architecture_workflow() {
-    awk '/^    architecture\)$/{f=1;next} f{print; exit}' "$CRON_DIR/sweep-audits.sh" \
+sweep_audit_workflows() {
+    awk '/^audit_spec\(\) \{/{f=1} f{print} f && /^\}/{exit}' "$CRON_DIR/sweep-audits.sh" \
         | sed -n 's/^ *workflow=\([^ ]*\).*/\1/p'
 }
 
-@test "REQUIRED_WORKFLOWS' real default lists the workflow sweep-audits.sh launches for architecture audits" {
-    local required launched
+@test "REQUIRED_WORKFLOWS' real default lists every workflow sweep-audits.sh's audit_spec can launch" {
+    local required launched workflow missing=""
     required="$(required_workflows_default)"
-    launched="$(sweep_architecture_workflow)"
+    launched="$(sweep_audit_workflows)"
     [ -n "$required" ]
     [ -n "$launched" ]
-    [[ " $required " == *" $launched "* ]]
+    while read -r workflow; do
+        [ -n "$workflow" ] || continue
+        [[ " $required " == *" $workflow "* ]] || missing="$missing $workflow"
+    done <<< "$launched"
+    [ -z "$missing" ] || { echo "audit_spec workflows missing from REQUIRED_WORKFLOWS:$missing"; false; }
 }
