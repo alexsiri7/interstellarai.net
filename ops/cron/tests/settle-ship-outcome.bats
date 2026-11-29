@@ -1232,6 +1232,15 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
 <!-- lachesis:automated -->' ]
 }
 
+@test "owner steps: a park comment that fails to post says the conditions are not recorded" {
+    echo staging > "$T/fixtures/environments"
+    fixture environments_staging_secrets_RAILWAY_PROJECT_TOKEN 'gh: Resource not accessible by personal access token (HTTP 403)'
+    printf 'Not done: blocked on storing RAILWAY_PROJECT_TOKEN under the staging GitHub environment.\n' > "$RUN_LOG"
+    GH_COMMENT_RC=1 run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"#9 — parked, but could not post the park comment, so its owner-step conditions are not recorded"* ]]
+}
+
 @test "owner steps: a step that already holds is not recorded, and the park comment is as before" {
     lachesis_on
     echo staging > "$T/fixtures/environments"

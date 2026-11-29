@@ -927,5 +927,6 @@ gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a 
 
 Parked as archon:skipped. ${rerun_note}${park_note}${stale_note} Run log: \`${run_log}\`
 
-${condition_markers}<!-- lachesis:automated -->" >/dev/null 2>&1 || true
+${condition_markers}<!-- lachesis:automated -->" >/dev/null 2>&1 \
+  || echo "$(date -Is) [issue-pickup] $project: #$issue — parked, but could not post the park comment${condition_markers:+, so its owner-step conditions are not recorded}"
 echo "$(date -Is) [issue-pickup] $project: #$issue settled as archon:skipped (${verdict:0:120})${tier_log}"

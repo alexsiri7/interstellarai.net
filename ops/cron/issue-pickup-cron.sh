@@ -480,12 +480,13 @@ dedupe_sentry() {
 # comment on a reopened issue, which lacks the park marker. Human-intent labels
 # do not: they keep autonomous work from starting, and this starts none — the
 # run-time settle already closes such issues on the same evidence. The same
-# list feeds recheck_owner_conditions first, for parked blocked verdicts.
+# list feeds recheck_owner_conditions first, for parked blocked verdicts; that
+# one does honour them when it would re-queue an issue.
 settle_parked() {
   local project="$1"
   local issues nums num verdict_file
   issues=$(gh issue list --repo "alexsiri7/$project" --state open --label "archon:skipped" \
-    --limit 100 --json number,comments,author 2>/dev/null || echo "[]")
+    --limit 100 --json number,comments,author,labels 2>/dev/null || echo "[]")
   # Author only: a re-check starts no archon run; it closes or leaves the issue.
   issues=$(TRUST_AUTHOR_ONLY=1 trust_filter_issues "$project" <<<"$issues")
   recheck_owner_conditions "$project" "$issues"
@@ -529,12 +530,12 @@ settle_parked() {
 # still tested every tick, so a permission granted later just works. An unmet
 # condition, or a lookup that failed, waits for the next tick without a word.
 recheck_owner_conditions() {
-  local project="$1" issues="$2" repo="alexsiri7/$1" row n by park all
+  local project="$1" issues="$2" repo="alexsiri7/$1" row n by park all labels
   local c ev rc held evidence unreadable_note ids id answered
   local -a conditions unreadable
   while IFS= read -r row; do
     n=$(jq -r .number <<<"$row") by=$(jq -r .by <<<"$row")
-    park=$(jq -r .park <<<"$row") all=$(jq -r .all <<<"$row")
+    park=$(jq -r .park <<<"$row") all=$(jq -r .all <<<"$row") labels=$(jq -r .labels <<<"$row")
     trust_commenter_ok "$by" || continue
     conditions=() unreadable=() evidence=""
     while IFS= read -r c; do
@@ -578,6 +579,8 @@ $(for c in "${conditions[@]}"; do echo "<!-- $OC_MARKER-met: $c -->"; done)
 <!-- lachesis:automated -->"
     if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
       lachesis_questions_fetch || continue
+      # Lachesis's question records carry repo_name (lachesis mcp/db.py
+      # _QUESTION_COLUMNS), not the repo key its next_issue answer uses.
       ids=$(jq -r --arg repo "$repo" --argjson n "$n" '
         if type == "array" then .[] else . end
         | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
@@ -596,6 +599,10 @@ $(for c in "${conditions[@]}"; do echo "<!-- $OC_MARKER-met: $c -->"; done)
         fi
       done
     else
+      if has_human_label "$labels"; then
+        log "$project: #$n — owner-step conditions hold, but it carries a human-intent label; not re-queued"
+        continue
+      fi
       if ! gh issue edit "$n" --repo "$repo" --remove-label "archon:skipped" --add-label "archon:queued" >/dev/null 2>&1; then
         log "$project: #$n — owner-step conditions hold, but could not re-queue it"
         continue
@@ -618,7 +625,7 @@ $(for c in "${conditions[@]}"; do echo "<!-- $OC_MARKER-met: $c -->"; done)
         | ($b | contains("<!-- lachesis:automated -->"))
           and ($b | startswith("archon-ship finished") | not) and ($b | contains($met) | not)))
     | {number, by: ($c[$i].author.login // ""), park: $c[$i].body,
-       all: ([$c[].body // ""] | join("\n"))}' <<<"$issues" 2>/dev/null)
+       labels: ([.labels[]?.name] | tojson), all: ([$c[].body // ""] | join("\n"))}' <<<"$issues" 2>/dev/null)
 }
 
 # --- Phase 0: un-stick stale archon:in-progress issues ---

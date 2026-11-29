@@ -457,6 +457,19 @@ recheck() { recheck_owner_conditions testproj "$(cat "$T/fixtures/skipped.json")
     [ "$SUMMARY_SETTLED" -eq 1 ]
 }
 
+@test "owner steps: pickup off leaves a human-owned issue parked" {
+    load_owner_recheck
+    skipped_issue 12 "$(blocked_park "$ENV_SECRET")" \
+      | jq -c '[. + {labels: [{name: "archon:skipped"}, {name: "manual-review"}]}]' > "$T/fixtures/skipped.json"
+    secret_set
+
+    recheck
+
+    [ "$(gh_calls 'issue ')" -eq 0 ]
+    grep -qF "#12 — owner-step conditions hold, but it carries a human-intent label; not re-queued" "$LOGGED"
+    [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
 @test "owner steps: settle_parked re-checks them on the issues it lists" {
     echo "[$(skipped_issue 12 "$(blocked_park "$ENV_SECRET")")]" > "$T/fixtures/skipped.json"
     secret_set
