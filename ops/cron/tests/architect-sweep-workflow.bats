@@ -49,8 +49,8 @@ validate() { cd "$TEST_TMP/proj" && PATH="$TEST_TMP/bin:$PATH" bash "$TEST_TMP/v
     [ "${output##*$'\n'}" = "VALIDATION_STATUS: FAIL" ]
 }
 
-# nodes <workflow file> — every node but validate, as written.
-nodes() { awk '/^  - id: /{cur=$3} /^  #/ || /^[^ ]/{cur=""} cur!="" && cur!="validate"' "$1"; }
+# shellcheck source=../lib/archon-architect-nodes.sh
+source "$BATS_TEST_DIRNAME/../lib/archon-architect-nodes.sh"
 
 @test "every node but validate matches the checked-in archon-architect baseline" {
     local baseline="$BATS_TEST_DIRNAME/fixtures/archon-architect.yaml"

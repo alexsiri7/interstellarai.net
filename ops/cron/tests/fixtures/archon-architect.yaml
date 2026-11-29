@@ -7,9 +7,11 @@
 # copy those nodes here unchanged (the validate node is sweep-specific and
 # intentionally omitted — it is never compared). ops/cron/tests/
 # architect-sweep-workflow.bats diffs this file against the shipped sweep
-# workflow on every PR (hard failure, not a skip, if this file is missing),
-# and separately diffs it against the real live override when one happens
-# to be installed, to catch a forgotten sync on the owner's workstation.
+# workflow on every PR (hard failure, not a skip, if this file is missing).
+# A forgotten sync against the real live override is caught by
+# ops/host/archon-user/install.sh, which hard-fails the install if the owner's
+# live archon-architect.yaml disagrees with this file (the only place that
+# comparison can run against the real file, since CI never has it; #352/R1).
 name: archon-architect
 provider: claude
 
