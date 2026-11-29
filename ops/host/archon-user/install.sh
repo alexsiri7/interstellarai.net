@@ -677,7 +677,11 @@ else
     shopt -u dotglob nullglob
     done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory added later is NOT covered — re-run this script (verify.sh flags it)"
     if [ -e "$DOCKER_BIN" ]; then
-        deny "$DOCKER_BIN" && done_ "$DOCKER_BIN: $ARCHON_USER may not execute it (no Docker access; the engine then skips verification-image cleanup, #367)"
+        if deny "$DOCKER_BIN"; then
+            done_ "$DOCKER_BIN: $ARCHON_USER may not execute it (no Docker access; the engine then skips verification-image cleanup, #367)"
+        else
+            fail acl "could not deny $ARCHON_USER execute on $DOCKER_BIN"
+        fi
     else
         done_ "$DOCKER_BIN absent — nothing to deny"
     fi

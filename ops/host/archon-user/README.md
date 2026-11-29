@@ -246,6 +246,7 @@ Removing it entirely:
 - `sudo rm -r /usr/local/sbin/archon-{user-install,host-install,ops-promote} /usr/local/lib/archon-ops`
 - `sudo userdel archon` (its home `/mnt/ext-fast/archon-home` is kept until you delete it)
 - `sudo setfacl -x u:archon <paths>` (or leave the ACLs; they name a user that no longer exists)
+- `sudo rm /etc/apt/apt.conf.d/80-archon-user-docker-acl` (the hook that re-applies the docker ACL after every dpkg run)
 
 ## Living with it
 
@@ -279,7 +280,7 @@ gates apply:
   ops/cron/ops-self-update.sh --approve    # shows the ops/ diff, asks y/N, records the sha, fast-forwards
   ```
 
-  After a fast-forward (either way) whose range changes `ops/host/**` or `ops/cron/archon-projects.txt`, it then runs `sudo -n /usr/local/sbin/archon-ops-promote` and, if that succeeded, `sudo -n /usr/local/sbin/archon-user-install` itself (#182). Each result goes to `ops-self-update.log`; a failure sends one ntfy with the command and exit code and leaves the checkout where it is, so run that command by hand. `--dry-run` prints what a tick would do without doing it.
+  After a fast-forward (either way) whose range changes `ops/host/**` or `ops/cron/archon-projects.txt`, it then runs `sudo -n /usr/local/sbin/archon-ops-promote` and, if that succeeded, `sudo -n /usr/local/sbin/archon-user-install` itself (#182). Each result goes to `ops-self-update.log`; a failure sends one ntfy with the command and exit code and leaves the checkout where it is, so run that command by hand. `--dry-run` prints what a tick would do without doing it. It does not restart `archon-serve`; the docker deny (#367, see Decisions) reaches the running server only after `sudo systemctl restart archon-serve.service`.
 
   Changes outside `ops/` (the website, the workers) flow as before. They are the factory's job and deploy through CI, not through this host.
 
