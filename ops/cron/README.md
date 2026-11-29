@@ -531,8 +531,11 @@ statement, the verdict as the fix, a back-link (`archon-tracked-from`) and this
 issue's `security` label (created there if missing) — and this issue is closed as not
 planned, `tracked in owner/repo#M`, with an `archon-settle-tracked-elsewhere` marker,
 asking nothing. It is not taken on a stop whose own work waits on a change there
-(`blocked on`, `depends on` or `waits on` `owner/repo#N`, or a change that must land
-first: a dependency, which still owes work here), an owner-only blocker, an
+(`depends on` or `waits on` `owner/repo#N`, `blocked on` one in its own reason rather
+than the verdict's fixed prefix, a change that must land first, work that can proceed
+only before or until a change there ships, or that is pending its release: a
+dependency, which still owes work here, and which no precedent, spec or feedback
+close closes either), an owner-only blocker, an
 owner-held secret, a same-repo issue or PR the verdict names that is still open, a
 pipeline-health issue, or once the marker is on the issue; a target Lachesis does not
 list (or a Lachesis or GitHub call that fails) asks the owner as before. With

@@ -2979,20 +2979,42 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     for verdict in \
         'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first: this part cannot be written until that API exists.' \
         'Not done: blocked on the next_issue API, a code change in the separate alexsiri7/lachesis repository that this part depends on alexsiri7/lachesis#445 for.' \
-        'Not done: blocked on the next_issue API in another repository, alexsiri7/lachesis, which does not exist yet.'; do
+        'Not done: blocked on the next_issue API in another repository, alexsiri7/lachesis, which does not exist yet.' \
+        'Not done: blocked on the next_issue API: this part needs a change in another repository, alexsiri7/lachesis (alexsiri7/lachesis#445), before it can be written.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, pending their next release before this part can proceed.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, pending their next release.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part cannot start until it ships.' \
+        'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first. Same as precedent issue #212, a false positive.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
         fixture ref-50 '{"state":"open","labels":[]}'
         ref 445 open-issue
+        ref 212 closed-issue
 
         run "$SCRIPT" testproj 50 "$RUN_LOG"
 
         [ "$status" -eq 0 ] || { echo "$verdict: status $status"; return 1; }
+        [ "$(gh_calls 'issue close')" -eq 0 ] || { echo "$verdict: closed"; return 1; }
         [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "$verdict: filed"; return 1; }
         [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ] || { echo "$verdict: took"; return 1; }
         assert_parked 50
     done
+}
+
+# The blocked template's own "blocked on " is not a dependency: triage names
+# the issue already tracking the fix, and the reason may open with it.
+@test "fix elsewhere: a reason opening with the target's tracking ref links it, not parked as a dependency" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf '%s\nReport: /x/triage.md\n' 'Not done: blocked on alexsiri7/lachesis#445: nothing in this repository can deliver the outcome; the fix belongs in `alexsiri7/lachesis`, and alexsiri7/lachesis#445 already tracks it.' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+    ref 445 open-issue
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    assert_tracked_elsewhere 50 alexsiri7/lachesis#445
+    [ "$(gh_calls 'issue create')" -eq 0 ]
 }
 
 @test "fix elsewhere: a close that fails after filing exits 1; the next settle links the filed issue" {
