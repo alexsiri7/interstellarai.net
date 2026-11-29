@@ -843,10 +843,10 @@ asked() { sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -r "$1"; }
     fixture labels-9 security
     cat > "$RUN_LOG" <<'LOG'
 Not done: blocked on Owner-level product decision on the rate-limit lockout.
-- Impact: one anonymous caller can keep the connector refresh refused; no data is exposed.
-- Likelihood: low for a one-user app; the attacker must find this deploy.
-- Options: (a) accept the risk, no effort, the nuisance remains (recommended); (b) HMAC-tagged tokens, a day of work.
-- Detail: invariants 1-3 and the token-format redesign.
+- `Impact:` one anonymous caller can keep the connector refresh refused; no data is exposed.
+- `Likelihood:` low for a one-user app; the attacker must find this deploy.
+- `Options:` (a) accept the risk, no effort, the nuisance remains (recommended); (b) HMAC-tagged tokens, a day of work.
+- `Detail:` invariants 1-3 and the token-format redesign.
 Report: /x/plan.md
 LOG
     run "$SCRIPT" testproj 9 "$RUN_LOG"
@@ -855,7 +855,13 @@ LOG
     [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
     local q
     q=$(asked .question)
-    [[ "$q" == "#9 is a security finding. In plain words, from the run:"$'\n\n'"Impact: one anonymous caller"*$'\n'"Likelihood: low for a one-user app"*$'\n'"Options: (a) accept the risk"*"Close the issue"* ]]
+    [[ "$q" == "#9 is a security finding. In plain words, from the run:
+
+Impact: one anonymous caller can keep the connector refresh refused; no data is exposed.
+Likelihood: low for a one-user app; the attacker must find this deploy.
+Options: (a) accept the risk, no effort, the nuisance remains (recommended); (b) HMAC-tagged tokens, a day of work.
+
+archon-ship finished on #9 without a PR"*"Close the issue"* ]]
     [[ "$q" != *invariants* ]]
     [[ "$(asked .context)" == "The run's verdict: Not done: blocked on Owner-level product decision"* ]]
     asked_proceed
@@ -876,6 +882,17 @@ LOG
     [[ "$(asked .question)" != *"rate-limit lockout"* ]]
     sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") or has("options") or has("wait_days") | not'
     [[ "$output" == *"default none (security question withheld)"* ]]
+}
+
+@test "security: an issue that cannot be read may be a security finding, so it is left in progress, asking nothing (#357)" {
+    lachesis_on
+    security_unframed_verdict
+    export GH_VIEW_RC=1
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"#9 — could not read the issue to check whether it is a security finding; left archon:in-progress"* ]]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    assert_untouched
 }
 
 @test "security: with pickup off a security finding parks as before, asking nothing" {
@@ -1567,8 +1584,9 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     export GH_VIEW_RC=1
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
-    assert_parked 9
-    [ "$(asked_default)" = "" ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
 }
 
 @test "tiers: a tier-1 close that fails asks with no default" {

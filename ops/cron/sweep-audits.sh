@@ -96,7 +96,7 @@ audit_spec() {
       workflow=archon-architect issue_label=""
       prompt="Analyze the codebase architecture — identify complexity hotspots, unnecessary abstractions, and opportunities for simplification" ;;
     security)
-      workflow=archon-security-audit issue_label=security
+      workflow=archon-security-audit issue_label=$SECURITY_FINDING_LABEL
       prompt="Perform a deep security and privacy audit of the entire codebase — check OWASP top 10, auth, data privacy, dependencies, and business logic" ;;
     tests)
       workflow=archon-test-audit issue_label=""

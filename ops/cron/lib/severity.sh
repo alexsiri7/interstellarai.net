@@ -24,6 +24,8 @@
 
 [ -n "${_SEVERITY_SH:-}" ] && return 0
 _SEVERITY_SH=1
+# shellcheck source=lib/human-labels.sh
+source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 
 # Secrets and credentials only the owner can rotate or set: each clause names
 # where the secret lives or whose it is, or says only the owner holds it, never
@@ -203,24 +205,28 @@ owner_only_blocker() {
 # (#357, the owner's answer on reli#1802 of 2026-11-28: "Too complex to
 # understand. Don't ask questions without good context and real risk
 # assessment"). A security finding is what the security audit files
-# (sweep-audits.sh audit_spec): label `security`, title `[Security] SEC-…`.
-# Either marks one; an issue with neither is not a security finding here.
+# (sweep-audits.sh audit_spec): label SECURITY_FINDING_LABEL, title
+# `[Security] SEC-…`. Either marks one; an issue with neither is not a
+# security finding here.
 #
 # security_finding <label names, one per line> <title>
 security_finding() {
-  grep -qxiF security <<<"$1" || grep -qiE '^\[security\]' <<<"$2"
+  grep -qxiF "$SECURITY_FINDING_LABEL" <<<"$1" || grep -qiE '^\[security\]' <<<"$2"
 }
 
 # _risk_framing_part <impact|likelihood|options> <text> — the text after the
-# first "<Label>:" (case-insensitive, optionally **bold**) up to the next
-# Impact/Likelihood/Options/Detail label or the end; nothing when it is absent.
+# first "<Label>:" up to the next Impact/Likelihood/Options/Detail label or the
+# end; nothing when it is absent. A label counts only where a line or a
+# sentence starts, after any list or emphasis markup ("- `Impact:`",
+# "**Impact:**"), so "the impact: …" inside a sentence is prose, not a label.
 # mawk (CI's awk) has no IGNORECASE, so the label is matched on tolower($0).
 _risk_framing_part() {
-  sed -E 's/(\*\*)?\b(impact|likelihood|options|detail)(\*\*)?:(\*\*)?/\n&/Ig' <<<"$2" \
+  # shellcheck disable=SC2016  # the backticks are markdown, not shell
+  sed -E 's/([.;!?])[ \t]+([-*>`]*[ \t]*(impact|likelihood|options|detail)[*`]*:)/\1\n\2/Ig' <<<"$2" \
     | awk -v want="$1" '
         { low = tolower($0) }
-        match(low, /^(\*\*)?(impact|likelihood|options|detail)(\*\*)?:(\*\*)?/) {
-          label = substr(low, 1, RLENGTH); gsub(/[*:]/, "", label)
+        match(low, /^[-*>` \t]*(impact|likelihood|options|detail)[*`]*:[*`]*/) {
+          label = substr(low, 1, RLENGTH); gsub(/[^a-z]/, "", label)
           if (got || label != want) { if (got) exit; next }
           got = 1; $0 = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "")
         }
@@ -232,7 +238,7 @@ _risk_words() { tr -cs 'A-Za-z0-9' '\n' <<<"$1" | grep -c .; }
 # risk_framing_missing <text> — the parts <text> lacks, comma-separated in the
 # order impact,likelihood,options; empty when it carries all three. Each needs
 # three words; Impact must also say whether data is exposed (the word "data")
-# and Options must mark one option recommended. These are structural checks:
+# and Options must mark one option "(recommended)". These are structural checks:
 # whether a Likelihood speaks to this app, not just the audit's severity, is
 # for the direction settle gives the run (lib/settle-ship-outcome.sh).
 risk_framing_missing() {
@@ -243,7 +249,7 @@ risk_framing_missing() {
   part=$(_risk_framing_part likelihood "$1")
   [ "$(_risk_words "$part")" -ge 3 ] || missing+=(likelihood)
   part=$(_risk_framing_part options "$1")
-  { [ "$(_risk_words "$part")" -ge 3 ] && grep -qi recommended <<<"$part"; } || missing+=(options)
+  { [ "$(_risk_words "$part")" -ge 3 ] && grep -qiF '(recommended)' <<<"$part"; } || missing+=(options)
   local IFS=,
   echo "${missing[*]}"
 }

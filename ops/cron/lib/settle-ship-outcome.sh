@@ -79,10 +79,11 @@
 #
 # With pickup on, a question on a security finding (label `security` or a
 # `[Security]` title) is asked only when the verdict carries `Impact:` (saying
-# whether data is exposed), `Likelihood:` and `Options:` with one recommended
-# (lib/severity.sh risk_framing_missing), and it opens with them (#357).
-# Otherwise it is not asked: the issue runs again once with that direction,
-# and after that the factory asks only about itself, with no default.
+# whether data is exposed), `Likelihood:` and `Options:` with one
+# `(recommended)` (lib/severity.sh risk_framing_missing), and it opens with
+# them (#357). Otherwise it is not asked: the issue runs again once with that
+# direction, and after that the factory asks only about itself, with no
+# default. An issue it cannot read is left archon:in-progress, asked nothing.
 #
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
@@ -295,7 +296,7 @@ defers=0
 
 # Keyed on the marker every pipeline-health issue body carries. A failed
 # lookup counts as health-filed, since any gh failure parks (and releases or
-# closes nothing).
+# closes nothing); with pickup on it asks nothing either (the #357 gate below).
 health_filed=1
 title="" body="" issue_labels="" view_ok=0
 if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
@@ -830,14 +831,15 @@ settle_release() {
 # act comment is already on the issue: the act was taken and only its release
 # failed, so the marker must not turn it into a question. A close is no
 # resume: a close that landed leaves no open issue to settle. Exits 1 when the comments cannot be read:
-# asking then could ask about an act already taken.
+# asking then could ask about an act already taken. Leaves the comments, one
+# @json body per line, in issue_comments for the #357 gate below.
 settle_resume_act() {
-  local bodies action
-  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+  local action
+  if ! issue_comments=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a tier-1 action already taken"
     exit 1
   fi
-  action=$(this_runs_comments "$bodies" \
+  action=$(this_runs_comments "$issue_comments" \
     | grep -oE '<!-- archon-settle-act: [^ ]+ -->' | grep -v ': close-' | tail -1)
   [ -n "$action" ] || return 0
   action=${action#<!-- archon-settle-act: } action=${action% -->}
@@ -902,17 +904,19 @@ A question without them is not asked. Released to run again. ${requeue_note} Run
 # issue runs again once with that direction, and if the next run still lacks
 # them the factory asks only about itself, with no default and none of the
 # run's prose, so the finding is never put to the owner as a design fork.
-# With pickup off settle asks nothing, so nothing here applies.
+# With pickup off settle asks nothing, so nothing here applies. An issue that
+# could not be read may be a security finding, so it is not asked about either.
 risk_gate="" risk_missing=""
+if lachesis_pickup_enabled && [ "$view_ok" = 0 ]; then
+  echo "$(date -Is) [issue-pickup] $project: #$issue — could not read the issue to check whether it is a security finding; left archon:in-progress, settled again later"
+  exit 0
+fi
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
   risk_missing=$(risk_framing_missing "$verdict_block")
   if [ -z "$risk_missing" ]; then
     risk_gate=ok
-  elif ! risk_bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body' 2>/dev/null); then
-    echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a risk reframe already taken; left archon:in-progress, settled again later"
-    exit 0
-  elif ! grep -qF '<!-- archon-settle-risk-reframe -->' <<<"$risk_bodies"; then
+  elif ! grep -qF '<!-- archon-settle-risk-reframe -->' <<<"$issue_comments"; then
     settle_risk_reframe
   else
     risk_gate=withheld

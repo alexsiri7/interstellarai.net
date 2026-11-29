@@ -252,6 +252,20 @@ RISK_BOLD='Not done: blocked on an owner call.
     [[ "$output" != *invariants* ]]
 }
 
+@test "risk_framing_parts drops the list and code markup the direction's own format uses" {
+    run risk_framing_parts $'Not done: blocked on x.\n- `Impact:` an attacker can lock the owner out; no data is exposed.\n- `Likelihood:` low, a one-user app behind login.\n- **Options:** (a) accept it (recommended); (b) redesign tokens.\n- `Detail:` the invariants.'
+    [ "$output" = $'Impact: an attacker can lock the owner out; no data is exposed.\nLikelihood: low, a one-user app behind login.\nOptions: (a) accept it (recommended); (b) redesign tokens.' ]
+}
+
+@test "risk_framing_missing reads a label only where a line or sentence starts, not mid-sentence" {
+    [ -z "$(risk_framing_missing 'The impact: an attacker can lock out users. Impact: a nuisance outage, no data exposed. Likelihood: low for a one user app. Options: accept the risk (recommended), or fix.')" ]
+    [ "$(risk_framing_missing 'Not done: x. The real impact: no data exposed, a short outage. Likelihood: low for this one-user app. Options: (a) accept it, no effort (recommended).')" = impact ]
+}
+
+@test "risk_framing_missing does not take \"not recommended\" for a recommendation" {
+    [ "$(risk_framing_missing 'Impact: an attacker can access data. Likelihood: low for this app. Options: A fix it; B accept it, not recommended.')" = options ]
+}
+
 @test "security_finding reads the security label or a [Security] title" {
     security_finding $'bug\nsecurity' 'x'
     security_finding $'bug\nSecurity' 'x'
