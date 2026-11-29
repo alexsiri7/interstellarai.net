@@ -258,6 +258,21 @@ hold_run() {
     done < <(cd "$LIB" && python3 -c 'from lachesis_report import KINDS; print("\n".join(f"{w}\t{k}" for w, k in KINDS.items()))')
 }
 
+# The above only checks agreement for workflows KINDS already lists — it can't
+# catch a workflow sweep-audits.sh's audit_spec can launch (and
+# lachesis_kind_for's archon-*-audit glob already treats as audit) that KINDS
+# never listed at all (#352/R3).
+@test "route: every audit_spec workflow is a key in lachesis_report.py's KINDS" {
+    local workflow missing=""
+    while read -r workflow; do
+        [ -n "$workflow" ] || continue
+        (cd "$LIB" && python3 -c "from lachesis_report import KINDS; import sys; sys.exit(0 if '$workflow' in KINDS else 1)") \
+            || missing="$missing $workflow"
+    done < <(awk '/^audit_spec\(\) \{/{f=1} f{print} f && /^\}/{exit}' "$LIB/../sweep-audits.sh" \
+        | sed -n 's/^ *workflow=\([^ ]*\).*/\1/p')
+    [ -z "$missing" ] || { echo "audit_spec workflows missing from KINDS:$missing"; false; }
+}
+
 @test "route off: Lachesis is never asked, and the launch is recorded on factory" {
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
     export LACHESIS_CALL_CMD="$T/no-such-lachesis"

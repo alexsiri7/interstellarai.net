@@ -1,7 +1,10 @@
 # Checked-in baseline for the six non-validate nodes
 # (scan-metrics/analyze/plan/simplify/fix-failures/create-pr) that
 # ops/host/archon-user/workflows/archon-architect-sweep.yaml hand-copies from
-# the owner's host-local ~/.archon/workflows/archon-architect.yaml override.
+# the engine's live archon-architect.yaml override at
+# $AH/.archon/workflows/archon-architect.yaml (not the owner's host-local
+# ~/.archon/workflows copy, which install.sh only reads once, before that
+# file becomes the one actually read).
 #
 # Sync procedure: whenever the owner edits the live override's shared nodes,
 # copy those nodes here unchanged (the validate node is sweep-specific and
@@ -9,9 +12,10 @@
 # architect-sweep-workflow.bats diffs this file against the shipped sweep
 # workflow on every PR (hard failure, not a skip, if this file is missing).
 # A forgotten sync against the real live override is caught by
-# ops/host/archon-user/install.sh, which hard-fails the install if the owner's
-# live archon-architect.yaml disagrees with this file (the only place that
-# comparison can run against the real file, since CI never has it; #352/R1).
+# ops/host/archon-user/install.sh, which hard-fails the install if the
+# engine's live archon-architect.yaml disagrees with this file (the only
+# place that comparison can run against the real file, since CI never has
+# it; #352/R1).
 name: archon-architect
 provider: claude
 
