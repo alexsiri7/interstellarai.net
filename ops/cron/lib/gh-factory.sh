@@ -102,17 +102,22 @@ _gh_factory_rate_limit() {
 }
 
 # gh_factory_probe — sets
-#   GH_FACTORY_STATE   ok | blocked | unknown
-#   GH_FACTORY_LOGIN   the account's login ("" when it could not be read)
-#   GH_FACTORY_GRAPHQL "<remaining>/<limit>" ("" when unknown)
-#   GH_FACTORY_DETAIL  one line: why blocked / why unknown / a summary when ok
+#   GH_FACTORY_STATE         ok | blocked | unknown
+#   GH_FACTORY_LOGIN         the account's login ("" when it could not be read)
+#   GH_FACTORY_GRAPHQL       "<remaining>/<limit>" ("" when unknown)
+#   GH_FACTORY_DETAIL        one line: why blocked / why unknown / a summary when ok
+#   GH_FACTORY_PROFILE_LOGIN the login whose public profile was (or would be)
+#                            checked: the owner's in App mode (the bot has no
+#                            profile page), else GH_FACTORY_LOGIN
 # Returns 0 ok, 1 blocked, 2 unknown. Call it directly, not in $( ).
 # shellcheck disable=SC2034  # the GH_FACTORY_* results are read by the callers
 gh_factory_probe() {
   GH_FACTORY_STATE=unknown GH_FACTORY_LOGIN="" GH_FACTORY_GRAPHQL="" GH_FACTORY_DETAIL="" GH_FACTORY_APP_SLUG=""
+  GH_FACTORY_PROFILE_LOGIN=""
   local rl gl gr greset cl code
   local -a why=()
   gh_factory_app_mode || true
+  [ -n "$GH_FACTORY_APP_SLUG" ] && GH_FACTORY_PROFILE_LOGIN="$GH_FACTORY_OWNER_LOGIN"
   if ! rl=$(_gh_factory_rate_limit 2>&1); then
     if [ -n "$GH_FACTORY_APP_SLUG" ] && grep -q "is not installed on" <<<"$rl"; then
       # Archon fails every run whose installation token cannot be resolved.
@@ -138,21 +143,21 @@ gh_factory_probe() {
   [ "$cl" -lt "$GH_FACTORY_CORE_MIN_LIMIT" ] \
     && why+=("REST core limit $cl (a working token gets 5000)")
 
-  local profile_login
   if [ -n "$GH_FACTORY_APP_SLUG" ]; then
     # An installation token cannot read /user. The bot has no profile page to
     # be flagged; the owner's account still matters (a flagged owner hides
     # the repos and stops their Actions), so its profile is checked instead.
-    GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]" profile_login="$GH_FACTORY_OWNER_LOGIN"
+    GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]"
+    # GH_FACTORY_PROFILE_LOGIN already set to the owner's, above.
   else
     GH_FACTORY_LOGIN=$(gh_factory_gh api user --jq .login 2>/dev/null) || GH_FACTORY_LOGIN=""
     [[ "$GH_FACTORY_LOGIN" =~ ^[A-Za-z0-9-]+$ ]] || GH_FACTORY_LOGIN=""
-    profile_login="$GH_FACTORY_LOGIN"
+    GH_FACTORY_PROFILE_LOGIN="$GH_FACTORY_LOGIN"
   fi
-  if [ -n "$profile_login" ]; then
+  if [ -n "$GH_FACTORY_PROFILE_LOGIN" ]; then
     # Only a 404 counts: anything else (429, 5xx, no network) proves nothing.
-    code=$(curl -s -o /dev/null --max-time 15 -w '%{http_code}' "$GH_FACTORY_PROFILE_BASE/$profile_login" 2>/dev/null) || true
-    [ "$code" = 404 ] && why+=("public profile $GH_FACTORY_PROFILE_BASE/$profile_login is 404 (account flagged)")
+    code=$(curl -s -o /dev/null --max-time 15 -w '%{http_code}' "$GH_FACTORY_PROFILE_BASE/$GH_FACTORY_PROFILE_LOGIN" 2>/dev/null) || true
+    [ "$code" = 404 ] && why+=("public profile $GH_FACTORY_PROFILE_BASE/$GH_FACTORY_PROFILE_LOGIN is 404 (account flagged)")
   fi
 
   if [ "${#why[@]}" -gt 0 ]; then

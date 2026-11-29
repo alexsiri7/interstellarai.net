@@ -203,7 +203,11 @@ sweep_once() {
       '[.[].head.ref | select(startswith($p)) | ltrimstr($p) | select((tonumber? // 0) >= $ms)] | length' \
       <<<"$pulls") || return 1
     [ -n "$issue_label" ] || return 0
-    login=$(gh_factory_gh api user --jq .login) && [ -n "$login" ] || return 1
+    if gh_factory_app_mode; then
+      login="${GH_FACTORY_APP_SLUG}[bot]"
+    else
+      login=$(gh_factory_gh api user --jq .login) && [ -n "$login" ] || return 1
+    fi
     listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&labels=$issue_label&state=all&since=$since_iso&per_page=100") || return 1
     issues=$(jq -c --arg s "$since_iso" \
       '[.[] | select((has("pull_request") | not) and .created_at >= $s) | .number]' <<<"$listing") || return 1

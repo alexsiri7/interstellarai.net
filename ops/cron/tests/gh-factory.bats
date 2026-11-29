@@ -114,6 +114,7 @@ STUB
     gh_factory_probe
     [ "$GH_FACTORY_STATE" = ok ]
     [ "$GH_FACTORY_LOGIN" = "alex-siri-ltd-factory[bot]" ]
+    [ "$GH_FACTORY_PROFILE_LOGIN" = alexsiri7 ]
     grep -q '^mint --owner alexsiri7$' "$ARGV"
     grep -q '^gh api rate_limit HOME=' "$ARGV"
     ! grep -q 'api user' "$ARGV"
@@ -487,6 +488,19 @@ load_check() {
     [ "$(wc -l < "$NTFY_SENT")" -eq 1 ]        # second consecutive tick: alerts
     grep -q 'factory launches held: GitHub identity blocked | alexsiri7-factory, as archon: GraphQL limit 0' "$NTFY_SENT"
     ! grep -q '^gh auth switch' "$ARGV"
+}
+
+@test "check_gh_factory: App mode's blocked alert checks the owner's profile and the minter, not gh's stored account (R2)" {
+    load_check
+    app_mode
+    export STUB_PROFILE_CODE=404
+    run check_gh_factory
+    [ ! -e "$NTFY_SENT" ]                     # first held tick: no alert yet
+    run check_gh_factory
+    [ "$(wc -l < "$NTFY_SENT")" -eq 1 ]        # second consecutive tick: alerts
+    grep -q "Check: sudo -n -u archon env HOME=$T/ah $T/bin/mint --owner \"alexsiri7\"; https://github.com/alexsiri7 (404 = flagged" "$NTFY_SENT"
+    ! grep -q 'gh api rate_limit' "$NTFY_SENT"
+    ! grep -q 'https://github.com/alex-siri-ltd-factory\[bot\]' "$NTFY_SENT"
 }
 
 @test "pipeline-health runs check_gh_factory every tick" {

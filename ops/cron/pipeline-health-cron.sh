@@ -3698,8 +3698,17 @@ check_gh_factory() {
     log "gh-factory: held — confirming next tick before alerting"
     return 0
   fi
+  local check_hint
+  if [ -n "${GH_FACTORY_APP_SLUG:-}" ]; then
+    # App mode: the probe mints an installation token, not gh's stored
+    # account, and the bot has no profile page — see gh-factory.sh's
+    # GH_FACTORY_PROFILE_LOGIN (the owner's, here).
+    check_hint="Check: sudo -n -u archon env HOME=$GH_FACTORY_HOME $GH_FACTORY_APP_MINT --owner \"$GH_FACTORY_OWNER_LOGIN\"; https://github.com/${GH_FACTORY_PROFILE_LOGIN:-} (404 = flagged: contact GitHub support)."
+  else
+    check_hint="Check: sudo -n -u archon env HOME=$GH_FACTORY_HOME gh api rate_limit; https://github.com/${GH_FACTORY_LOGIN:-} (404 = flagged: contact GitHub support)."
+  fi
   if notify_checked "factory launches held: GitHub identity blocked" \
-    "$(gh_factory_who): $GH_FACTORY_DETAIL. Factory runs cannot open PRs; issue-pickup holds launches until this clears. Check: sudo -n -u archon env HOME=$GH_FACTORY_HOME gh api rate_limit; https://github.com/${GH_FACTORY_LOGIN:-} (404 = flagged: contact GitHub support). To stop the other crons too: ARCHON_RUN_AS=drain in ~/.config/archon-cron/run-as." \
+    "$(gh_factory_who): $GH_FACTORY_DETAIL. Factory runs cannot open PRs; issue-pickup holds launches until this clears. $check_hint To stop the other crons too: ARCHON_RUN_AS=drain in ~/.config/archon-cron/run-as." \
     urgent rotating_light; then
     touch "$marker"
   else
