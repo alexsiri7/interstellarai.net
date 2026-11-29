@@ -515,3 +515,17 @@ EOF
     [ ! -e "$held" ]
     ! grep -q '^Sweep held' "$HOME/ntfy" || false
 }
+
+@test "a run GitHub would not show between two same-node failures still holds" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    archon_outcome ok
+    rm -f "$HOME/lachesis-calls"
+    GH_FAIL=1 run "$SCRIPT"
+    [ "$(report | jq -r .outcome)" = failed ]
+    [ "$(cat "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security")" = fix-failures ]
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    [ -f "$held" ]
+}

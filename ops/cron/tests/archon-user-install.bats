@@ -365,3 +365,13 @@ shipped_workflows() {
     run shipped_workflows
     [[ "$output" == *"$T/wf/x.yaml already done"* ]]
 }
+
+@test "step 5: a shipped workflow is never written through a symlink" {
+    mkdir -p "$T/wf"
+    echo 'name: outside' > "$T/outside"
+    ln -s "$T/outside" "$T/wf/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"$T/wf/x.yaml is a symlink — not writing through it as root"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+    [ "$(cat "$T/outside")" = 'name: outside' ]
+}
