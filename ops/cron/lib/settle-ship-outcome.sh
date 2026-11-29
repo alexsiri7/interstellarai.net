@@ -79,10 +79,11 @@
 # off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
 # one other repository of the same owner that Lachesis has registered files
 # the fix there (or links the open issue there that already tracks it) and
-# closes this issue as tracked there. Never on an owner-only blocker, an
-# owner-held secret, a same-repo issue or PR still open, a pipeline-health
-# issue or under --recheck, and once per issue; an unregistered target, or any
-# failure on the way, asks the owner as before.
+# closes this issue as tracked there. Never on a stop whose own work waits on
+# a change there (a dependency, not a fix that lives there), an owner-only
+# blocker, an owner-held secret, a same-repo issue or PR still open, a
+# pipeline-health issue or under --recheck, and once per issue; an
+# unregistered target, or any failure on the way, asks the owner as before.
 #
 # With pickup on, a question on a security finding (label `security` or a
 # `[Security]` title) is asked only when the verdict carries `Impact:` (saying
@@ -366,30 +367,40 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
 # (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
 # repository" (#315), and this project's triage policy's "belongs in owner/repo".
-FIX_ELSEWHERE_RE='(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+# A bare "another repository" is not enough: a blocker can live there too.
+FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+# A verdict whose own work waits on another repository's change: "blocked on
+# owner/repo#N", "depends on owner/repo#N", "a change there must land first".
+# This issue still owes work, so it is a dependency, not tracked there.
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
 
+# outcome.ts's plan-level stop: planning stopped on a call it would not make.
+PLAN_STOP='Not done: planning stopped on calls only a person can make'
+
+# scope_stop — true when the verdict is a blocked or plan-level stop, the two
+# a scope call (land it here, fix elsewhere) can answer.
+scope_stop() {
+  [[ "$verdict" == "$VERDICT_BLOCKED"* || "$verdict" == "$PLAN_STOP"* ]]
+}
+
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
-  case "$verdict" in
-    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
-    *) return 1 ;;
-  esac
+  scope_stop || return 1
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
 }
 
 # fix_elsewhere_target — prints the repository a blocked or plan-level stop
 # says the fix belongs in, lowercased, and is true, when its prose says so and
-# names exactly one other repository of this repository's owner.
+# names exactly one other repository of this repository's owner, and does not
+# say this issue's own work waits on a change there.
 fix_elsewhere_target() {
-  case "$verdict" in
-    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
-    *) return 1 ;;
-  esac
+  scope_stop || return 1
   grep -qiE "$FIX_ELSEWHERE_RE" <<<"$verdict_block" || return 1
+  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$verdict_block" && return 1
   local -a named
   mapfile -t named < <(grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$verdict_block" \
     | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
@@ -404,10 +415,7 @@ fix_elsewhere_target() {
 # "owner/repo#N" mentions are excluded when it is built), so this never fires
 # on a real dependency in another repository.
 plan_split_stop() {
-  case "$verdict" in
-    "Not done: planning stopped on calls only a person can make"*) ;;
-    *) return 1 ;;
-  esac
+  [[ "$verdict" == "$PLAN_STOP"* ]] || return 1
   grep -qiE "$PLAN_SPLIT_RE" <<<"$verdict_block" || return 1
   lookup_ref_kinds
   local ref
@@ -790,8 +798,6 @@ ${problem}
 ## The fix, as the run there found it
 
 ${fix}
-
-$repo#$issue is closed as tracked here.
 
 <!-- archon-tracked-from: $repo#$issue -->
 <!-- lachesis:automated -->" 2>/dev/null); then
