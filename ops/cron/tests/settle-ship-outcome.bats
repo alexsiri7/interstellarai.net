@@ -98,6 +98,9 @@ STUB
     RUN_LOG="$T/run.log"
     # trust.sh: no Doppler call, default TRUSTED_AUTHORS.
     export NTFY_TOPIC=test ARCHON_CRON_TRUST_FILE=/nonexistent
+    # Lachesis unreachable unless a test stubs it: list_repos (#370) runs
+    # pickup on or off, and must never reach Doppler or Lachesis.
+    export LACHESIS_CALL_CMD="$T/no-such-lachesis"
 }
 
 teardown() {
@@ -723,15 +726,28 @@ Parked as archon:skipped. Remove the label and add archon:queued to run it again
 lachesis_on() {
     export LACHESIS_FLAG_TEST=1 LACHESIS_PICKUP_FLAG="$T/lachesis-pickup"
     echo 'LACHESIS_PICKUP=on' > "$LACHESIS_PICKUP_FLAG"
+    lachesis_stub
+}
+
+# lachesis_stub — a Lachesis that answers, pickup on or off. list_repos prints
+# the $LACHESIS_REPOS fixture (see lachesis_registers), or fails with
+# LACHESIS_LIST_RC.
+lachesis_stub() {
     cat > "$T/bin/lachesis" <<'STUB'
 #!/usr/bin/env bash
 printf '%s %s\n' "$1" "${2:-}" >> "$LACHESIS_ARGV"
+[ "$1" = list_repos ] && { cat "$LACHESIS_REPOS" 2>/dev/null; exit "${LACHESIS_LIST_RC:-0}"; }
 [ "$1" = add_dependency ] && exit "${LACHESIS_DEPEND_RC:-0}"
 exit "${LACHESIS_RC:-0}"
 STUB
     chmod +x "$T/bin/lachesis"
-    export LACHESIS_CALL_CMD="$T/bin/lachesis" LACHESIS_ARGV="$T/lachesis-argv"
+    export LACHESIS_CALL_CMD="$T/bin/lachesis" LACHESIS_ARGV="$T/lachesis-argv" LACHESIS_REPOS="$T/lachesis-repos"
     : > "$LACHESIS_ARGV"
+}
+
+# lachesis_registers <owner/repo>... — the repos list_repos lists.
+lachesis_registers() {
+    jq -nc '[$ARGS.positional[] | {repo_name: .}]' --args "$@" > "$LACHESIS_REPOS"
 }
 
 @test "lachesis pickup off: an unconfirmed verdict parks exactly as before, asking nothing" {
@@ -2808,4 +2824,185 @@ assert_landed_here() {
 
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [ "$(gh_calls 'issue create')" -eq 0 ]
+}
+
+# ── Fix tracked in another registered repository (#370) ─────────────────────
+
+# The verdict cosmic-match#477's second run stopped on (2026-11-27).
+fix_elsewhere_verdict() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on The actionable fix (escaping player-supplied message/title before embedding in GitHub issue Markdown) lives entirely in a different repository, alexsiri7/interstellarai.net (workers/feedback/src/index.ts), which has its own owner/deploy. The issue thread's own deepest investigation (2026-11-25) raised an explicit, still-unanswered question to the owner about whether the factory should open an issue/PR there or the owner will make the change directly; no tracking item exists yet in that repo to cite, and no genuine human owner decision has been made (all thread comments are lachesis:automated).. Issue #477 (SEC-09) describes a real, now-confirmed defect — player feedback message/title text is embedded unescaped in public GitHub issue Markdown — but the entire vulnerable surface (escapeMd() not applied to message/title) lives in a separate repository, alexsiri7/interstellarai.net (workers/feedback/src/index.ts), not in cosmic-match. This repo's own feedback client (lib/services/feedback_worker_client.dart) is plain JSON encoding with no templating and already matches the suggested fix's constraints. Routed BLOCKED on that cross-repo owner decision. Full evidence in triage.md.
+Report: /x/triage.md
+LOG
+    fixture title-477 'SEC-09: feedback text is embedded unescaped'
+    fixture body-477 'Player feedback message/title is embedded unescaped.
+<!-- archon-split-from: 3 -->'
+    # shellcheck disable=SC2016
+    fixture ref-477 '{"state":"open","labels":[{"name":"bug"},{"name":"Security"}]}'
+}
+
+# The tier-3 verdict #315 stopped on (2026-11-25): its fix is in alexsiri7/lachesis.
+lachesis_fix_verdict() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on The remaining outcome (change Lachesis's fault classifier so an allow_auto_merge refusal on a private repo with a working merge fallback is recorded as known, not a fault, per the owner's 2026-11-17 comment extended to impackto-ops on 2026-11-23) requires a code change in the separate alexsiri7/lachesis repository, where no code in this checkout implements fault classification or repo registration (confirmed by grep), and no open issue or PR there tracks this specific ask (confirmed by search and a full open-issue/open-PR listing). This repository's own part of the outcome (onboarding vlc-subtitle-sync and impackto-ops onto the existing merge fallback) is already delivered via merged #327 and #333.. Issue #315 is BLOCKED: its in-repo acceptance is already delivered via merged #327/#333, but the owner's 2026-11-17 replacement scope can only be implemented in the separate alexsiri7/lachesis repository, which has no open issue or PR tracking it. Full evidence in triage.md.
+Report: /x/triage.md
+LOG
+    fixture ref-315 '{"state":"open","labels":[{"name":"factory-gap"}]}'
+    ref 327 merged-pr
+    ref 333 merged-pr
+}
+
+assert_tracked_elsewhere() {  # <issue> <target#N>
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close $1 --repo alexsiri7/testproj --reason not planned --comment" "$GH_ARGV"
+    grep -q -- "Closed as archon:done: tracked in $2\." "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-tracked-elsewhere: $2 -->" "$GH_ARGV"
+    grep -q -- "issue edit $1 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:done" "$GH_ARGV"
+    grep -q -- "issue edit $1 --repo alexsiri7/testproj --add-label factory-closed" "$GH_ARGV"
+    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+}
+
+@test "fix elsewhere: the real cosmic-match#477 verdict files the fix in the registered repo and closes as tracked there" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
+    fix_elsewhere_verdict
+
+    run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
+    grep -q -- "^label create security --repo alexsiri7/interstellarai.net" "$GH_ARGV"
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (#370)" "$GH_ARGV"
+    grep -qx -- "Player feedback message/title is embedded unescaped." "$GH_ARGV"
+    grep -q -- "^Not done: blocked on The actionable fix (escaping" "$GH_ARGV"
+    grep -qx -- "<!-- archon-tracked-from: alexsiri7/testproj#477 -->" "$GH_ARGV"
+    [ "$(gh_calls 'archon-split-from')" -eq 0 ]
+    grep -qx -- "list_repos {}" "$LACHESIS_ARGV"
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#99"))'
+}
+
+@test "fix elsewhere: the real #315 verdict, tier 3, files in alexsiri7/lachesis with no security label, pickup on or off" {
+    for pickup in on off; do
+        : > "$GH_ARGV"
+        if [ "$pickup" = on ]; then lachesis_on; else rm -f "$T/lachesis-pickup"; lachesis_stub; fi
+        lachesis_registers alexsiri7/lachesis
+        lachesis_fix_verdict
+        GH_CREATE_NUM=12 run "$SCRIPT" testproj 315 "$RUN_LOG"
+
+        assert_tracked_elsewhere 315 alexsiri7/lachesis#12
+        grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
+        [ "$(gh_calls 'label create security')" -eq 0 ]
+        [ "$(gh_calls '--label security')" -eq 0 ]
+    done
+    [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
+}
+
+@test "fix elsewhere: an open issue there already tracking it is linked, not filed again" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net
+    for how in named back-link; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        fix_elsewhere_verdict
+        if [ "$how" = named ]; then
+            sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 tracks it/' "$RUN_LOG"
+            ref 369 open-issue
+            want=369
+        else
+            rm -f "$T/fixtures/ref-369"
+            fixture issue-list '[{"number":380,"body":"From alexsiri7/testproj#4770"},{"number":375,"body":"Escape feedback (from Alexsiri7/TestProj#477)."},{"number":376,"body":"see alexsiri7/testproj#477"}]'
+            want=375
+        fi
+
+        run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+        assert_tracked_elsewhere 477 "alexsiri7/interstellarai.net#$want"
+        [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $how filed"; return 1; }
+        [ "$(gh_calls 'label create security')" -eq 0 ]
+    done
+}
+
+@test "fix elsewhere not taken: each failing check parks and asks the owner, filing nothing" {
+    lachesis_on
+    for case in unregistered list-fails two-repos marker owner-only secret open-ref health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails create-fails; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
+        fix_elsewhere_verdict
+        unset LACHESIS_LIST_RC GH_CREATE_RC
+        case "$case" in
+            unregistered) lachesis_registers alexsiri7/lachesis ;;
+            list-fails) export LACHESIS_LIST_RC=2 ;;
+            two-repos) sed -i '1s/which has its own owner/which, with alexsiri7\/lachesis, has its own owner/' "$RUN_LOG" ;;
+            marker) fixture comments-477 '<!-- archon-settle-tracked-elsewhere: alexsiri7/interstellarai.net#99 -->' ;;
+            owner-only) sed -i '1s/which has its own owner\/deploy/and only the owner can merge a change there/' "$RUN_LOG" ;;
+            secret) sed -i '1s/which has its own owner\/deploy/which needs the owner to set FEEDBACK_API_TOKEN as a Worker secret/' "$RUN_LOG" ;;
+            open-ref) sed -i '1s/no tracking item exists yet/#46 must land first and no tracking item exists yet/' "$RUN_LOG"; ref 46 open-issue ;;
+            health) fixture body-477 'Auto-filed by `pipeline-health-cron.sh`' ;;
+            labels-unreadable) rm -f "$T/fixtures/ref-477" ;;
+            no-delivery-needed) sed -i '1s/^Not done: blocked on /No delivery needed: /' "$RUN_LOG" ;;
+            two-open-targets) sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 and alexsiri7\/interstellarai.net#370 track it/' "$RUN_LOG"
+                              ref 369 open-issue; ref 370 open-issue ;;
+            target-lookup-fails) sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 tracks it/' "$RUN_LOG" ;;
+            create-fails) export GH_CREATE_RC=1 ;;
+        esac
+
+        run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'archon-settle-tracked-elsewhere: alexsiri7/interstellarai.net#99 -->$')" -eq 0 ] \
+            || [ "$case" = marker ] || { echo "case $case took"; return 1; }
+        [ "$(gh_calls 'issue close')" -eq 0 ] || { echo "case $case closed"; return 1; }
+        [ "$case" = create-fails ] || [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $case filed"; return 1; }
+        assert_parked 477
+        grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
+@test "fix elsewhere: a close that fails after filing exits 1; the next settle links the filed issue" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net
+    fix_elsewhere_verdict
+
+    GH_CLOSE_RC=1 run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
+    [[ "$output" == *"#477 — tracked in alexsiri7/interstellarai.net#99, but the close failed; left in progress, the next settle links it again"* ]]
+
+    : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+    fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
+
+    run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+}
+
+# The #259 stop names the separate alexsiri7/Archon repository too: land it
+# here still answers it first, registered or not.
+@test "fix elsewhere: a stop on where to land is still answered land it here" {
+    lachesis_on
+    lachesis_registers alexsiri7/archon
+    land_here_verdict
+    ref 212 closed-issue
+
+    run "$SCRIPT" testproj 259 "$RUN_LOG"
+
+    assert_landed_here
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+}
+
+# Not registered, so not taken: the closed precedent it cites must not close it either.
+@test "fix elsewhere: a verdict citing a closed precedent is never closed as matching it" {
+    lachesis_on
+    fix_elsewhere_verdict
+    sed -i '1s/Routed BLOCKED/Same as precedent issue #212, a false positive. Routed BLOCKED/' "$RUN_LOG"
+    ref 212 closed-issue
+
+    run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    assert_parked 477
 }

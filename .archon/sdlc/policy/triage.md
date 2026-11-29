@@ -33,9 +33,13 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     land in a shared repository the run has not checked out (the SDLC pack in
     alexsiri7/Archon, another project), route it as work for this repository and say
     so in the assessment. Never `BLOCKED` on where to land. `BLOCKED` on another
-    repository only when nothing here can deliver the outcome, naming its issue as
-    `owner/repo#N`. (Owner's comment on #259, 2026-11-07 — the same decision the
-    opening paragraph cites by #259's 2026-11-08 close date.)
+    repository only when nothing here can deliver the outcome: say the fix belongs in
+    `owner/repo`, and name its issue as `owner/repo#N` when one already tracks it.
+    (Owner's comment on #259, 2026-11-07 — the same decision the opening paragraph
+    cites by #259's 2026-11-08 close date.) When that repository is registered with
+    Lachesis, `ops/cron/lib/settle-ship-outcome.sh` files the fix there (or links the
+    issue that tracks it) and closes this item as tracked there (#370); otherwise the
+    owner is asked.
   - *Split off a blocked part.* When an item bundles an outcome deliverable now with
     one that waits on an open issue in this repository, declare `BLOCKED` with
     `blocked_reason` exactly
