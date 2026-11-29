@@ -123,6 +123,18 @@ lachesis_note() {
   lachesis_call add_note "$args" >/dev/null
 }
 
+# lachesis_registered <owner/repo> — true only when Lachesis list_repos lists
+# the repository (case-insensitive). Any failure is false, so the caller asks
+# the owner instead. FastMCP returns the list either as one JSON array or as
+# one JSON object per row, joined; both are read.
+lachesis_registered() {
+  local out
+  out=$(lachesis_call list_repos '{}' 2>/dev/null) || return 1
+  jq -se --arg r "${1,,}" \
+    'any(.[] | (if type == "array" then .[] else . end) | .repo_name? // empty;
+         ascii_downcase == $r)' <<<"$out" >/dev/null 2>&1
+}
+
 # lachesis_depend <project> <issue> <blocker> — record #<blocker> as blocking
 # #<issue> (add_dependency, a native GitHub blocked_by link), so next_issue
 # passes over #<issue> until #<blocker> closes. True when recorded.

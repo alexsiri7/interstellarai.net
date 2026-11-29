@@ -75,7 +75,14 @@
 # run again; a plan-level stop naming a part that waits on another open issue
 # is released to run again so its triage splits it off in turn. Each is
 # commented on the issue, asks nothing, is taken once per issue, and never on
-# tier 3 or a pipeline-health issue.
+# tier 3 or a pipeline-health issue. A fourth follows them (#370), pickup on or
+# off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
+# one other repository of the same owner that Lachesis has registered files
+# the fix there (or links the open issue there that already tracks it) and
+# closes this issue as tracked there. Never on an owner-only blocker, an
+# owner-held secret, a same-repo issue or PR still open, a pipeline-health
+# issue or under --recheck, and once per issue; an unregistered target, or any
+# failure on the way, asks the owner as before.
 #
 # With pickup on, a question on a security finding (label `security` or a
 # `[Security]` title) is asked only when the verdict carries `Impact:` (saying
@@ -352,8 +359,14 @@ lookup_ref_kinds() {
 SPLIT_RE="^${VERDICT_BLOCKED}"'a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
 # A stop on where the change should land: here or in a shared repository.
 LAND_HERE_RE='(whether|where) to land|land(ing)? it (there|here|locally|upstream)'
-# A ref to another repository's issue: a real dependency on its work.
+# A ref to another repository's issue: a real dependency on its work, unless
+# the verdict says the fix belongs there (#370, settle_tracked_elsewhere).
 CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
+# A verdict saying the fix lives in another repository, as the real ones put
+# it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
+# (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
+# repository" (#315), and this project's triage policy's "belongs in owner/repo".
+FIX_ELSEWHERE_RE='(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
@@ -366,6 +379,23 @@ land_here_stop() {
     *) return 1 ;;
   esac
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
+}
+
+# fix_elsewhere_target — prints the repository a blocked or plan-level stop
+# says the fix belongs in, lowercased, and is true, when its prose says so and
+# names exactly one other repository of this repository's owner.
+fix_elsewhere_target() {
+  case "$verdict" in
+    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
+    *) return 1 ;;
+  esac
+  grep -qiE "$FIX_ELSEWHERE_RE" <<<"$verdict_block" || return 1
+  local -a named
+  mapfile -t named < <(grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$verdict_block" \
+    | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
+    | grep -vxF "${repo,,}" | awk '!seen[$0]++')
+  [ "${#named[@]}" -eq 1 ] || return 1
+  echo "${named[0]}"
 }
 
 # plan_split_stop — true when a plan-level stop (outcome.ts's catch-all, not
@@ -438,7 +468,7 @@ esac
 if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # A judgment close (precedent, spec, feedback) is vetoed on tier 3, on a
   # verdict that leaves what the project should be to the owner, on a scope
-  # call (#270), and on an owner-only blocker (#320): closing it is itself a
+  # call (#270, #370), and on an owner-only blocker (#320): closing it is itself a
   # judgment call the factory would take with no question asked, exactly what
   # asking with no default (below) exists to avoid. The #259 stop cites
   # "precedent issue #212" for where its fix once landed, and closed #212
@@ -447,7 +477,7 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   [ "$tier" = 3 ] && fc_judge=0
   [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
-  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop; } && fc_judge=0
+  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop || fix_elsewhere_target >/dev/null; } && fc_judge=0
 
   # self-resolved: an alert pipeline-health filed whose condition is false now
   # (the one close a health-filed issue gets, #107: its verdict's refs are
@@ -685,11 +715,112 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# settle_tracked_elsewhere — when the verdict says the fix belongs in another
+# repository Lachesis has registered (#370), files it there, or links the open
+# issue there that already tracks it, and closes this issue as tracked there,
+# asking nothing; exits 0. Returns, for the owner's question below, when any
+# check does not hold or a GitHub call fails. Tier 3 does not stop it: filing
+# elsewhere takes no dangerous action, and the target's own settle applies its
+# tiers to the fix. The filed issue carries archon-tracked-from, so a close
+# that fails exits 1 and the next settle links that issue instead of filing
+# it again.
+settle_tracked_elsewhere() {
+  local target security state list num="" how n url problem fix
+  local -a named_nums open_nums=() labels=()
+  target=$(fix_elsewhere_target) || return 0
+  [ "$owner_blocked" = 1 ] && return 0
+  { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
+      || severity_owner_secret_sentence "$verdict_block"; } && return 0
+  comments_carry '<!-- archon-settle-tracked-elsewhere: ' && return 0
+  lookup_ref_kinds
+  for n in "${refs[@]}"; do
+    case "${kind[$n]:-}" in open-issue|pr) return 0 ;; esac
+  done
+  if ! lachesis_registered "$target"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — the fix belongs in $target, which is not registered with Lachesis (or Lachesis could not say); asking the owner"
+    return 0
+  fi
+  security=$(gh api "repos/$repo/issues/$issue" \
+    --jq 'any(.labels[]?; .name | ascii_downcase == "security")' 2>/dev/null)
+  if [ "$security" != true ] && [ "$security" != false ]; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its labels; not filed in $target"
+    return 0
+  fi
+
+  mapfile -t named_nums < <(grep -oiE "${target//./\\.}#[0-9]+" <<<"$verdict_block" \
+    | grep -oE '[0-9]+$' | awk '!seen[$0]++')
+  for n in "${named_nums[@]}"; do
+    if ! state=$(gh api "repos/$target/issues/$n" --jq 'if .pull_request then "pr" else .state end' 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not look up $target#$n; not filed there"
+      return 0
+    fi
+    [ "$state" = open ] && open_nums+=("$n")
+  done
+  [ "${#open_nums[@]}" -gt 1 ] && return 0
+  if [ "${#open_nums[@]}" -eq 1 ]; then
+    num=${open_nums[0]} how="the verdict names $target#$num, which is open"
+  else
+    if ! list=$(gh issue list --repo "$target" --state open --limit 500 --json number,body 2>/dev/null) \
+        || ! num=$(jq -r --arg l "${repo,,}#$issue" '[.[] | select((.body // "") | ascii_downcase
+                     | any(scan("[a-z0-9_.-]+/[a-z0-9_.-]+#[0-9]+"); . == $l)) | .number] | min // empty' \
+                     <<<"$list" 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not list $target's open issues to check for one already tracking it; not filed there"
+      return 0
+    fi
+    [ -n "$num" ] && how="$target#$num, which is open, links back to $repo#$issue"
+  fi
+
+  if [ -z "$num" ]; then
+    if [ "$security" = true ]; then
+      gh label create security --repo "$target" --color B60205 --description "Security finding" >/dev/null 2>&1 || true
+      labels=(--label security)
+    fi
+    problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
+    fix=$verdict_block
+    [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
+    [ "${#fix}" -gt 8000 ] && fix="${fix:0:8000}…"
+    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue (#370): the run there found that the fix belongs in this repository.
+
+## Problem (from $repo#$issue)
+
+**${title}**
+
+${problem}
+
+## The fix, as the run there found it
+
+${fix}
+
+$repo#$issue is closed as tracked here.
+
+<!-- archon-tracked-from: $repo#$issue -->
+<!-- lachesis:automated -->" 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not file the fix in $target; asking the owner"
+      return 0
+    fi
+    num=${url##*/}
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — filing in $target printed no issue number; asking the owner"
+      return 0
+    fi
+    how="filed there as $target#$num"
+  fi
+
+  close_detail="Reason: the fix belongs in $target, which Lachesis has registered; $how. Decided without asking (#370)."
+  act_marker="<!-- archon-settle-tracked-elsewhere: $target#$num -->"
+  lachesis_pickup_enabled \
+    && act_note="Closed #$issue as tracked in $target#$num, where its fix belongs. Taken without asking (#370)."
+  close_as_done "tracked in $target#$num" --reason "not planned"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — tracked in $target#$num, but the close failed; left in progress, the next settle links it again"
+  exit 1
+}
+
 if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_split
   settle_land_here
   settle_plan_split
 fi
+[ "$health_filed" = 0 ] && settle_tracked_elsewhere
 
 stale_note=""
 # An owner-only blocker is not released with pickup on (#320): it is asked with
