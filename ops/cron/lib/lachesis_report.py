@@ -367,6 +367,10 @@ def finished_runs(db: str, since: str) -> list[dict[str, Any]]:
                 tokens_in += used_in
                 tokens_out += used_out
                 model = (event.get("model_usage") or {}).get("resolved")
+                # Lachesis tells an Antigravity model by its prefix (route_run, #358);
+                # Archon records the agy model id bare, with the provider beside it.
+                if model and event.get("provider") == "antigravity":
+                    model = f"antigravity/{model}"
                 if model:
                     by_model[model] = by_model.get(model, 0) + used_in + used_out
             result.append(

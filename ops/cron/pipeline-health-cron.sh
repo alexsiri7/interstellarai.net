@@ -155,6 +155,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
+# shellcheck source=lib/antigravity.sh
+source "$SCRIPT_DIR/lib/antigravity.sh"
 # NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
 # ask again. Fail loud if unset. CLAUDE_ACCOUNTS there overrides claude-auth's
 # default.
@@ -3953,6 +3955,7 @@ check_archon_update
 check_restore_test
 check_cron_heartbeats
 check_claude_auth
+antigravity_daily
 check_gh_factory
 check_lachesis_next_issue
 check_doppler_token

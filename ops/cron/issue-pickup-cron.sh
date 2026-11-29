@@ -818,6 +818,9 @@ fire_ship() {
   fi
   local -a ship_input=()
   [ -n "$target" ] && ship_input=(--input "$target")
+  # The routed model's tier bindings, when Lachesis named Antigravity
+  # (lib/quota-pause.sh, lib/antigravity.sh); none for Claude.
+  ship_input+=("${QUOTA_MODEL_ARGS[@]}")
 
   log "$project: picking up issue #$issue"
   # Lachesis pickup: no queue label to remove, and archon:in-progress is what

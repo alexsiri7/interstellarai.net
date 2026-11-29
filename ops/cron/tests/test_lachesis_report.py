@@ -286,6 +286,28 @@ class UsageTest(unittest.TestCase):
             },
         )
 
+    def test_an_antigravity_run_is_named_with_its_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = self._db(d)
+            conn = sqlite3.connect(path)
+            conn.execute(
+                "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', ?)",
+                (
+                    json.dumps(
+                        {
+                            "tokens": {"input": 1000, "output": 100},
+                            "model_usage": {"resolved": "gemini-3.8-flash-low"},
+                            "provider": "antigravity",
+                        }
+                    ),
+                ),
+            )
+            conn.commit()
+            conn.close()
+            [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
+        self.assertEqual(run["model"], "antigravity/gemini-3.8-flash-low")
+        self.assertEqual(run["tokens_in"], 1105)
+
     def test_a_run_naming_no_number_is_skipped(self) -> None:
         run = {"workflow_name": "archon-security-audit", "user_message": "audit everything",
                "repo": "alexsiri7/kith", "model": "m", "tokens_in": 1, "tokens_out": 1}
