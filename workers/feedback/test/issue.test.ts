@@ -51,6 +51,7 @@ test("the title neutralises mentions, closing keywords, Markdown and HTML", () =
     ["closes: alexsiri7/cosmic-match#2", "Bug: alexsiri7/cosmic-match#2"],
     ["Fixes Fixes #1 #2 crash", "Bug: #1 #2 crash"],
     ["closes closes alexsiri7/x#3 #4", "Bug: alexsiri7/x#3 #4"],
+    ["Fixes Fixes Fixes #1 crash", "Bug: #1 crash"],
     ["Fix the crash", "Bug: Fix the crash"],
     ["![x](https://evil.example/p.png) [click](https://evil.example)", "Bug: x click"],
     ["<b>bold</b> `code` **strong**", "Bug: bold code strong"],
