@@ -134,15 +134,46 @@ STUB
     ! grep -q 'auth switch' "$ARGV"
 }
 
-@test "App mode: an App not installed on the owner is blocked with the reason; another mint failure is unknown" {
+@test "App mode: an App not installed on the owner is blocked with the reason" {
     app_mode
     export STUB_MINT_FAIL="factory-gh-token: the App is not installed on 'alexsiri7' (install it: …)"
     gh_factory_probe || true
     [ "$GH_FACTORY_STATE" = blocked ]
-    [[ "$GH_FACTORY_DETAIL" == *"not installed on alexsiri7"* ]]
-    export STUB_MINT_FAIL="curl: (6) Could not resolve host"
+    [[ "$GH_FACTORY_DETAIL" == *"is not installed on 'alexsiri7'"* ]]
+}
+
+@test "App mode: any way factory-gh-token can die is blocked, not just \"not installed\"" {
+    # A missing/unreadable key.pem, a bad signature, an owner dropped from
+    # the allow-list, a failed mint request, a network blip inside the mint
+    # script itself, ... every one is as durable a credential break as "not
+    # installed on" and needs the same alerted state, not the "unknown"
+    # bucket a probe that cannot even run is left in below (review R2).
+    app_mode
+    for msg in \
+        "factory-gh-token: no /home/archon/.config/factory-gh-app/key.pem (run ops/host/factory-gh-app/setup)" \
+        "factory-gh-token: could not sign with /home/archon/.config/factory-gh-app/key.pem" \
+        "factory-gh-token: owner 'alexsiri7' is not in FACTORY_APP_OWNERS ()" \
+        "curl: (6) Could not resolve host"
+    do
+        export STUB_MINT_FAIL="$msg"
+        gh_factory_probe || true
+        [ "$GH_FACTORY_STATE" = blocked ]
+        [[ "$GH_FACTORY_DETAIL" == *"${msg#factory-gh-token: }"* ]]
+    done
+}
+
+@test "App mode: a probe-mechanism failure (sudo refusing to run anything) stays unknown" {
+    app_mode
+    cat > "$T/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "$ARGV"
+echo "sudo: a password is required" >&2
+exit 1
+STUB
+    chmod +x "$T/bin/sudo"
     gh_factory_probe || true
     [ "$GH_FACTORY_STATE" = unknown ]
+    ! grep -q '^mint' "$ARGV"
 }
 
 @test "App switched off (or no app.env): the stored gh account is probed as before" {
@@ -155,6 +186,16 @@ STUB
     gh_factory_probe
     [ "$GH_FACTORY_LOGIN" = alexsiri7-factory ]
     ! grep -q '^mint' "$ARGV"
+}
+
+@test "gh_factory_creator_login: the bot's [bot] login in App mode, gh's own account otherwise" {
+    [ "$(gh_factory_creator_login)" = alexsiri7-factory ]
+    grep -q '^gh api user' "$ARGV"
+
+    : > "$ARGV"
+    app_mode
+    [ "$(gh_factory_creator_login)" = "alex-siri-ltd-factory[bot]" ]
+    ! grep -q 'api user' "$ARGV"
 }
 
 @test "asiri mode probes the owner's gh directly; archon and drain go through sudo -u archon with archon's HOME" {

@@ -114,15 +114,25 @@ _gh_factory_rate_limit() {
 gh_factory_probe() {
   GH_FACTORY_STATE=unknown GH_FACTORY_LOGIN="" GH_FACTORY_GRAPHQL="" GH_FACTORY_DETAIL="" GH_FACTORY_APP_SLUG=""
   GH_FACTORY_PROFILE_LOGIN=""
-  local rl gl gr greset cl code
+  local rl gl gr greset cl code rc
   local -a why=()
   gh_factory_app_mode || true
   [ -n "$GH_FACTORY_APP_SLUG" ] && GH_FACTORY_PROFILE_LOGIN="$GH_FACTORY_OWNER_LOGIN"
-  if ! rl=$(_gh_factory_rate_limit 2>&1); then
-    if [ -n "$GH_FACTORY_APP_SLUG" ] && grep -q "is not installed on" <<<"$rl"; then
-      # Archon fails every run whose installation token cannot be resolved.
+  rl=$(_gh_factory_rate_limit 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # _gh_factory_rate_limit's own subshell (`t=$(factory-gh-token ...) ||
+    # exit 3`) turns *any* nonzero exit from factory-gh-token into rc 3,
+    # whatever it died on: app not installed, a missing/unreadable key.pem,
+    # a bad signature, an owner not on the allow-list, a failed mint
+    # request, ... -- every one is a durable credential break the run
+    # cannot route around, the same class as "is not installed on" (the
+    # only message this used to recognize). A sudo/exec/timeout failure
+    # against the probe mechanism itself, or `gh api rate_limit` failing
+    # after a real mint, exits some other way and is left genuinely
+    # "unknown" below (interstellarai.net#362 review R2).
+    if [ -n "$GH_FACTORY_APP_SLUG" ] && [ "$rc" -eq 3 ]; then
       GH_FACTORY_STATE=blocked GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]"
-      GH_FACTORY_DETAIL="GitHub App $GH_FACTORY_APP_SLUG is not installed on $GH_FACTORY_OWNER_LOGIN: $(tail -n 1 <<<"$rl" | cut -c1-200)"
+      GH_FACTORY_DETAIL="factory-gh-token could not mint a token for $GH_FACTORY_OWNER_LOGIN: $(tail -n 1 <<<"$rl" | cut -c1-200)"
       return 1
     fi
     GH_FACTORY_DETAIL="gh api rate_limit failed: $(tail -n 1 <<<"$rl" | cut -c1-200)"
@@ -177,6 +187,20 @@ gh_factory_who() {
   local as=asiri
   gh_factory_as_archon && as="${ARCHON_AS_USER:-archon}"
   echo "${GH_FACTORY_LOGIN:-?}, as $as"
+}
+
+# gh_factory_creator_login — the login that identifies the factory's own
+# GitHub activity for a `creator=` filter: the bot's <slug>[bot] in App mode
+# (an installation token cannot read /user, and that is the identity issues
+# it files actually carry), else gh's own stored account, same as
+# gh_factory_probe's GH_FACTORY_LOGIN. Prints the login; fails with nothing
+# printed when it cannot be read (review R4).
+gh_factory_creator_login() {
+  if gh_factory_app_mode; then
+    printf '%s[bot]\n' "$GH_FACTORY_APP_SLUG"
+    return 0
+  fi
+  gh_factory_gh api user --jq .login
 }
 
 # gh_factory_hosts_mtime — when the factory gh's hosts.yml last changed, or "?".
