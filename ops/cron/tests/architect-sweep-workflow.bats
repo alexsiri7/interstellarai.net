@@ -52,9 +52,16 @@ validate() { cd "$TEST_TMP/proj" && PATH="$TEST_TMP/bin:$PATH" bash "$TEST_TMP/v
 # nodes <workflow file> — every node but validate, as written.
 nodes() { awk '/^  - id: /{cur=$3} /^  #/ || /^[^ ]/{cur=""} cur!="" && cur!="validate"' "$1"; }
 
-@test "every node but validate matches the archon-architect override installed here" {
+@test "every node but validate matches the checked-in archon-architect baseline" {
+    local baseline="$BATS_TEST_DIRNAME/fixtures/archon-architect.yaml"
+    [ -f "$baseline" ] || { echo "missing baseline fixture at $baseline — see its header for the sync procedure" >&2; return 1; }
+    [ "$(nodes "$WORKFLOW" | grep -c '^  - id: ')" -eq 6 ]
+    diff <(nodes "$baseline") <(nodes "$WORKFLOW")
+}
+
+@test "the installed archon-architect override, when present, matches the checked-in baseline" {
+    local baseline="$BATS_TEST_DIRNAME/fixtures/archon-architect.yaml"
     local live="$HOME/.archon/workflows/archon-architect.yaml"
     [ -f "$live" ] || skip "no archon-architect override installed at $live"
-    [ "$(nodes "$WORKFLOW" | grep -c '^  - id: ')" -eq 6 ]
-    diff <(nodes "$live") <(nodes "$WORKFLOW")
+    diff <(nodes "$live") <(nodes "$baseline")
 }
