@@ -3017,6 +3017,41 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'issue create')" -eq 0 ]
 }
 
+# A reason describes the fix in the same temporal words a dependency uses; only
+# this issue's own part waiting on it is a dependency.
+@test "fix elsewhere: a reason describing the fix with until or before is still tracked there" {
+    lachesis_on
+    local fix='Not done: blocked on the next_issue API: nothing in this repository can deliver the outcome; the fix belongs in `alexsiri7/lachesis`'
+    for verdict in \
+        "$fix, whose API must validate the payload before it can be stored, and alexsiri7/lachesis#445 already tracks it." \
+        "$fix, whose classifier records a fault until the merge fallback runs, and alexsiri7/lachesis#445 already tracks it." \
+        "$fix, and alexsiri7/lachesis#445 already tracks it. Until then the existing workaround stays."; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        lachesis_registers alexsiri7/lachesis
+        printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
+        fixture ref-50 '{"state":"open","labels":[]}'
+        ref 445 open-issue
+
+        run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+        echo "verdict: $verdict"
+        assert_tracked_elsewhere 50 alexsiri7/lachesis#445
+        [ "$(gh_calls 'issue create')" -eq 0 ]
+    done
+}
+
+# The dependency veto on judgment closes is #370's, so cross-repo only: a
+# same-repo change landing first still closes on its precedent (#259).
+@test "a same-repo land-first wording does not veto a precedent close" {
+    printf 'Not done: blocked on a change that must land first in this repo. Same as precedent issue #8, a false positive.\n' > "$RUN_LOG"
+    ref 8 closed-issue
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "Closed as archon:done: matches closed precedent #8" "$GH_ARGV"
+}
+
 @test "fix elsewhere: a close that fails after filing exits 1; the next settle links the filed issue" {
     lachesis_on
     lachesis_registers alexsiri7/interstellarai.net
