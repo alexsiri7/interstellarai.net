@@ -690,15 +690,6 @@ launched() {
     [ "$(tail -n 2 "$T/nohup-argv" | head -1)" = 44 ]
 }
 
-@test "fire_ship passes the routed model's tier flags to archon-ship (#358)" {
-    echo '["bug"]' > "$T/fixtures/labels-45"
-    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
-    ship_workflow() { echo archon-ship-block; }
-    QUOTA_MODEL_ARGS=(--model small=antigravity/gemini-3.8-flash-low --model large=antigravity/gemini-3.8-flash-low)
-    fire_ship testproj 45; launched
-    [ "$(tail -n 4 "$T/nohup-argv" | paste -sd ' ')" = "--model small=antigravity/gemini-3.8-flash-low --model large=antigravity/gemini-3.8-flash-low" ]
-}
-
 # The everyday path: the issue was queued on an earlier tick, so the search is
 # the only thing that can supply it — nothing to fall back on from this tick's
 # promotions. One candidate, so this asserts pickup happens, not pick order.

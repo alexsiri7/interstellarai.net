@@ -17,6 +17,7 @@ setup() {
     export GH_ISSUES="$TEST_TMP/gh-issues.json"
     export NTFY_SENTINEL="$TEST_TMP/ntfy"
     export ARCHON_CALLS="$TEST_TMP/archon-calls"
+    export ARCHON_DB="$TEST_TMP/missing.db"
     echo '[]' > "$GH_ISSUES"
     mkdir -p "$TEST_TMP/bin"
 
@@ -34,7 +35,9 @@ EOF
 echo "$*" >> "$ARCHON_CALLS"
 case "$1 $2" in
   "plugin list") [ -e "$(dirname "$0")/../plugin-installed" ] && echo "alexsiri7/Archon/plugins/provider-antigravity  provider" ;;
-  "plugin add") touch "$(dirname "$0")/../plugin-installed"; echo "Installed $3" ;;
+  "plugin add")
+    if [ -e "$(dirname "$0")/../plugin-add-fails" ]; then echo "error: requires archon >=0.15.0"; exit 1; fi
+    touch "$(dirname "$0")/../plugin-installed"; echo "Installed $3" ;;
 esac
 exit 0
 EOF
@@ -129,20 +132,69 @@ switch_on() { echo "ANTIGRAVITY=on" > "$ANTIGRAVITY_FLAG"; }
     run antigravity_daily
     grep -q "issue close 9" "$GH_CALLS"
     [ ! -f "$ANTIGRAVITY_STATE_DIR/login.failing" ]
+    [ ! -f "$ANTIGRAVITY_STATE_DIR/login.alerted" ]
+}
+
+@test "a login still failing on a later day comments on the open issue and alerts again" {
+    switch_on
+    mkdir -p "$ANTIGRAVITY_STATE_DIR"
+    date -d yesterday +%F > "$ANTIGRAVITY_STATE_DIR/login.alerted"
+    printf '[{"number":9,"title":"%s"}]' "$(antigravity_issue_title)" > "$GH_ISSUES"
+    antigravity_failed "still broken"
+    grep -q "^issue comment 9 --repo alexsiri7/interstellarai.net --body Still failing on $(date +%F): \`still broken\`" "$GH_CALLS"
+    ! grep -q "issue create" "$GH_CALLS"
+    [ "$(wc -l < "$NTFY_SENTINEL")" -eq 1 ]
+    [ "$(cat "$ANTIGRAVITY_STATE_DIR/login.alerted")" = "$(date +%F)" ]
+}
+
+@test "a plugin install failing on its first day is only logged" {
+    switch_on
+    touch "$TEST_TMP/plugin-add-fails"
+    run antigravity_plugin_ensure
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"plugin install not done yet: error: requires archon >=0.15.0"* ]]
+    [ ! -f "$NTFY_SENTINEL" ]
+}
+
+@test "a plugin install still failing on a later day alerts, and a success clears it" {
+    switch_on
+    touch "$TEST_TMP/plugin-add-fails"
+    mkdir -p "$ANTIGRAVITY_STATE_DIR"
+    date -d yesterday +%F > "$ANTIGRAVITY_STATE_DIR/plugin.failing"
+    run antigravity_plugin_ensure
+    [ "$status" -eq 1 ]
+    grep -q "Antigravity plugin not installed | .* since $(date -d yesterday +%F): error: requires archon >=0.15.0" "$NTFY_SENTINEL"
+    rm "$TEST_TMP/plugin-add-fails"
+    antigravity_plugin_ensure
+    [ ! -f "$ANTIGRAVITY_STATE_DIR/plugin.failing" ]
+}
+
+@test "archon mode: the probe runs as archon in a fresh environment, and the sign-in names archon's home" {
+    switch_on
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/sudo-argv"\necho ok\n' "$TEST_TMP" > "$TEST_TMP/bin/sudo"
+    chmod +x "$TEST_TMP/bin/sudo"
+    ARCHON_RUN_AS=archon run antigravity_probe
+    [ "$status" -eq 0 ]
+    [ "$(paste -sd ' ' "$TEST_TMP/sudo-argv")" = "-n -u archon setpriv --no-new-privs -- env -i HOME=/mnt/ext-fast/archon-home USER=archon LOGNAME=archon LANG=C.UTF-8 PATH=$ANTIGRAVITY_AS_PATH timeout 60 agy models" ]
+    ARCHON_RUN_AS=archon run antigravity_login_cmd
+    [[ "$output" == "sudo -u archon env HOME=/mnt/ext-fast/archon-home PATH=/mnt/ext-fast/archon-home/.local/bin:"*" agy "* ]]
 }
 
 @test "model args: an Antigravity route binds every tier" {
     switch_on
-    run antigravity_model_args '{"via":"antigravity","model":"gemini-4-neon-high","trial":true}'
+    ARCHON_RUN_AS=archon run antigravity_model_args '{"via":"antigravity","model":"gemini-4-neon-high","trial":true}'
     [ "$status" -eq 0 ]
     [ "$output" = "$(printf '%s\n' --model small=antigravity/gemini-4-neon-high --model medium=antigravity/gemini-4-neon-high --model large=antigravity/gemini-4-neon-high)" ]
 }
 
-@test "model args: nothing for a Claude route, a bad model id, or the switch off" {
+@test "model args: nothing for a Claude route, a bad model id, outside archon mode, or the switch off" {
     switch_on
+    export ARCHON_RUN_AS=archon
     run antigravity_model_args '{"via":"allowance","model":"claude-opus-5-5","account":"factory"}'
     [ -z "$output" ]
     run antigravity_model_args '{"via":"antigravity","model":"x; rm -rf /"}'
+    [ -z "$output" ]
+    ARCHON_RUN_AS=asiri run antigravity_model_args '{"via":"antigravity","model":"gemini-4-neon-high"}'
     [ -z "$output" ]
     rm "$ANTIGRAVITY_FLAG"
     run antigravity_model_args '{"via":"antigravity","model":"gemini-4-neon-high"}'
@@ -161,7 +213,7 @@ EOF
     # shellcheck source=../lib/quota-pause.sh
     source "$BATS_TEST_DIRNAME/../lib/quota-pause.sh"
     lachesis_call() { "$LACHESIS_CALL_CMD" "$@"; }
-    quota_route_account issue-pickup
+    ARCHON_RUN_AS=archon quota_route_account issue-pickup
     [ "$QUOTA_ACCOUNT" = factory ]
     [ "${QUOTA_MODEL_ARGS[*]}" = "--model small=antigravity/gemini-3.8-flash-medium --model medium=antigravity/gemini-3.8-flash-medium --model large=antigravity/gemini-3.8-flash-medium" ]
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -307,6 +308,11 @@ class UsageTest(unittest.TestCase):
             [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
         self.assertEqual(run["model"], "antigravity/gemini-3.8-flash-low")
         self.assertEqual(run["tokens_in"], 1105)
+
+    def test_the_antigravity_provider_id_matches_the_routing_side(self) -> None:
+        shell = (Path(__file__).parent.parent / "lib/antigravity.sh").read_text()
+        [declared] = re.findall(r"^ANTIGRAVITY_PROVIDER_ID=(\S+)$", shell, re.M)
+        self.assertEqual(declared, lr.ANTIGRAVITY_PROVIDER)
 
     def test_a_run_naming_no_number_is_skipped(self) -> None:
         run = {"workflow_name": "archon-security-audit", "user_message": "audit everything",

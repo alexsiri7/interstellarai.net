@@ -14,7 +14,8 @@
 #                                   `archon workflow run` flags that put the run's
 #                                   small/medium/large tiers on Antigravity, when
 #                                   route_run names an Antigravity model; nothing
-#                                   otherwise.
+#                                   otherwise. The archon shim adds them to the
+#                                   launch.
 #
 # Off unless the owner turns it on, outside this repo so archon cannot (same
 # shape as lib/lachesis.sh's switches):
@@ -77,19 +78,28 @@ antigravity_login_cmd() {
 
 # antigravity_plugin_ensure — install the provider plugin for the factory's
 # engine when it is missing. 0 installed or already there, 1 not (logged).
-# An engine older than the plugin's compatibility refuses the install; that is
-# logged and retried the next day, never alerted.
+# An engine older than the plugin's compatibility refuses the install until
+# archon-update moves it on, so a first failure is only logged; one still
+# failing on a later day sends an ntfy each day until the install succeeds.
 antigravity_plugin_ensure() {
-  local list out
+  local list out since failing="$ANTIGRAVITY_STATE_DIR/plugin.failing"
   if list=$(antigravity_as_factory timeout 60 archon plugin list 2>/dev/null) \
       && grep -q "provider-antigravity" <<<"$list"; then
+    rm -f "$failing"
     return 0
   fi
   if out=$(antigravity_as_factory timeout 300 archon plugin add "$ANTIGRAVITY_PLUGIN" 2>&1); then
     log "antigravity: installed $ANTIGRAVITY_PLUGIN for $(antigravity_account)"
+    rm -f "$failing"
     return 0
   fi
-  log "antigravity: plugin install not done yet: $(printf '%s\n' "$out" | tail -1)"
+  out=$(printf '%s\n' "$out" | tail -1)
+  log "antigravity: plugin install not done yet: $out"
+  mkdir -p "$ANTIGRAVITY_STATE_DIR"
+  [ -s "$failing" ] || date +%F > "$failing"
+  since=$(cat "$failing")
+  [ "$since" = "$(date +%F)" ] && return 1
+  notify "Antigravity plugin not installed" "$ANTIGRAVITY_PLUGIN has failed to install for $(antigravity_account) since $since: $out" default warning
   return 1
 }
 
@@ -210,9 +220,11 @@ antigravity_daily() {
 # `archon workflow run` when route_run names an Antigravity model
 # (via "antigravity"); print nothing for any other route. The model must look
 # like an agy model id, so an unexpected value never reaches the command line.
+# Only under ARCHON_RUN_AS=archon: the archon shim is what puts these flags on
+# every launch, and agy is logged in for the archon user only.
 antigravity_model_args() {
   local via model tier
-  antigravity_enabled || return 0
+  antigravity_enabled && runas_archon || return 0
   via=$(jq -r '.via // empty' <<<"$1" 2>/dev/null) || return 0
   [ "$via" = "$ANTIGRAVITY_PROVIDER_ID" ] || return 0
   model=$(jq -r '.model // empty' <<<"$1" 2>/dev/null)

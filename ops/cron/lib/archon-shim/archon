@@ -27,7 +27,8 @@ real="${ARCHON_REAL_BIN:-/mnt/ext-fast/archon/packages/cli/src/cli.ts}"
 # fixers). While held, a run main may take (lib/main-account.sh) goes to the
 # wrapper as --account main. With the owner's LACHESIS_ROUTE switch on, the
 # account is the one Lachesis route_run names for the workflow's kind of work
-# (lib/quota-pause.sh quota_route_account). Every run let through is recorded
+# (lib/quota-pause.sh quota_route_account), and when it names an Antigravity
+# model, the run's tiers are bound to it here. Every run let through is recorded
 # with its account (quota_record_launch), so its rate-limit errors hold only
 # that account and lachesis-report reports its usage on it.
 # ARCHON_QUOTA_OVERRIDE=1 lets the owner start a run by hand anyway.
@@ -53,6 +54,8 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         # main took it, or routed: its one log line.
         [ -n "$held" ] && echo "$held" >&2
         quota_record_launch "$QUOTA_ACCOUNT" "${3:-}" "${4:-}"
+        # An Antigravity route's tier flags, right after the workflow name.
+        [ "${#QUOTA_MODEL_ARGS[@]}" -eq 0 ] || set -- "$1" "$2" "$3" "${QUOTA_MODEL_ARGS[@]}" "${@:4}"
         [ "$QUOTA_ACCOUNT" = factory ] || set -- --account "$QUOTA_ACCOUNT" "$@"
     fi
 fi

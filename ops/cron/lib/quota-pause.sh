@@ -142,7 +142,8 @@ quota_pause_until_account() {
 # for that account is the safety net when fuel is stale. Returns 0 launch,
 # 1 hold (one log line why), 2 route_run could not be read.
 quota_route_account() {
-  local kind="${QUOTA_RUN_KIND:-implementation}" json via account reason until
+  local kind="${QUOTA_RUN_KIND:-implementation}" json via account reason until on
+  local -a model_args=()
   if ! json=$(lachesis_call route_run "$(jq -nc --arg k "$kind" '{kind: $k}')" 2>/dev/null) \
       || ! jq -e 'has("via")' <<<"$json" >/dev/null 2>&1; then
     echo "$(date -Is) [lachesis-route] $1: route_run could not be read — using the local rate-limit hold"
@@ -151,22 +152,20 @@ quota_route_account() {
   via=$(jq -r '.via // ""' <<<"$json")
   account=$(jq -r '.account // ""' <<<"$json")
   reason=$(jq -r '.reason // ""' <<<"$json")
-  # An Antigravity model (lib/antigravity.sh, #358): the launch keeps the
-  # factory account for any node that pins Claude, and its tiers go to agy.
-  QUOTA_MODEL_ARGS=()
-  if [ "$via" = antigravity ]; then
-    # shellcheck source=lib/antigravity.sh
-    source "$(dirname "${BASH_SOURCE[0]}")/antigravity.sh"
-    mapfile -t QUOTA_MODEL_ARGS < <(antigravity_model_args "$json")
-    if [ "${#QUOTA_MODEL_ARGS[@]}" -gt 0 ]; then
-      QUOTA_ACCOUNT=factory
-      echo "$(date -Is) [lachesis-route] $1: $kind on antigravity/$(jq -r '.model' <<<"$json") (${reason})"
-      return 0
+  # shellcheck source=lib/antigravity.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/antigravity.sh"
+  if [ "$via" = "$ANTIGRAVITY_PROVIDER_ID" ]; then
+    # An Antigravity model (lib/antigravity.sh, #358): its tiers go to agy, and
+    # any node that pins Claude runs on the factory account, so the factory's
+    # hold applies.
+    mapfile -t model_args < <(antigravity_model_args "$json")
+    if [ "${#model_args[@]}" -eq 0 ]; then
+      echo "$(date -Is) [lachesis-route] $1: Lachesis names Antigravity for $kind, but it is off here, the factory does not run as archon, or the model is not usable — no launch"
+      return 1
     fi
-    echo "$(date -Is) [lachesis-route] $1: Lachesis names Antigravity for $kind, but it is off here or the model is not usable — no launch"
-    return 1
-  fi
-  if [ "$via" != allowance ] || [ -z "$account" ]; then
+    account=factory
+    on="antigravity/$(jq -r '.model' <<<"$json") on factory"
+  elif [ "$via" != allowance ] || [ -z "$account" ]; then
     echo "$(date -Is) [lachesis-route] $1: no Claude account for $kind — ${reason:-route_run named none}"
     return 1
   fi
@@ -185,11 +184,12 @@ quota_route_account() {
   esac
   until=$(quota_pause_until_account "$account")
   if [ "${until:-0}" -gt 0 ]; then
-    echo "$(date -Is) [lachesis-route] $1: Lachesis names $account, but its last run hit the rate limit until $(date -d "@$until" -Is) — no launch"
+    echo "$(date -Is) [lachesis-route] $1: Lachesis names ${on:-$account}, but its last run hit the rate limit until $(date -d "@$until" -Is) — no launch"
     return 1
   fi
   QUOTA_ACCOUNT="$account"
-  echo "$(date -Is) [lachesis-route] $1: $kind on $account (${reason})"
+  QUOTA_MODEL_ARGS=("${model_args[@]}")
+  echo "$(date -Is) [lachesis-route] $1: $kind on ${on:-$account} (${reason})"
   return 0
 }
 
@@ -200,8 +200,8 @@ quota_route_account() {
 # while it is held and the owner's main account is on and within its paced cap
 # (lib/main-account.sh). False, with one log line, when nothing may launch.
 QUOTA_ACCOUNT=factory
-# Extra `archon workflow run` flags for the routed model (lib/antigravity.sh);
-# empty for a Claude route.
+# Extra `archon workflow run` flags for the routed model (lib/antigravity.sh),
+# which the archon shim adds to the launch; empty for a Claude route.
 QUOTA_MODEL_ARGS=()
 quota_launch_account() {
   local until rc
