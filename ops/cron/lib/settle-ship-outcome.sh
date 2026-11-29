@@ -372,10 +372,23 @@ FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirel
 # A verdict whose own work waits on another repository's change: "blocked on
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first",
 # "this part cannot start until it ships", "before this part can proceed",
-# "pending their release". This issue still owes work, so it is a dependency,
-# not tracked there. "Until" and "before" count only beside this issue's own
-# part: the rest of the reason describes the fix, in the same words.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) part\b([^.;]|\.[^ ])*\b(until|before|pending)\b|\b(until|before) (this|our|the remaining) part\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
+# "this item cannot proceed until it ships" (triage.md's own "this item"),
+# "it must ship before this can proceed", "pending their release". This issue
+# still owes work, so it is a dependency, not tracked there. "Until",
+# "before", and "pending" count only when a subject this issue's own prose
+# uses for itself — "part", "item", "issue", "work" — governs them as the
+# subject of a modal verb ("cannot", "needs", "must", "waits"...), not merely
+# shares a clause with them (so "checks this part of the input before
+# accepting it" does not count): the rest of the reason can describe the fix,
+# in the same words. A bare "this" right before "can" counts too ("before
+# this can proceed"), but a bare "it" does not ("before it can be stored" is
+# the fix's own description, not this issue's).
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before|pending)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\bbefore this( [a-z]+)? can\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
+# A verdict describing the fix itself as pending ("a fix pending their next
+# release") shares FIX_DEPENDENCY_RE's bare "pending" cue, but names the fix's
+# own state, not this issue's remaining work — exclude it from
+# elsewhere_dependency so it falls through to being tracked there.
+FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
@@ -407,11 +420,16 @@ other_repos() {
 # elsewhere_dependency — true when a blocked or plan-level stop names another
 # repository of this owner and says this issue's own work waits on a change
 # there. The blocked template's own "blocked on " is no cue: the reason after
-# it may open with the ref that already tracks the fix.
+# it may open with the ref that already tracks the fix. A verdict that
+# describes the fix itself as pending (FIX_PENDING_DESCRIBES_RE) is not this
+# issue's own dependency even when it trips FIX_DEPENDENCY_RE's bare
+# "pending" cue.
 elsewhere_dependency() {
   scope_stop || return 1
   [ -n "$(other_repos)" ] || return 1
-  grep -qiE "$FIX_DEPENDENCY_RE" <<<"${verdict_block#"$VERDICT_BLOCKED"}"
+  local reason="${verdict_block#"$VERDICT_BLOCKED"}"
+  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$reason" || return 1
+  ! grep -qiE "$FIX_PENDING_DESCRIBES_RE" <<<"$reason"
 }
 
 # fix_elsewhere_target — prints the repository a blocked or plan-level stop
