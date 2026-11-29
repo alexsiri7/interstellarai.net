@@ -342,7 +342,7 @@ STUB
 # runs as root, so the function is loaded on its own with `install` stubbed.
 shipped_workflows() {
     mkdir -p "$T/src" "$T/wf"
-    echo 'name: x' > "$T/src/x.yaml"
+    [ -f "$T/src/x.yaml" ] || echo 'name: x' > "$T/src/x.yaml"
     bash -c '
         DRY=0 OWNER=$(id -un) ARCHON_USER=$(id -gn) FAILED=()
         eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^install_shipped_workflows() {/,/^}/p" "$1")"
@@ -364,6 +364,16 @@ shipped_workflows() {
     cmp -s "$T/src/x.yaml" "$T/wf/x.yaml"
     run shipped_workflows
     [[ "$output" == *"$T/wf/x.yaml already done"* ]]
+}
+
+@test "step 5: a shipped workflow whose source changed is reinstalled, not skipped" {
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    echo 'name: x changed' > "$T/src/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    [[ "$output" != *"already done"* ]]
+    cmp -s "$T/src/x.yaml" "$T/wf/x.yaml"
 }
 
 @test "step 5: a shipped workflow is never written through a symlink" {
