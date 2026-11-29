@@ -97,3 +97,35 @@ STUB
     [ "$status" -eq 0 ]
     ! grep -q FACTORY_APP_ENABLED "$T/home/.config/factory-gh-app/app.env"
 }
+
+@test "a full re-run (no arguments) preserves an already-set FACTORY_APP_ENABLED=1 (R1)" {
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    openssl genrsa -out "$T/new-key.pem" 2048 2>/dev/null
+
+    run "$SCRIPT" <<EOF
+
+123456
+alex-siri-ltd-factory
+$T/new-key.pem
+
+EOF
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already enabled"* ]]
+    [[ "$output" != *"nothing uses it yet"* ]]
+    grep -qx FACTORY_APP_ENABLED=1 "$T/home/.config/factory-gh-app/app.env"
+}
+
+@test "a full re-run (no arguments) starting disabled still reports disabled (R1)" {
+    openssl genrsa -out "$T/new-key.pem" 2048 2>/dev/null
+
+    run "$SCRIPT" <<EOF
+
+123456
+alex-siri-ltd-factory
+$T/new-key.pem
+
+EOF
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing uses it yet"* ]]
+    ! grep -q FACTORY_APP_ENABLED "$T/home/.config/factory-gh-app/app.env"
+}

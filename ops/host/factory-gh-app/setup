@@ -154,10 +154,16 @@ echo "Key OK."
 as_archon bash -c 'umask 077; mkdir -p ~/.config/factory-gh-app && cat > ~/.config/factory-gh-app/key.pem' <"$tmp" \
     || die "could not store the key for archon"
 bot=$(bot_id "$slug" 2>/dev/null) || bot=""
-printf 'FACTORY_APP_ID=%s\nFACTORY_APP_SLUG=%s\nFACTORY_APP_OWNERS="%s"\nFACTORY_APP_OWNER=%s\nFACTORY_APP_BOT_ID=%s\n' \
-    "$app_id" "$slug" "$OWNERS" "${OWNERS%% *}" "$bot" \
-    | as_archon bash -c 'umask 077; cat > ~/.config/factory-gh-app/app.env && rm -rf ~/.cache/factory-gh-app' \
-    || die "could not store app.env for archon"
+# Write each key with app_set (the same incremental writer --enable/--disable
+# use) instead of truncating app.env, so a re-run preserves any key these
+# five don't cover — today just FACTORY_APP_ENABLED (interstellarai.net#362
+# review R1).
+app_set FACTORY_APP_ID "$app_id" || die "could not store app.env for archon"
+app_set FACTORY_APP_SLUG "$slug" || die "could not store app.env for archon"
+app_set FACTORY_APP_OWNERS "\"$OWNERS\"" || die "could not store app.env for archon"
+app_set FACTORY_APP_OWNER "${OWNERS%% *}" || die "could not store app.env for archon"
+app_set FACTORY_APP_BOT_ID "$bot" || die "could not store app.env for archon"
+as_archon bash -c 'rm -rf ~/.cache/factory-gh-app' || die "could not clear archon's token cache"
 echo "Stored in archon's ~/.config/factory-gh-app/ (key 0600)."
 if [ -n "$pem_path" ]; then
     echo "You can now delete $pem_path (archon has its own copy)."
@@ -177,4 +183,8 @@ EOF
 read -r -p "Press Enter once it is installed on all of them… " _
 
 check
-say "Done. The App is ready; nothing uses it yet. Switch the factory over with: $0 --enable"
+if [ "$(app_get FACTORY_APP_ENABLED)" = 1 ]; then
+    say "Done. The App is ready and already enabled from a previous run; still ${slug}[bot]. Disable with: $0 --disable"
+else
+    say "Done. The App is ready; nothing uses it yet. Switch the factory over with: $0 --enable"
+fi

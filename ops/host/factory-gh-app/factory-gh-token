@@ -92,5 +92,7 @@ inst=$(api GET /app/installations | jq -r --arg o "${owner,,}" \
 resp=$(api POST "/app/installations/$inst/access_tokens") || die "token request for installation $inst failed"
 token=$(jq -r '.token // empty' <<<"$resp")
 [ -n "$token" ] || die "no token in the response for installation $inst"
-( umask 077; mkdir -p "$CACHE_DIR"; jq '{token, expires_at}' <<<"$resp" >"$cache.tmp" && mv "$cache.tmp" "$cache" )
+# Best-effort: a caching hiccup must never discard a token already minted
+# from GitHub (interstellarai.net#362 review R2).
+( umask 077; mkdir -p "$CACHE_DIR"; jq '{token, expires_at}' <<<"$resp" >"$cache.tmp" && mv "$cache.tmp" "$cache" ) || true
 printf '%s\n' "$token"
