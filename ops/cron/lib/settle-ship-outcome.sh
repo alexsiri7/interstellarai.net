@@ -370,9 +370,10 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # A bare "another repository" is not enough: a blocker can live there too.
 FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 # A verdict whose own work waits on another repository's change: "blocked on
-# owner/repo#N", "depends on owner/repo#N", "a change there must land first".
+# owner/repo#N", "depends on owner/repo#N", "a change there must land first",
+# "before this part can proceed", "until it ships", "pending their release".
 # This issue still owes work, so it is a dependency, not tracked there.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first'
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|before (it|this|that|the rest)( [a-z]+)? can|until [^.;]*(lands?|ships?|merges?|exists?|released|merged|shipped)|pending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
@@ -393,18 +394,34 @@ land_here_stop() {
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
 }
 
+# other_repos — prints each other repository of this repository's owner the
+# verdict names, lowercased, once.
+other_repos() {
+  grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$verdict_block" \
+    | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
+    | grep -vxF "${repo,,}" | awk '!seen[$0]++'
+}
+
+# elsewhere_dependency — true when a blocked or plan-level stop names another
+# repository of this owner and says this issue's own work waits on a change
+# there. The blocked template's own "blocked on " is no cue: the reason after
+# it may open with the ref that already tracks the fix.
+elsewhere_dependency() {
+  scope_stop || return 1
+  [ -n "$(other_repos)" ] || return 1
+  grep -qiE "$FIX_DEPENDENCY_RE" <<<"${verdict_block#"$VERDICT_BLOCKED"}"
+}
+
 # fix_elsewhere_target — prints the repository a blocked or plan-level stop
-# says the fix belongs in, lowercased, and is true, when its prose says so and
-# names exactly one other repository of this repository's owner, and does not
-# say this issue's own work waits on a change there.
+# says the fix belongs in, and is true, when its prose says so and names
+# exactly one other repository of this repository's owner, and is not a
+# dependency on a change there.
 fix_elsewhere_target() {
   scope_stop || return 1
   grep -qiE "$FIX_ELSEWHERE_RE" <<<"$verdict_block" || return 1
-  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$verdict_block" && return 1
+  elsewhere_dependency && return 1
   local -a named
-  mapfile -t named < <(grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$verdict_block" \
-    | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
-    | grep -vxF "${repo,,}" | awk '!seen[$0]++')
+  mapfile -t named < <(other_repos)
   [ "${#named[@]}" -eq 1 ] || return 1
   echo "${named[0]}"
 }
@@ -476,7 +493,8 @@ esac
 if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # A judgment close (precedent, spec, feedback) is vetoed on tier 3, on a
   # verdict that leaves what the project should be to the owner, on a scope
-  # call (#270, #370), and on an owner-only blocker (#320): closing it is itself a
+  # call (#270, #370), on a dependency on another repository's change (#370),
+  # and on an owner-only blocker (#320): closing it is itself a
   # judgment call the factory would take with no question asked, exactly what
   # asking with no default (below) exists to avoid. The #259 stop cites
   # "precedent issue #212" for where its fix once landed, and closed #212
@@ -485,7 +503,8 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   [ "$tier" = 3 ] && fc_judge=0
   [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
-  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop || fix_elsewhere_target >/dev/null; } && fc_judge=0
+  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop || fix_elsewhere_target >/dev/null || elsewhere_dependency; } \
+    && fc_judge=0
 
   # self-resolved: an alert pipeline-health filed whose condition is false now
   # (the one close a health-filed issue gets, #107: its verdict's refs are
