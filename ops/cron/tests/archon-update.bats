@@ -1144,6 +1144,54 @@ STUB
     [ "$(status_field outcome)" = "deferred" ]
 }
 
+@test "--retry-deferred does nothing unless the last run deferred" {
+    publish_release 0.11.0
+    run "$SCRIPT" --retry-deferred
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -f "$T/state/archon-update-status" ]
+    [ ! -f "$BUN_ARGV" ]
+    [ "$(git -C "$T/live" tag | wc -l)" -eq 2 ]
+
+    local outcome
+    for outcome in failed noop updated; do
+        printf 'last_run=1\nlast_run_status=ok\nlast_ok=1\noutcome=%s\n' "$outcome" > "$T/state/archon-update-status"
+        cp "$T/state/archon-update-status" "$T/status-before"
+        run "$SCRIPT" --retry-deferred
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+        cmp "$T/status-before" "$T/state/archon-update-status"
+    done
+    [ ! -f "$BUN_ARGV" ]
+    [ ! -f "$NTFY_LOG" ]
+}
+
+@test "a deferred update is retried by --retry-deferred and goes through once runs clear" {
+    publish_release 0.11.0
+    export STUB_ARCHON_RUNNING=archon-ship
+    run "$SCRIPT"
+    [ "$(status_field outcome)" = "deferred" ]
+
+    run "$SCRIPT" --retry-deferred
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"=== archon update start (retrying a deferred update) ==="* ]]
+    [[ "$output" == *"— deferring the update"* ]]
+    [ "$(status_field outcome)" = "deferred" ]
+    [ ! -f "$BUN_ARGV" ]
+
+    export STUB_ARCHON_RUNNING=""
+    run "$SCRIPT" --retry-deferred
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(status_field outcome)" = "updated" ]
+    [ "$(live_branch)" = "upstream-sync-0.11.0" ]
+    [ "$(status_field last_ok)" = "$(status_field last_run)" ]
+
+    run "$SCRIPT" --retry-deferred
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
 @test "a second tick while one runs exits at the lock" {
     publish_release 0.11.0
     ( flock 9; sleep 3 ) 9>"$T/state/archon-update.lock" &
