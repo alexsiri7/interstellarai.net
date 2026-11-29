@@ -1251,3 +1251,25 @@ LOG
     run crash_group_regressions "$merged" "$pristine"
     [ "$output" = "@archon/core test" ]
 }
+
+# The real REQUIRED_WORKFLOWS default read straight out of the script text —
+# every other test in this file overrides ARCHON_UPDATE_REQUIRED_WORKFLOWS
+# (see setup()), so none of them would catch the production default itself
+# drifting from what sweep-audits.sh actually launches.
+required_workflows_default() {
+    sed -n 's/^REQUIRED_WORKFLOWS="\${ARCHON_UPDATE_REQUIRED_WORKFLOWS-\(.*\)}"$/\1/p' "$SCRIPT"
+}
+
+sweep_architecture_workflow() {
+    awk '/^    architecture\)$/{f=1;next} f{print; exit}' "$CRON_DIR/sweep-audits.sh" \
+        | sed -n 's/^ *workflow=\([^ ]*\).*/\1/p'
+}
+
+@test "REQUIRED_WORKFLOWS' real default lists the workflow sweep-audits.sh launches for architecture audits" {
+    local required launched
+    required="$(required_workflows_default)"
+    launched="$(sweep_architecture_workflow)"
+    [ -n "$required" ]
+    [ -n "$launched" ]
+    [[ " $required " == *" $launched "* ]]
+}
