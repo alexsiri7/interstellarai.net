@@ -94,6 +94,9 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
     for s in "1. user archon" "2. owner secrets" "3. ACL" "4. NTFS" "5. archon's home" "6. toolchains" "7. wrapper"; do
         [[ "$output" == *"==> $s"* ]] || { echo "missing step: $s"; return 1; }
     done
+    [[ "$output" == *"would write /etc/apt/apt.conf.d/80-archon-user-docker-acl"* ]]
+    [[ "$output" == *"DPkg::Post-Invoke"* ]]
+    if [ -e /usr/bin/docker ]; then [[ "$output" == *"DRY-RUN: setfacl -m u:archon:--- /usr/bin/docker"* ]]; fi
     [[ "$output" == *"dry-run complete — nothing was changed."* ]]
     [[ "$output" != *"ERROR"* ]] || { echo "$output" | grep ERROR; return 1; }
 }

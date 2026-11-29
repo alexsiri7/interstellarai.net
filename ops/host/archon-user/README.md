@@ -218,6 +218,7 @@ tail -f ~/.local/state/archon-cron/logs/issue-pickup.log
   - The environment of every archon process is free of secret-looking variables.
   - All toolchains are present.
   - `gh` resolves to the comment-marking wrapper first on `PATH` (#298).
+  - `docker` is not executable by archon (WARN otherwise, #367).
   - There are no claude.ai connectors.
 - **Credentials.** A real Claude request as archon. The gh token is a fine-grained PAT (`github_pat_`). A write probe, creating a ref at the all-zero sha, which can never succeed, answers 422 on every factory repo and 403/404 on the Archon fork. That measures the token's grant; `.permissions.push` would only show the owner's role. A 422 on the fork is a FAIL, or a WARN after `install.sh --allow-all-repos-token` (see (a)).
 - **Factory path.** `archon doctor`. The cron's own `archon` (shim → wrapper) lists runs from archon's DB. A `--dry-run` of `archon-assist` through the wrapper works (no provider call). With `--live`, one real run.
@@ -327,6 +328,7 @@ until main's reset.
 - **Home on `/mnt/ext-fast`.** `/` is small and was 100% full on 2026-09-26. Toolchains are non-snap copies (uv binary, Flutter SDK checkout): snaps refuse homes outside `/home` without `snap set system homedirs`, and fail under `no_new_privs`.
 - **NTFS `umask=077`.** Checked on 2026-09-26: no service user reads `/mnt/steam-*`. Ollama's models are in `/usr/share/ollama`, no dolt server is running, and the mounts hold the DB backups plus personal files. `uid=1000`, i.e. asiri, keeps full access.
 - **ACL deny (`u:archon:---`) rather than `chmod o-rwx`** on the mount entries. It shuts out exactly one user, changes nothing for asiri or anything else that reads those paths, and `setfacl -x u:archon` undoes it. `/mnt/ext-fast` itself becomes traverse-only for archon, so it cannot list names it was not told. The NTFS mounts (`fuseblk`, no ACLs) get `umask=077` in fstab instead.
+- **No Docker for archon; the CLI is ACL-denied (#367).** The `docker` group is root-equivalent, so archon stays out of it, and an agent's `docker build` has never worked as archon: no verification image of an archon run can exist. The engine still tried to clean them up after every run and logged "verification image inventory failed", because it skips that cleanup only when `docker` does not resolve on `PATH`. `install.sh` step 3 therefore puts `u:archon:---` on `/usr/bin/docker`; `Bun.which` checks executability for the calling user, so the engine takes its silent skip branch for archon and nothing changes for anyone else. A `docker.io` upgrade replaces the binary and drops the ACL, so `/etc/apt/apt.conf.d/80-archon-user-docker-acl` re-applies it after every dpkg run (guarded, it never fails apt). `archon-serve` computes the check once per process: restart it after the first install. The selftest WARNs (not FAILs: it costs log noise, not access) when docker is executable again.
 
 ## Passwordless sudo
 
@@ -455,6 +457,7 @@ Also written by `install.sh`:
 - `/mnt/ext-fast/archon-home/.cargo/config.toml`: `build-dir` under `~/.cache/cargo-build/{workspace-path-hash}` for every cargo build archon runs, including `git worktree add /tmp/x && cargo test`, which the per-worktree config (#131) never reaches; `/tmp` is on the slow root SSD (#133). A worktree's own `.cargo/config.toml` still wins. `worktree-trim` removes build dirs nothing wrote to for 2 days; `verify.sh` (selftest) WARNs if the config is missing.
 - Nothing, but relied on: `/tmp` is a bind of `/mnt/ext-fast/.tmp-root` (root:root 1777) since `ops/host/install.sh` step 11 ([../README.md](../README.md#tmp-on-the-nvme)). `install.sh`'s ACL step skips `.tmp-root` (`BASE_ALLOW`), since a deny ACL there would shut archon out of `/tmp`; the selftest allows exactly that path and FAILs unless it is a 1777 root:root directory. `worktree-trim` also removes archon-owned top-level entries of `/tmp` and `~/tmp` (its `TMPDIR`) that nothing wrote to for 12 hours, skipping any a live archon process has its cwd in, sockets, and `claude-*`/`tmux-*`/`ssh-*`/`pulse-*`/`dbus-*`/`systemd-*`/`snap-*`; `worktree-trim --tmp-only` does only that, with no `gh` calls, and `pipeline-health-cron.sh` runs it every tick (`check_archon_tmp_trim`).
 - `/mnt/ext-fast/archon-home/.config/archon-user/claude.env`, the token, mode 0600
+- `/etc/apt/apt.conf.d/80-archon-user-docker-acl`, a `DPkg::Post-Invoke` hook that re-applies the `u:archon:---` ACL on `/usr/bin/docker` (step 3) after every dpkg run, since a `docker.io` upgrade drops it (#367)
 
 ## Tests
 
