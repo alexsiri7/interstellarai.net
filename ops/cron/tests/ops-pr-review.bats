@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for ops/cron/ops-pr-review.sh (#246): the scheduled reviewer that
 # merges the ops PRs pr-maintenance holds for a human. The real script end to
-# end, with gh, claude and curl stubbed in $HOME/.local/bin (each records its
+# end, with gh, claude, curl, sudo and stat stubbed in $HOME/.local/bin (each records its
 # argv), ops-self-update.sh replaced by OPS_SELF_UPDATE, Lachesis by
 # LACHESIS_CALL_CMD, and the held PRs as ops-merge marks in a temp
 # DEADLINE_STATE_DIR.
@@ -50,7 +50,17 @@ case "$1 $2" in
 esac
 exit 0
 STUB
-    printf '#!/usr/bin/env bash\nprintf "claude %%s\\n" "$*" >> "%s/argv"\ncat > "%s/prompt"\nprintf "%%s" "$CLAUDE_OUT"\n' "$T" "$T" > "$STUB_BIN/claude"
+    # claude: call n saves its prompt as prompt and prompt-<n>, and answers
+    # claude-out-<n> when there is one, else $CLAUDE_OUT.
+    cat > "$STUB_BIN/claude" <<'STUB'
+#!/usr/bin/env bash
+printf 'claude %s\n' "$*" >> "$T/argv"
+n=$(( $(cat "$T/claude-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/claude-n"
+cat > "$T/prompt"; cp "$T/prompt" "$T/prompt-$n"
+if [ -e "$T/claude-out-$n" ]; then cat "$T/claude-out-$n"; else printf '%s' "$CLAUDE_OUT"; fi
+STUB
+    printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "%s/argv"\nprintf "%%b\\n" "$SUDO_OUT"\nexit "${SUDO_RC:-0}"\n' "$T" > "$STUB_BIN/sudo"
+    printf '#!/usr/bin/env bash\nprintf "stat %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/stat"
     printf '#!/usr/bin/env bash\nprintf "curl %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/curl"
     printf '#!/usr/bin/env bash\nprintf "self-update %%s\\n" "$*" >> "%s/argv"\nexit "${SELF_UPDATE_RC:-0}"\n' "$T" > "$OPS_SELF_UPDATE"
     printf '#!/usr/bin/env bash\nprintf "lachesis %%s\\n" "$*" >> "%s/argv"\necho "{}"\n' "$T" > "$LACHESIS_CALL_CMD"
@@ -96,6 +106,14 @@ verdict() { # verdict merge|block|escalate [blocking finding title]
       '{type: "result", is_error: false, structured_output: {verdict: $v, matches_issue: true, summary: "looked at it", findings: $f}}')
     export CLAUDE_OUT
 }
+
+out_n() { # out_n <n> merge|block|escalate [host_checks json] — claude's answer to call n
+    jq -nc --arg v "$2" --argjson h "${3:-[]}" \
+      '{type: "result", is_error: false, structured_output: {verdict: $v, matches_issue: true, summary: "looked at it", findings: [], host_checks: $h}}' \
+      > "$T/claude-out-$1"
+}
+
+SUDOERS_CONCERN='[{"kind": "sudo", "arg": "", "claim": "asiri may not run sudo -n -u archon setpriv"}]'
 
 review() { run "$CRON/ops-pr-review.sh"; [ "$status" -eq 0 ]; }
 calls() { grep -c "^$1" "$T/argv" || true; }
@@ -213,6 +231,57 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     grep -qx 'Verdict: not ready' "$T/comments"
     grep -qF 'action: **correct**' "$T/comments"
     grep -qF 'breaks the tick' "$T/comments"
+}
+
+@test "an escalation on a sudoers concern is dropped once sudo -n -l shows the call is allowed" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 merge
+    export SUDO_OUT='User asiri may run the following commands on interstellar:\n    (archon) NOSETENV: NOPASSWD: ALL'
+    review
+    grep -qx 'sudo -n -l' "$T/argv"
+    [ "$(calls claude)" -eq 2 ]
+    ! grep -q 'host-checks' "$T/prompt-1"
+    grep -q 'BEGIN UNTRUSTED [0-9a-f]* host-checks' "$T/prompt-2"
+    grep -qF 'Claim: asiri may not run sudo -n -u archon setpriv' "$T/prompt-2"
+    grep -qF '(archon) NOSETENV: NOPASSWD: ALL' "$T/prompt-2"
+    grep -q "^gh pr merge 500 .*--match-head-commit $SHA1" "$T/argv"
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/interstellarai.net-500" ]
+}
+
+@test "a host fact it could not check is named 'not verified on the host'" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 escalate
+    export SUDO_RC=1 SUDO_OUT='sudo: a password is required'
+    review
+    [ "$(calls claude)" -eq 2 ]
+    grep -qF 'not verified on the host: the check exited 1' "$T/prompt-2"
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    grep -qF 'looked at it (not verified on the host: sudo -n -l)' "$T/comments"
+    jq -e '.verdict | endswith("(not verified on the host: sudo -n -l)")' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
+}
+
+@test "host checks run nothing for an argument outside their kind's pattern" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$(jq -nc --arg t "$T" '[{kind: "command", arg: "x; touch \($t)/pwned", claim: "a"},
+                                              {kind: "path", arg: "/etc/../root", claim: "b"}]')"
+    out_n 2 escalate
+    review
+    [ ! -e "$T/pwned" ]
+    [ "$(calls stat)" -eq 0 ]
+    [ "$(grep -c 'not verified on the host: not a checkable' "$T/prompt-2")" -eq 2 ]
+    grep -qF "(not verified on the host: command x; touch $T/pwned; path /etc/../root)" "$T/comments"
+}
+
+@test "an escalation that names no host fact gets no second review" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict escalate
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls sudo)" -eq 0 ]
+    grep -qF 'the review escalated it — looked at it. The owner' "$T/comments"
 }
 
 @test "a head that moved since the mark is not reviewed" {
