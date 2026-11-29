@@ -39,7 +39,9 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     cites by #259's 2026-11-08 close date.) When that repository is registered with
     Lachesis, `ops/cron/lib/settle-ship-outcome.sh` files the fix there (or links the
     issue that tracks it) and closes this item as tracked there (#370); otherwise the
-    owner is asked.
+    owner is asked. A reason that waits on that repository instead ("depends on
+    `owner/repo#N`", "a change there must land first") says this item still owes work
+    after it, so it is a dependency and is never closed as tracked there.
   - *Split off a blocked part.* When an item bundles an outcome deliverable now with
     one that waits on an open issue in this repository, declare `BLOCKED` with
     `blocked_reason` exactly

@@ -2958,6 +2958,43 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     done
 }
 
+# Plan, not triage, can stop on the same call (#370's two real shapes are both
+# triage's, but planning stops in free prose too).
+@test "fix elsewhere: a plan-level stop saying the fix lives in another registered repo is tracked there" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf '%s\n' '{"delivered":false,"reason":"blocked","pr_url":"","summary":"Not done: planning stopped on calls only a person can make. The classifier change lives entirely in a separate repository, alexsiri7/lachesis; nothing in this checkout implements it.\n- Should the factory open the issue there?\nReport: /x/plan.md"}' > "$RUN_LOG"
+    fixture ref-60 '{"state":"open","labels":[]}'
+
+    GH_CREATE_NUM=12 run "$SCRIPT" testproj 60 "$RUN_LOG"
+
+    assert_tracked_elsewhere 60 alexsiri7/lachesis#12
+    grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
+}
+
+# A verdict whose own work waits on another registered repo's change still owes
+# that work here: it is a dependency, never closed as tracked there.
+@test "fix elsewhere not taken: a cross-repo dependency, or a bare mention of another repo, parks and asks" {
+    lachesis_on
+    for verdict in \
+        'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first: this part cannot be written until that API exists.' \
+        'Not done: blocked on the next_issue API, a code change in the separate alexsiri7/lachesis repository that this part depends on alexsiri7/lachesis#445 for.' \
+        'Not done: blocked on the next_issue API in another repository, alexsiri7/lachesis, which does not exist yet.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        lachesis_registers alexsiri7/lachesis
+        printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
+        fixture ref-50 '{"state":"open","labels":[]}'
+        ref 445 open-issue
+
+        run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "$verdict: status $status"; return 1; }
+        [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "$verdict: filed"; return 1; }
+        [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ] || { echo "$verdict: took"; return 1; }
+        assert_parked 50
+    done
+}
+
 @test "fix elsewhere: a close that fails after filing exits 1; the next settle links the filed issue" {
     lachesis_on
     lachesis_registers alexsiri7/interstellarai.net
@@ -2969,6 +3006,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'issue create')" -eq 1 ]
     [ "$(gh_calls 'archon:skipped')" -eq 0 ]
     [[ "$output" == *"#477 — tracked in alexsiri7/interstellarai.net#99, but the close failed; left in progress, the next settle links it again"* ]]
+    [ "$(gh_calls 'closed as tracked here')" -eq 0 ]
 
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
     fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
