@@ -2984,6 +2984,9 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, pending their next release before this part can proceed.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, pending their next release.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part cannot start until it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this item cannot start until it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue cannot proceed until it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, and it must ship before this can proceed.' \
         'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first. Same as precedent issue #212, a false positive.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
@@ -3025,7 +3028,9 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     for verdict in \
         "$fix, whose API must validate the payload before it can be stored, and alexsiri7/lachesis#445 already tracks it." \
         "$fix, whose classifier records a fault until the merge fallback runs, and alexsiri7/lachesis#445 already tracks it." \
-        "$fix, and alexsiri7/lachesis#445 already tracks it. Until then the existing workaround stays."; do
+        "$fix, and alexsiri7/lachesis#445 already tracks it. Until then the existing workaround stays." \
+        "$fix, whose maintainers already have a fix pending their next release, and alexsiri7/lachesis#445 already tracks it." \
+        "$fix, whose validator checks this part of the input before accepting it, and alexsiri7/lachesis#445 already tracks it."; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
