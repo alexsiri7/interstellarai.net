@@ -2924,11 +2924,11 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
 
 @test "fix elsewhere not taken: each failing check parks and asks the owner, filing nothing" {
     lachesis_on
-    for case in unregistered list-fails two-repos marker owner-only secret open-ref health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails create-fails; do
+    for case in unregistered list-fails two-repos marker owner-only secret open-ref same-repo-ref-lookup-fails health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails list-search-fails create-fails; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
         fix_elsewhere_verdict
-        unset LACHESIS_LIST_RC GH_CREATE_RC
+        unset LACHESIS_LIST_RC GH_CREATE_RC GH_ISSUE_LIST_RC
         case "$case" in
             unregistered) lachesis_registers alexsiri7/lachesis ;;
             list-fails) export LACHESIS_LIST_RC=2 ;;
@@ -2937,12 +2937,14 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
             owner-only) sed -i '1s/which has its own owner\/deploy/and only the owner can merge a change there/' "$RUN_LOG" ;;
             secret) sed -i '1s/which has its own owner\/deploy/which needs the owner to set FEEDBACK_API_TOKEN as a Worker secret/' "$RUN_LOG" ;;
             open-ref) sed -i '1s/no tracking item exists yet/#46 must land first and no tracking item exists yet/' "$RUN_LOG"; ref 46 open-issue ;;
+            same-repo-ref-lookup-fails) sed -i '1s/no tracking item exists yet/no tracking item exists yet (see also #46)/' "$RUN_LOG" ;;
             health) fixture body-477 'Auto-filed by `pipeline-health-cron.sh`' ;;
             labels-unreadable) rm -f "$T/fixtures/ref-477" ;;
             no-delivery-needed) sed -i '1s/^Not done: blocked on /No delivery needed: /' "$RUN_LOG" ;;
             two-open-targets) sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 and alexsiri7\/interstellarai.net#370 track it/' "$RUN_LOG"
                               ref 369 open-issue; ref 370 open-issue ;;
             target-lookup-fails) sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 tracks it/' "$RUN_LOG" ;;
+            list-search-fails) export GH_ISSUE_LIST_RC=1 ;;
             create-fails) export GH_CREATE_RC=1 ;;
         esac
 
@@ -2987,6 +2989,9 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this item cannot start until it ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue cannot proceed until it ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, and it must ship before this can proceed.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; a change there must land before this ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; a change there must land until this ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, a fix pending their next release; this issue depends on alexsiri7/lachesis#445 and then needs a config bump here.' \
         'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first. Same as precedent issue #212, a false positive.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis

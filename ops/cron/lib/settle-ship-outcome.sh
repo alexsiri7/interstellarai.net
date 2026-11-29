@@ -373,20 +373,35 @@ FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirel
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first",
 # "this part cannot start until it ships", "before this part can proceed",
 # "this item cannot proceed until it ships" (triage.md's own "this item"),
-# "it must ship before this can proceed", "pending their release". This issue
-# still owes work, so it is a dependency, not tracked there. "Until",
-# "before", and "pending" count only when a subject this issue's own prose
-# uses for itself — "part", "item", "issue", "work" — governs them as the
-# subject of a modal verb ("cannot", "needs", "must", "waits"...), not merely
-# shares a clause with them (so "checks this part of the input before
-# accepting it" does not count): the rest of the reason can describe the fix,
-# in the same words. A bare "this" right before "can" counts too ("before
-# this can proceed"), but a bare "it" does not ("before it can be stored" is
-# the fix's own description, not this issue's).
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before|pending)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\bbefore this( [a-z]+)? can\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
+# "it must ship before this can proceed", "a change there must land before
+# this ships" or "...until this ships", "pending their release". This issue
+# still owes work, so it is a dependency, not tracked there. "Until" and
+# "before" count when a subject this issue's own prose uses for itself —
+# "part", "item", "issue", "work" — governs them as the subject of a modal
+# verb ("cannot", "needs", "must", "waits"...), not merely shares a clause
+# with them (so "checks this part of the input before accepting it" does not
+# count): the rest of the reason can describe the fix, in the same words. A
+# bare "this"/"our"/"the remaining" right after "until"/"before" counts too,
+# whatever one of a handful of completion verbs follows ("before this ships",
+# "until this lands", "before this can proceed"), still with at most one word
+# in between, so that "merged before this repo's own release process ran" (a
+# noun phrase, not this issue's completion) does not count, nor does a bare
+# "it" ("before it can be stored" is the fix's own description, not this
+# issue's). "Pending" alone, without "until"/"before", is weaker
+# (FIX_DEPENDENCY_PENDING_RE below): it also matches the fix's own state
+# ("a fix pending their next release"), so it defers to
+# FIX_PENDING_DESCRIBES_RE instead of counting outright.
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# The weaker "pending" cues: a subject this issue's own prose uses for itself
+# governing a modal verb that eventually reaches "pending" ("this part needs
+# the other fix, pending its release"), or the fix described as pending a
+# release/merge/fix/change. Checked only when FIX_DEPENDENCY_RE did not
+# already match, since a verdict naming a real dependency elsewhere should
+# count regardless of any "fix pending" phrasing sharing the same reason.
+FIX_DEPENDENCY_PENDING_RE='\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\bpending\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
 # A verdict describing the fix itself as pending ("a fix pending their next
-# release") shares FIX_DEPENDENCY_RE's bare "pending" cue, but names the fix's
-# own state, not this issue's remaining work — exclude it from
+# release") shares FIX_DEPENDENCY_PENDING_RE's bare "pending" cue, but names
+# the fix's own state, not this issue's remaining work — exclude it from
 # elsewhere_dependency so it falls through to being tracked there.
 FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # A plan-level stop naming a part that waits on another issue and should be
@@ -420,15 +435,20 @@ other_repos() {
 # elsewhere_dependency — true when a blocked or plan-level stop names another
 # repository of this owner and says this issue's own work waits on a change
 # there. The blocked template's own "blocked on " is no cue: the reason after
-# it may open with the ref that already tracks the fix. A verdict that
+# it may open with the ref that already tracks the fix. FIX_DEPENDENCY_RE's
+# cues count outright, even alongside a "fix pending" phrase describing the
+# fix elsewhere in the same reason (an explicit "depends on owner/repo#N" is
+# a real dependency regardless). Only the weaker FIX_DEPENDENCY_PENDING_RE
+# cues, checked second, defer to FIX_PENDING_DESCRIBES_RE: a verdict that
 # describes the fix itself as pending (FIX_PENDING_DESCRIBES_RE) is not this
-# issue's own dependency even when it trips FIX_DEPENDENCY_RE's bare
+# issue's own dependency even when it trips FIX_DEPENDENCY_PENDING_RE's bare
 # "pending" cue.
 elsewhere_dependency() {
   scope_stop || return 1
   [ -n "$(other_repos)" ] || return 1
   local reason="${verdict_block#"$VERDICT_BLOCKED"}"
-  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$reason" || return 1
+  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$reason" && return 0
+  grep -qiE "$FIX_DEPENDENCY_PENDING_RE" <<<"$reason" || return 1
   ! grep -qiE "$FIX_PENDING_DESCRIBES_RE" <<<"$reason"
 }
 
@@ -780,6 +800,7 @@ settle_tracked_elsewhere() {
       || severity_owner_secret_sentence "$verdict_block"; } && return 0
   comments_carry '<!-- archon-settle-tracked-elsewhere: ' && return 0
   lookup_ref_kinds
+  [ "$all_refs_known" = 1 ] || return 0
   for n in "${refs[@]}"; do
     case "${kind[$n]:-}" in open-issue|pr) return 0 ;; esac
   done
