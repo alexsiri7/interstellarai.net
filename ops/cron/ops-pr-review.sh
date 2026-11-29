@@ -20,7 +20,8 @@
 #     script checks each read-only with one fixed command (`sudo -n -l`,
 #     `command -v`, `id`, `systemctl --user cat`, `stat`) and a second
 #     tool-less review over what it observed is final. A fact it could not
-#     check is named "not verified on the host" in the hold reason.
+#     check, or one only the second review named, is "not verified on the
+#     host" in the hold reason, or in the decision note when it merges.
 #       merge    squash-merge pinned to the reviewed head, then
 #                ops-self-update.sh --approve-reviewed <merge commit> makes
 #                exactly that commit live. A refusal stops this run's merges
@@ -64,6 +65,8 @@ source "$SCRIPT_DIR/lib/lachesis.sh"
 source "$SCRIPT_DIR/lib/owner-paths.sh"
 # shellcheck source=lib/owner-digest.sh
 source "$SCRIPT_DIR/lib/owner-digest.sh"
+# shellcheck source=lib/ship-breaker.sh
+source "$SCRIPT_DIR/lib/ship-breaker.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 OPS_REPO="${OPS_REPO:-alexsiri7/interstellarai.net}"
@@ -120,10 +123,12 @@ ops_review_new_hosts() {
 
 # ops_review_host_checks <verdict-json> <unverified-file> — for each host fact
 # the review named (deduplicated, at most 8), runs its kind's one fixed,
-# read-only command and prints the claim, the command and what it observed;
-# appends the command of each check whose result does not settle its fact to
-# <unverified-file>. The JSON never reaches a shell: an argument must match
-# its kind's pattern and is passed as one word.
+# read-only command and prints the claim, the command and what it observed,
+# redacted (ship_breaker_redact: a unit file can carry a token; a sudo listing
+# carries none, and its NOPASSWD: tags would read as one); appends the command
+# of each check whose result does not settle its fact to <unverified-file>.
+# The JSON never reaches a shell: an argument must match its kind's pattern
+# and is passed as one word.
 ops_review_host_checks() {
   local kind arg claim label out rc settled n=0
   local -a argv
@@ -154,6 +159,7 @@ ops_review_host_checks() {
         path:1) [[ "$out" == *"No such file or directory"* ]] && settled=1 ;;
       esac
       printf '$ %s\nexit %s\n' "$label" "$rc"
+      [ "$kind" = sudo ] || out=$(ship_breaker_redact <<<"$out")
       printf '%s\n' "$out" | head -n 40
       [ -n "$settled" ] || printf 'not verified on the host: the check exited %s\n' "$rc"
     fi
@@ -310,6 +316,7 @@ mapfile -t ROWS <<<"$HELD"
 for row in "${ROWS[@]}"; do
   read -r _ NUM MARK_SHA _ <<<"$row"
   N_HELD=$((N_HELD + 1))
+  : > "$TMP/unverified"
 
   if ! VIEW=$(gh pr view "$NUM" --repo "$OPS_REPO" \
        --json number,state,isDraft,headRefOid,mergeStateStatus,title,body,author,isCrossRepository,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null); then
@@ -388,7 +395,6 @@ for row in "${ROWS[@]}"; do
     fi
     echo "$HEAD_SHA $((N + 1))" > "$STATE/attempts-$NUM"
     REVIEWS=$((REVIEWS + 1))
-    : > "$TMP/unverified"
     review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" > "$TMP/prompt"
     if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
       skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
@@ -397,13 +403,20 @@ for row in "${ROWS[@]}"; do
     if [ "$VERDICT" = escalate ] && FACTS=$(printf '%s' "$VERDICT_JSON" | jq -e '.host_checks // [] | length | select(. > 0)'); then
       log "PR #$NUM: the escalation names $FACTS host facts; checking them and reviewing again"
       ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" > "$TMP/hostfacts"
+      CHECKED_JSON=$VERDICT_JSON
       review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" "$TMP/hostfacts" > "$TMP/prompt"
       if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
         skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
       fi
       VERDICT=$(final_verdict "$VERDICT_JSON")
+      # A fact first named on the second review has had no check.
+      [ "$VERDICT" != escalate ] || printf '%s' "$VERDICT_JSON" | jq -r --argjson c "$CHECKED_JSON" '
+        [.host_checks // [] | .[] | {kind, arg}] - [$c.host_checks[] | {kind, arg}] | unique[]
+        | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")' >> "$TMP/unverified"
     fi
     SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""'); SUMMARY=${SUMMARY//$'\n'/ }
+    UNVERIFIED=""
+    [ -s "$TMP/unverified" ] && UNVERIFIED=" (not verified on the host: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$TMP/unverified"))"
     case "$VERDICT" in
       block)
         if gh pr comment "$NUM" --repo "$OPS_REPO" --body "$(block_report "$HEAD_SHA" "$VERDICT_JSON")" >/dev/null 2>&1; then
@@ -415,8 +428,6 @@ for row in "${ROWS[@]}"; do
         fi
         continue ;;
       escalate)
-        UNVERIFIED=""
-        [ -s "$TMP/unverified" ] && UNVERIFIED=" (not verified on the host: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$TMP/unverified"))"
         if hold_for_owner "$NUM" "$NOTE_ON" escalated "the review escalated it — $SUMMARY$UNVERIFIED"; then
           echo "$HEAD_SHA escalate" > "$STATE/reviewed-$NUM"
           N_OWNER=$((N_OWNER + 1))
@@ -426,6 +437,7 @@ for row in "${ROWS[@]}"; do
         continue ;;
     esac
     echo "$HEAD_SHA merge" > "$STATE/reviewed-$NUM"
+    [ -z "$UNVERIFIED" ] || decide "$NUM" "$NOTE_ON" passed "the second review passed it — $SUMMARY$UNVERIFIED"
   fi
 
   SUBJECT=$(ci_skip_clean_line "$(field '.title // ""')")

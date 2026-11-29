@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for ops/cron/ops-pr-review.sh (#246): the scheduled reviewer that
 # merges the ops PRs pr-maintenance holds for a human. The real script end to
-# end, with gh, claude, curl, sudo and stat stubbed in $HOME/.local/bin (each records its
+# end, with gh, claude, curl, sudo and stat (and a test's systemctl) stubbed in $HOME/.local/bin (each records its
 # argv), ops-self-update.sh replaced by OPS_SELF_UPDATE, Lachesis by
 # LACHESIS_CALL_CMD, and the held PRs as ops-merge marks in a temp
 # DEADLINE_STATE_DIR.
@@ -261,6 +261,63 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls 'gh pr merge')" -eq 0 ]
     grep -qF 'looked at it (not verified on the host: sudo -n -l)' "$T/comments"
     jq -e '.verdict | endswith("(not verified on the host: sudo -n -l)")' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
+}
+
+@test "a host fact only the second review names is 'not verified on the host'" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 escalate "$(jq -nc --argjson s "$SUDOERS_CONCERN" '$s + [{kind: "systemd_unit", arg: "archon-serve.service", claim: "c"}]')"
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls systemctl)" -eq 0 ]
+    grep -qF 'looked at it (not verified on the host: systemd_unit archon-serve.service)' "$T/comments"
+}
+
+@test "an unverified host fact the second review merges past is in the decision note" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 merge
+    export SUDO_RC=1 SUDO_OUT='sudo: a password is required'
+    review
+    grep -q "^gh pr merge 500 " "$T/argv"
+    grep -q '^lachesis add_note .*passed — the second review passed it — looked at it (not verified on the host: sudo -n -l)' "$T/argv"
+}
+
+@test "a unit file's secret is redacted before the review sees it" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\nprintf "systemctl %%s\\n" "$*" >> "%s/argv"\necho "Environment=GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"\n' "$T" > "$STUB_BIN/systemctl"
+    chmod +x "$STUB_BIN/systemctl"
+    out_n 1 escalate '[{"kind": "systemd_unit", "arg": "archon-serve.service", "claim": "the unit sets GH_TOKEN"}]'
+    out_n 2 escalate
+    review
+    grep -qx 'systemctl --user cat -- archon-serve.service' "$T/argv"
+    grep -qF 'GH_TOKEN=[redacted]' "$T/prompt-2"
+    ! grep -q 'ghp_abcdefghijklmnop' "$T/prompt-2"
+}
+
+@test "an unverified host fact of one PR is not in another PR's hold reason" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    mark 501 "$SHA2"; pr 501 "$SHA2"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 escalate
+    out_n 3 escalate
+    export SUDO_RC=1 SUDO_OUT='sudo: a password is required'
+    review
+    [ "$(calls claude)" -eq 3 ]
+    jq -e '.verdict | endswith("(not verified on the host: sudo -n -l)")' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
+    jq -e '.verdict | contains("not verified") | not' "$OWNER_DIGEST_STATE/pending/interstellarai.net-501"
+}
+
+@test "host checks are deduplicated and capped at 8" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$(jq -nc '[range(9) | {kind: "user", arg: "u\(.)", claim: "user u\(.) exists"}] + [{kind: "user", arg: "u0", claim: "again"}]')"
+    out_n 2 escalate
+    review
+    [ "$(grep -c '^Claim: ' "$T/prompt-2")" -eq 9 ]
+    ! grep -qF 'Claim: again' "$T/prompt-2"
+    [ "$(grep -c 'over the 8-check cap' "$T/prompt-2")" -eq 1 ]
+    grep -A2 -F 'Claim: user u8 exists' "$T/prompt-2" | grep -qF 'over the 8-check cap'
+    grep -qF '(not verified on the host: id -- u8)' "$T/comments"
 }
 
 @test "host checks run nothing for an argument outside their kind's pattern" {
