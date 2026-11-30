@@ -489,7 +489,8 @@ is still recurring, which is not offered as a close default either, #305), a spe
 the verdict cites that exists, or in-app feedback that names no defect (closed with
 thanks). Precedent, spec and feedback closes are vetoed on a tier-3 outcome, on a
 verdict that leaves a spec decision to the owner, on a split, a plan-level split stop,
-or a stop on where to land the change (#270, below), and on a `Not done: blocked on`
+a stop on where to land the change (#270, below), or a MEDIUM/LOW security finding
+accepted as a documented risk (#377, below), and on a `Not done: blocked on`
 verdict whose blocker only the owner can clear (`owner_only_blocker`, #320, above):
 closing it is itself a call the factory would make with no question asked. Every close
 settle makes carries the label `factory-closed` (created on first use) and a comment
@@ -531,7 +532,15 @@ gated here and keeps the ordinary any-`gh`-failure park. This reframe release is
 ahead of `owner_only_blocker` (#320) and the tier-3 secret question (#305): a security
 finding also blocked on an owner-only step is released on its reframe pass without that
 wording, and only carries the blocker/secret phrasing once its verdict passes the
-risk-framing gate. Issues `pipeline-health-cron.sh`
+risk-framing gate. Under the same gates, a `Not done: blocked on` verdict on a
+`security`-labelled issue whose body states `**Severity:** MEDIUM` or `LOW` (as
+`archon-security-audit` files them), citing a requirement or spec that already made the
+trade-off (a spec path that exists, or `requirement NNN` found as `requirements/NNN-*.md`)
+and not saying it must change, is answered "accept and document" (#377): run again with
+direction to record the finding as an accepted risk in the project's security notes and
+close it, with a Lachesis note so the owner can reverse it; it is not closed on the spec
+it cites, is taken once per issue (`archon-settle-accept-risk`), and CRITICAL/HIGH
+findings still ask the owner. Issues `pipeline-health-cron.sh`
 filed (their body carries the "Auto-filed by `pipeline-health-cron.sh`" line) are never
 closed on the refs their verdict names, since the PR such a verdict names is usually
 what broke CI or the deploy; they close only when the alert resolved itself (main's push
