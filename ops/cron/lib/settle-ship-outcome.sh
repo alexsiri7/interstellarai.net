@@ -392,7 +392,16 @@ FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
 # as the subject of a modal verb ("cannot", "needs", "must", "waits"...), not
 # merely shares a clause with them (so "checks this part of the input before
 # accepting it" does not count): the rest of the reason can describe the fix,
-# in the same words. A bare "this"/"our"/"the remaining" right after
+# in the same words. The same subject-governs-a-modal-verb shape also counts
+# when the modal is "is"/"stays"/"remains" reaching "blocked until" ("this
+# issue is blocked until it ships", "this issue stays blocked until it
+# ships") or when the verb reaches "after"/"once"/"when" instead of
+# "until"/"before" ("this issue can only proceed after it ships", "this
+# issue can resume only when it ships"), and when the completion verb is
+# "owes" with one extra word allowed before it ("this item still owes work
+# after it", triage.md's own phrasing) — the same one-word allowance the
+# reversed, connector-first shape below already gives the resuming subject.
+# A bare "this"/"our"/"the remaining" right after
 # "until"/"before"/"then" counts too, whatever one of a handful of completion
 # verbs follows ("before this ships", "until this lands", "before this can
 # proceed", "then this repo can continue"), still with at most one word in
@@ -418,7 +427,7 @@ FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
 # below): it also matches the fix's own state ("a fix pending their next
 # release"), so it defers to FIX_PENDING_DESCRIBES_RE instead of counting
 # outright.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
 # FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
 # "item", "issue", "work"); that list cannot enumerate every noun a verdict
 # might use for this issue's own local work ("the dashboard here needs an API
@@ -427,13 +436,15 @@ FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)
 # settle script here") is this issue's own local-work cue regardless of which
 # noun it names, so it stands in for the enumerated list in the same four
 # shapes FIX_DEPENDENCY_RE checks: the subject governing a modal verb that
-# reaches "until"/"before", "until"/"before" followed by the subject,
+# reaches "until"/"before"/"after"/"once"/"when" or reaches "owes" with one
+# extra word allowed before it ("the settle script here still owes work
+# after it merges"), "until"/"before" followed by the subject,
 # "until"/"before"/"then" followed by the subject and a completion verb, and
 # — since "here" is as unambiguous an anchor as the enumerated nouns, this
 # one also allows the once/after shape FIX_DEPENDENCY_RE's own version
 # requires "it"/"that"/"the <word>" to open on — "once alexsiri7/lachesis#445
 # merges, the settle script here can call it".
-FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
 # The weaker "pending" cues: a subject this issue's own prose uses for itself
 # governing a modal verb that eventually reaches "pending" ("this part needs
 # the other fix, pending its release"), or the fix described as pending a
