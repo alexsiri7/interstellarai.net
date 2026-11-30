@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # archon-update.sh — weekly Archon engine upgrade, run from cron:
 #   0 3 * * 0 <repo>/ops/cron/archon-update.sh >> ~/.local/state/archon-cron/logs/archon-update.log 2>&1
+#   3-59/10 * * * * <repo>/ops/cron/archon-update.sh --retry-deferred >> ~/.local/state/archon-cron/logs/archon-update.log 2>&1
 #
 # The engine is the fork checkout at $ARCHON_LIVE_DIR (/mnt/ext-fast/archon,
 # branch upstream-sync-<version>: the upstream release tag plus the factory's
@@ -23,6 +24,9 @@
 #      `running` (lib/archon-active-runs.sh, plus a pgrep for the CLI) or the
 #      run listing cannot be read. Paused runs are durable waits the server
 #      resumes on its own after a restart, so they do not block.
+#      A deferred run is retried by the --retry-deferred tick every 10
+#      minutes until it stops deferring; any other --retry-deferred
+#      invocation exits before loading secrets, touching nothing.
 #   3. worktree: the one fetch into the live repo is the release tag itself
 #      (`git fetch --no-tags upstream refs/tags/<tag>:refs/tags/<tag>`: one ref
 #      plus its objects, no working file changes). Then
@@ -162,6 +166,14 @@ SMOKE_DIR="${ARCHON_UPDATE_SMOKE_DIR:-$PROJECT_ROOT/interstellarai.net}"
 SMOKE_TIMEOUT="${ARCHON_UPDATE_SMOKE_TIMEOUT:-300}"
 ARCHON_USER_HOME="${ARCHON_HOME_DIR:-/mnt/ext-fast/archon-home}"
 RUNBOOK="ops/cron/ARCHON-0.10-CUTOVER.md and the 'Archon auto-update' section of ops/cron/README.md (interstellarai.net)"
+
+# --retry-deferred (the 10-minute crontab line): run only while the last run
+# deferred; anything else is a silent no-op before secrets, lock or log.
+RETRY_DEFERRED=""
+if [ "${1:-}" = --retry-deferred ]; then
+    RETRY_DEFERRED=1
+    [ "$(grep -s '^outcome=' "$STATUS_FILE" | cut -d= -f2)" = deferred ] || exit 0
+fi
 
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
@@ -700,7 +712,7 @@ if ! flock -n 9; then
     log "another archon-update run holds $LOCK_FILE — exiting"
     exit 0
 fi
-log "=== archon update start ==="
+log "=== archon update start${RETRY_DEFERRED:+ (retrying a deferred update)} ==="
 
 if [ ! -d "$LIVE_DIR/.git" ] || ! git -C "$LIVE_DIR" remote get-url "$UPSTREAM" >/dev/null 2>&1; then
     log "ERROR: $LIVE_DIR is not a git checkout with a '$UPSTREAM' remote"
