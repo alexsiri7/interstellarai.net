@@ -22,7 +22,8 @@ setup() {
     # comments-json-<N> the full comment array (login, association, url) instead.
     # The #259 lookups read head (main's SHA), runs-<sha> (gh run list JSON),
     # deps-<sha> (deployments) with depstate-<id> (its latest state), and
-    # file-<path with / as _> (a file that exists). GH_COMMENT_RC fails `issue comment`.
+    # file-<path with / as _> (a file that exists), or dir-<path> (a directory's
+    # entry names, one per line). GH_COMMENT_RC fails `issue comment`.
     # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
@@ -61,6 +62,7 @@ case "$*" in
     cat "$GH_FIXTURES/deps-$sha" 2>/dev/null || echo '[]' ;;
   "api "*/contents/*)
     p=${2#*/contents/}
+    [ -e "$GH_FIXTURES/dir-${p//\//_}" ] && { jq -R '{name: .}' "$GH_FIXTURES/dir-${p//\//_}" | jq -s | jq -r "$4"; exit; }
     [ -e "$GH_FIXTURES/file-${p//\//_}" ] && echo file || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
   "api "*/pulls/*)
     [ -e "$GH_FIXTURES/gone-${2##*/}" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
@@ -2808,4 +2810,99 @@ assert_landed_here() {
 
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [ "$(gh_calls 'issue create')" -eq 0 ]
+}
+
+# ── Accepting a MEDIUM/LOW security finding a requirement decided (#377) ─────
+
+# The verdict un-reminder #506 (SEC-M2) parked on, 2026-11-24, and the issue
+# as the security audit filed it.
+accept_risk_issue() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on An owner-level product decision is required: whether to accept the current registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding) or start binding registration to device/install identity, accepting the custom-ROM/rooted-device lockout cost requirement 020 explicitly chose to avoid. No human has made this call in the issue thread — all six comments are automated settle narration, not an owner's own judgment, so the project policy's 'owner already decided in the thread' closing path does not apply.. Issue #506 (alexsiri7/un-reminder) restates a registration-abuse scenario that code and requirements 019/020 confirm is an intentional design trade-off (req 020: "a Play-verified install can always register again... this requirement does not try to prevent that"), not a bug. Routed BLOCKED again, pending that owner call; full evidence in triage.md.
+Report: /x/triage.md
+LOG
+    fixture title-506 '[Security] SEC-M2: Multiple identities per install bypass per-user spend caps'
+    fixture body-506 "$(printf '**Severity:** MEDIUM\n\n**Location:** `worker/src/routes/register.ts:42-96`\n\n**Description:** One licensed install can register as many identities as it wants.')"
+    fixture labels-506 "$(printf 'security\narchon:in-progress')"
+    fixture dir-requirements "$(printf '001-stochastic-triggers.md\n019-per-user-spend-caps.md\n020-play-integrity-registration.md')"
+}
+
+@test "accept and document, pickup on: the real un-reminder #506 verdict is accepted and runs again, asking nothing" {
+    lachesis_on
+    accept_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "\*\*Decision (factory, [0-9-]*): accept and document.\*\* This MEDIUM security finding waits only on a trade-off \`requirements/020-play-integrity-registration.md\`, \`requirements/019-per-user-spend-caps.md\` already made" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 506 and (.text | contains("Accepted MEDIUM security finding #506 as a documented risk"))'
+    [[ "$output" == *"#506 — accepted as a documented risk"* ]]
+}
+
+@test "accept and document, pickup off: re-queued with the decision as direction" {
+    export LACHESIS_CALL_CMD="$T/no-such-lachesis"
+    accept_risk_issue
+    fixture body-506 '**Severity:** LOW'
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506 "--add-label archon:queued"
+    grep -q -- "This LOW security finding waits only on a trade-off" "$GH_ARGV"
+}
+
+# A requirement path the verdict cites that "already decides" it would close it
+# as the spec deciding it, with no risk recorded.
+@test "accept and document wins over the spec close for a security finding" {
+    lachesis_on
+    accept_risk_issue
+    printf 'Not done: blocked on requirements/020-play-integrity-registration.md:12 already decides that re-registration is allowed; the daily ceiling bounds the worst case.\nReport: /x\n' > "$RUN_LOG"
+    touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "trade-off \`requirements/020-play-integrity-registration.md:12\` already made" "$GH_ARGV"
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+}
+
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a requirement that must change, answered before, tier 3, or a health issue still asks the owner" {
+    lachesis_on
+    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change marker tier3 health; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        accept_risk_issue
+        case "$case" in
+            critical) fixture body-506 '**Severity:** CRITICAL' ;;
+            high) fixture body-506 '**Severity:** HIGH' ;;
+            no-severity) fixture body-506 'One install can register many identities.' ;;
+            no-label) fixture labels-506 'archon:in-progress' ;;
+            no-requirement-file) fixture dir-requirements '001-stochastic-triggers.md' ;;
+            no-requirement-cited) sed -i 's/requirements\? \?0[0-9][0-9]\(\/020\)\?/the design/g; s/req 020/the design/' "$RUN_LOG" ;;
+            requirement-must-change) sed -i 's/Routed BLOCKED again/Requirement 020 must be revised to bind registration. Routed BLOCKED again/' "$RUN_LOG" ;;
+            marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
+            tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
+            health) fixture body-506 "$(printf '**Severity:** MEDIUM\nAuto-filed by `pipeline-health-cron.sh`')" ;;
+        esac
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'archon-settle-accept-risk')" -eq 0 ] || { echo "case $case accepted"; return 1; }
+        assert_parked 506
+        grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
+@test "accept and document whose release fails posts nothing and exits 1" {
+    accept_risk_issue
+
+    GH_EDIT_RC=1 run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
 }

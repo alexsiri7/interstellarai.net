@@ -87,6 +87,15 @@
 # this never applies to it; it keeps the ordinary "any gh failure parks"
 # fallback above.
 #
+# Under the same gates, another call is the factory's own too (#377): a
+# MEDIUM or LOW security finding stopped only on a trade-off a requirement
+# already made is accepted, not asked about. The issue runs again with
+# direction to record it as a documented, accepted risk and close it; a
+# Lachesis note reports the decision so the owner can reverse it. CRITICAL
+# and HIGH findings, and a verdict that says the requirement must change,
+# still go to the owner, and it is never closed on the spec it cites, which
+# would skip the record.
+#
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
 # A verdict whose reason is a placeholder (lib/ship-verdict.sh, #209) counts as
@@ -304,11 +313,13 @@ defers=0
 # fallback, not withheld.
 health_filed=1
 title="" body="" issue_labels="" view_ok=0
+security_label=0
 if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
     && body=$(jq -r '.body // ""' <<<"$view" 2>/dev/null); then
   view_ok=1
   title=$(jq -r '.title // ""' <<<"$view")
   issue_labels=$(jq -r '[.labels[]?.name] | join("\n")' <<<"$view")
+  jq -e 'any(.labels[]?; .name == "security")' <<<"$view" >/dev/null 2>&1 && security_label=1
   # shellcheck disable=SC2016  # the backticks are issue markdown, not shell
   [[ "$body" == *'Auto-filed by `pipeline-health-cron.sh`'* ]] || health_filed=0
 fi
@@ -358,6 +369,43 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
+
+# A requirement or spec the verdict says made the choice the finding questions.
+ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|decided|chose|chosen|chooses|accepts|accepted|states|specifies|rules)\b|by design|on purpose|deliberate(ly)?|intentional|trade-?off'
+# A verdict saying the fix would change that requirement: the owner's call.
+ACCEPT_RISK_VETO_RE='(must|should|needs? to|has to|have to|would have to) (revise|change|amend|update|rewrite|reopen|drop|replace) (the |its |this |that )?(specs?|requirements?)|\b(specs?|requirements?)( [0-9]+)? (must|should|needs? to|has to|would have to) (be )?(revised?|changed?|amend(ed)?|updated?|rewrit(e|ten)|drop(ped)?|replaced?)\b|\b(specs?|requirements?)( [0-9]+)? (do(es)?n.t|does not|do not|never) (cover|address|decide|resolve|anticipate)'
+
+# cited_requirements — the requirement or spec files the verdict cites that
+# exist on the default branch: a spec path (fc_spec_paths), or a requirement
+# named by number ("requirement 020", "requirements 019/020") found as
+# requirements/<number>-*.md, the layout every project's requirements use.
+cited_requirements() {
+  local found nums n name names
+  found=$(fc_spec_paths "$repo" "$verdict_block") || found=""
+  nums=$(grep -oiE '\b(requirements?|reqs?)\.? [0-9]{1,4}((,| and|,? or| ?/) ?[0-9]{1,4})*' <<<"$verdict_block" \
+    | grep -oE '[0-9]+' | awk '!seen[$0+0]++' | head -3)
+  if [ -n "$nums" ] && names=$(gh api "repos/$repo/contents/requirements" --jq '.[].name' 2>/dev/null); then
+    for n in $nums; do
+      name=$(grep -m1 -E "^0*$((10#$n))-.*\.md$" <<<"$names") || continue
+      [[ "$found" == *"requirements/$name"* ]] || found+="${found:+, }\`requirements/$name\`"
+    done
+  fi
+  [ -n "$found" ] || return 1
+  echo "$found"
+}
+
+# accept_risk_stop — true when a "Not done: blocked on" verdict stops a
+# security finding filed as MEDIUM or LOW (the security label and the
+# **Severity:** line the security audit workflow files it with) only on a
+# trade-off a requirement it cites already made (#377). Sets accept_severity
+# and accept_cites.
+accept_severity="" accept_cites=""
+accept_risk_stop() {
+  [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
+  accept_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$') || return 1
+  grep -qiE "$ACCEPT_RISK_CUE_RE" <<<"$verdict_block" && ! grep -qiE "$ACCEPT_RISK_VETO_RE" <<<"$verdict_block" \
+    && accept_cites=$(cited_requirements)
+}
 
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
@@ -431,6 +479,8 @@ owner_blocked=0
 # already declares BLOCKED, so treating it as tier 3 costs only a question.
 [[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
   && severity_owner_secret_sentence "$verdict_block" && tier=3
+accept_risk=0
+[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && accept_risk_stop && accept_risk=1
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -448,6 +498,7 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
   { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop; } && fc_judge=0
+  [ "$accept_risk" = 1 ] && fc_judge=0
 
   # self-resolved: an alert pipeline-health filed whose condition is false now
   # (the one close a health-filed issue gets, #107: its verdict's refs are
@@ -685,10 +736,39 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# settle_accept_risk — answers a MEDIUM or LOW security finding stopped only
+# on a requirement's trade-off (accept_risk_stop) with "accept and document",
+# releases the issue to run again with that as direction and exits 0 (#377).
+# Returns when the verdict is not such a stop or it was answered before, so a
+# run that comes back stopped again asks the owner. The release comes first,
+# as in settle_land_here.
+settle_accept_risk() {
+  [ "$accept_risk" = 1 ] || return 0
+  comments_carry '<!-- archon-settle-accept-risk -->' && return 0
+  if ! lachesis_release_issue "$repo" "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
+    exit 1
+  fi
+  gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
+
+**Decision (factory, $(date +%F)): accept and document.** This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this.
+Released to run again with this as direction. ${requeue_note} Run log: \`${run_log}\`
+
+<!-- archon-settle-accept-risk -->
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — released, but could not comment the accept-and-document decision"
+  lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
+      "Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue. The run's verdict: ${verdict:0:300}" \
+    && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${accept_cites}); released to run again"
+  exit 0
+}
+
 if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_split
   settle_land_here
   settle_plan_split
+  settle_accept_risk
 fi
 
 stale_note=""

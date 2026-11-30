@@ -47,7 +47,12 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
   - *The factory's own records are direction.* A comment headed
     `Scope (factory split, <date>)` is a split made under this rule: judge the item as
     scoped to what it keeps, as for an owner's dated scope section. A comment headed
-    `Decision (factory, <date>): land it here` settles where the change lands.
+    `Decision (factory, <date>): land it here` settles where the change lands. One
+    headed `Decision (factory, <date>): accept and document` settles a MEDIUM or LOW
+    security finding whose trade-off a requirement already made (#377): record it as
+    an accepted risk in the project's security notes (what can happen, what bounds the
+    worst case, the requirement that chose it) and close the item; never `BLOCKED` on
+    whether to accept it.
 - **Everything else goes to the owner.** Ask only when closing would change what the
   project should be (a spec decision: say that the spec would have to change), or when
   no reason above applies and no rule above decides it, or when the item waits on a
