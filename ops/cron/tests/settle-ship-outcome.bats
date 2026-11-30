@@ -2940,6 +2940,30 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     done
 }
 
+# #370's own motivating example: a tracking issue a human or another process
+# filed carries this issue's ref in its body but no archon-tracked-from
+# marker and is not named by the verdict, so neither named_nums nor the old
+# marker-only lookup would find it (R2). Three candidates probe the guard
+# together: #50's "#4770" is a decoy a naive substring match would catch but
+# the boundary regex must not (it is a different issue number entirely); #100
+# carries a marker for a wholly different original issue (#9999) and must
+# stay excluded from the ref fallback even though its own body also mentions
+# this issue's ref in passing; only #450's bare, boundary-matched ref is a
+# genuine match. All three outrank #450 by number, so a correct result
+# proves the guards, not just that min() found the lowest number.
+@test "fix elsewhere: an open issue there tracked only by a bare qualified ref, with no marker, is linked, not filed again" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net
+    fix_elsewhere_verdict
+    fixture issue-list '[{"number":50,"body":"From the Cosmic Match security audit (alexsiri7/testproj#4770, unrelated)."},{"number":100,"body":"Filed for something else.\n\n<!-- archon-tracked-from: alexsiri7/testproj#9999 -->\n\nSee also alexsiri7/testproj#477 for background."},{"number":450,"body":"From the Cosmic Match security audit (alexsiri7/testproj#477, SEC-09)."}]'
+
+    run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#450
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'label create security')" -eq 0 ]
+}
+
 @test "fix elsewhere not taken: each failing check parks and asks the owner, filing nothing" {
     lachesis_on
     for case in unregistered list-fails two-repos marker owner-only secret open-ref same-repo-ref-lookup-fails health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails list-search-fails create-fails create-bad-number; do
@@ -3090,21 +3114,29 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
 # guard (the only thing excluding this case, since the named branch does not
 # narrow to a sentence the way the generic branch does) must not let an
 # unrelated same-owner repo mentioned elsewhere in the block stand in for it
-# (R5).
+# (R5), including when the self-reference's own clause ends in a period
+# right after the repo name instead of a comma — the guard must strip that
+# trailing period before comparing, not treat "alexsiri7/testproj." as some
+# repo other than this one (R1).
 @test "fix elsewhere not taken: a belongs-in phrase naming this repo itself, beside an unrelated other-repo mention, parks and asks" {
     lachesis_on
     lachesis_registers alexsiri7/lachesis
-    printf 'Not done: blocked on the fix belongs in alexsiri7/testproj, in the renderer module. For background, a similar bug was fixed in alexsiri7/lachesis#12 (closed) last year, unrelated to this one.\nReport: /x/triage.md\n' > "$RUN_LOG"
-    fixture ref-50 '{"state":"open","labels":[]}'
-    ref 12 closed-issue
+    for verdict in \
+        'Not done: blocked on the fix belongs in alexsiri7/testproj, in the renderer module. For background, a similar bug was fixed in alexsiri7/lachesis#12 (closed) last year, unrelated to this one.' \
+        'Not done: blocked on the fix belongs in alexsiri7/testproj. It is in the renderer module. For background, a similar bug was fixed in alexsiri7/lachesis#12 (closed) last year, unrelated to this one.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
+        fixture ref-50 '{"state":"open","labels":[]}'
+        ref 12 closed-issue
 
-    run "$SCRIPT" testproj 50 "$RUN_LOG"
+        run "$SCRIPT" testproj 50 "$RUN_LOG"
 
-    [ "$status" -eq 0 ]
-    [ "$(gh_calls 'issue close')" -eq 0 ]
-    [ "$(gh_calls 'issue create')" -eq 0 ]
-    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
-    assert_parked 50
+        [ "$status" -eq 0 ] || { echo "$verdict: status $status"; return 1; }
+        [ "$(gh_calls 'issue close')" -eq 0 ] || { echo "$verdict: closed"; return 1; }
+        [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "$verdict: filed"; return 1; }
+        [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ] || { echo "$verdict: took"; return 1; }
+        assert_parked 50
+    done
 }
 
 # FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository, so the repo

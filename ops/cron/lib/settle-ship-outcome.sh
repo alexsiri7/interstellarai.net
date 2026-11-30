@@ -523,10 +523,16 @@ elsewhere_dependency() {
 # exactly one other repository of this repository's owner, and is not a
 # dependency on a change there. FIX_ELSEWHERE_NAMED_RE's "belongs in
 # owner/repo" can name this repository's own slug too ("the fix belongs in
-# alexsiri7/testproj"), which is not an elsewhere signal at all; when
-# FIX_ELSEWHERE_GENERIC_RE (which already says "a different/separate/
-# another/other repository", so never names this repo) did not match, the
-# repo FIX_ELSEWHERE_NAMED_RE names must differ from $repo.
+# alexsiri7/testproj"), which is not an elsewhere signal at all; the repo it
+# names must differ from $repo once a trailing sentence-ending period is
+# stripped the same way other_repos() strips one (R1) — without that strip,
+# "belongs in alexsiri7/testproj." (period) is not string-equal to
+# "alexsiri7/testproj" and the guard would wrongly let a same-owner repo
+# mentioned anywhere else in the block stand in as the target instead of
+# vetoing the self-reference. Because FIX_ELSEWHERE_NAMED_RE already names the
+# target directly, that name alone is the target — never a different repo
+# found by scanning the rest of the block (other_repos), which could be an
+# unrelated same-owner mention (R1).
 #
 # FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository (it only
 # ever says "a different/separate/another/other repository"), so the repo it
@@ -540,23 +546,25 @@ elsewhere_dependency() {
 # sentence boundary — rather than the whole verdict_block.
 fix_elsewhere_target() {
   scope_stop || return 1
-  local scope="$verdict_block"
   if grep -qiE "$FIX_ELSEWHERE_GENERIC_RE" <<<"$verdict_block"; then
+    local scope
     scope=$(grep -oiE "([^.;]|\\.[^ ])*${FIX_ELSEWHERE_GENERIC_RE}([^.;]|\\.[^ ])*" \
       <<<"$verdict_block" | head -1)
     grep -qiE "$FIX_ELSEWHERE_NEG_RE" <<<"$scope" && return 1
-  else
-    local named_elsewhere
-    named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$verdict_block" \
-      | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1)
-    [ -n "$named_elsewhere" ] || return 1
-    [[ "${named_elsewhere,,}" != "${repo,,}" ]] || return 1
+    elsewhere_dependency && return 1
+    local -a named
+    mapfile -t named < <(other_repos "$scope")
+    [ "${#named[@]}" -eq 1 ] || return 1
+    echo "${named[0]}"
+    return 0
   fi
+  local named_elsewhere
+  named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$verdict_block" \
+    | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1 | sed -E 's#[.]+$##')
+  [ -n "$named_elsewhere" ] || return 1
+  [[ "${named_elsewhere,,}" != "${repo,,}" ]] || return 1
   elsewhere_dependency && return 1
-  local -a named
-  mapfile -t named < <(other_repos "$scope")
-  [ "${#named[@]}" -eq 1 ] || return 1
-  echo "${named[0]}"
+  echo "${named_elsewhere,,}"
 }
 
 # plan_split_stop — true when a plan-level stop (outcome.ts's catch-all, not
@@ -899,8 +907,9 @@ qualify_bare_refs() {
 # that fails exits 1 and the next settle links that issue instead of filing
 # it again.
 settle_tracked_elsewhere() {
-  local target security state list num="" how n url problem fix
+  local target security state list num="" how n url problem fix repo_lc
   local -a named_nums open_nums=() labels=()
+  repo_lc="${repo,,}"
   target=$(fix_elsewhere_target) || return 0
   [ "$owner_blocked" = 1 ] && return 0
   { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
@@ -935,9 +944,24 @@ settle_tracked_elsewhere() {
   if [ "${#open_nums[@]}" -eq 1 ]; then
     num=${open_nums[0]} how="the verdict names $target#$num, which is open"
   else
+    # A target issue this settle path filed earlier carries the marker; one a
+    # human or another process filed to track the same fix carries no marker
+    # but names this issue as a fully-qualified ref ($repo#$issue, the same
+    # boundary bare refs use, so "alexsiri7/testproj#4770" is not read as
+    # naming #477) — #370's own example (alexsiri7/interstellarai.net#369,
+    # "From the Cosmic Match security audit (alexsiri7/cosmic-match#477,
+    # SEC-09…)") has neither a named_nums ref nor a marker (R2). An issue
+    # carrying a marker for a *different* original issue is excluded from the
+    # ref fallback even if its quoted problem/fix text also happens to
+    # mention this issue's ref in passing: that issue already tracks
+    # something else.
     if ! list=$(gh issue list --repo "$target" --state open --limit 500 --json number,body 2>/dev/null) \
         || ! num=$(jq -r --arg marker "<!-- archon-tracked-from: ${repo,,}#$issue -->" \
-                     '[.[] | select((.body // "") | ascii_downcase | contains($marker)) | .number] | min // empty' \
+                     --arg refRe "(^|${BARE_REF_BOUNDARY_RE})${repo_lc//./\\.}#${issue}(\$|${BARE_REF_BOUNDARY_RE})" \
+                     '[.[] | select(((.body // "") | ascii_downcase) as $b
+                       | ($b | contains($marker))
+                         or (($b | test($refRe)) and (($b | contains("<!-- archon-tracked-from:")) | not))
+                       ) | .number] | min // empty' \
                      <<<"$list" 2>/dev/null); then
       echo "$(date -Is) [issue-pickup] $project: #$issue — could not list $target's open issues to check for one already tracking it; not filed there"
       return 0
