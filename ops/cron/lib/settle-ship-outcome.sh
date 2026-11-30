@@ -52,7 +52,7 @@
 # a question's default taken after two days on tier 2, and dropped on tier 3,
 # where the question waits. A tier comes from the outcome JSON's "tier" (none
 # today, so tier 2) raised by a keyword floor; a pipeline-health issue is tier
-# 3. A "Not done: blocked on" verdict whose blocker only the owner can clear
+# 3. A blocked or plan-level stop whose blocker only the owner can clear
 # (owner_only_blocker, lib/severity.sh) gets no default either, is not
 # released by a stale ref, and is not closed by the judgment-close path below
 # either (#320). Each action is taken or offered once per issue (a comment
@@ -370,28 +370,33 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # A bare "another repository" is not enough: a blocker can live there too.
 FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
 # A verdict whose own work waits on another repository's change: "blocked on
-# owner/repo#N", "depends on owner/repo#N", "a change there must land first",
-# "this part cannot start until it ships", "before this part can proceed",
-# "this item cannot proceed until it ships" (triage.md's own "this item"),
-# "it must ship before this can proceed", "a change there must land before
-# this ships" or "...until this ships", "pending their release". This issue
-# still owes work, so it is a dependency, not tracked there. "Until" and
-# "before" count when a subject this issue's own prose uses for itself —
-# "part", "item", "issue", "work" — governs them as the subject of a modal
-# verb ("cannot", "needs", "must", "waits"...), not merely shares a clause
-# with them (so "checks this part of the input before accepting it" does not
-# count): the rest of the reason can describe the fix, in the same words. A
-# bare "this"/"our"/"the remaining" right after "until"/"before" counts too,
-# whatever one of a handful of completion verbs follows ("before this ships",
-# "until this lands", "before this can proceed"), still with at most one word
-# in between, so that "merged before this repo's own release process ran" (a
+# owner/repo#N", "depends on owner/repo#N", "a change there must land first"
+# (or merge/ship/deploy/release first), "this part cannot start until it
+# ships", "before this part can proceed", "this item cannot proceed until it
+# ships" (triage.md's own "this item"), "it must ship before this can
+# proceed", "a change there must land before this ships" or "...until this
+# ships", "once it ships, this issue can proceed", "after it merges this
+# issue can continue", "must merge first; then this repo can continue",
+# "pending their release". This issue still owes work, so it is a dependency,
+# not tracked there. "Until" and "before" count when a subject this issue's
+# own prose uses for itself — "part", "item", "issue", "work" — governs them
+# as the subject of a modal verb ("cannot", "needs", "must", "waits"...), not
+# merely shares a clause with them (so "checks this part of the input before
+# accepting it" does not count): the rest of the reason can describe the fix,
+# in the same words. A bare "this"/"our"/"the remaining" right after
+# "until"/"before"/"then" counts too, whatever one of a handful of completion
+# verbs follows ("before this ships", "until this lands", "before this can
+# proceed", "then this repo can continue"), still with at most one word in
+# between, so that "merged before this repo's own release process ran" (a
 # noun phrase, not this issue's completion) does not count, nor does a bare
 # "it" ("before it can be stored" is the fix's own description, not this
-# issue's). "Pending" alone, without "until"/"before", is weaker
-# (FIX_DEPENDENCY_PENDING_RE below): it also matches the fix's own state
-# ("a fix pending their next release"), so it defers to
-# FIX_PENDING_DESCRIBES_RE instead of counting outright.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|land(s)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# issue's). The same "once"/"after" the elsewhere change completes, this
+# issue's own bare subject resumes, counts too ("once it ships, this issue
+# can proceed"), within the same sentence. "Pending" alone, without
+# "until"/"before", is weaker (FIX_DEPENDENCY_PENDING_RE below): it also
+# matches the fix's own state ("a fix pending their next release"), so it
+# defers to FIX_PENDING_DESCRIBES_RE instead of counting outright.
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
 # The weaker "pending" cues: a subject this issue's own prose uses for itself
 # governing a modal verb that eventually reaches "pending" ("this part needs
 # the other fix, pending its release"), or the fix described as pending a
@@ -409,8 +414,7 @@ FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
 
-# outcome.ts's plan-level stop: planning stopped on a call it would not make.
-PLAN_STOP='Not done: planning stopped on calls only a person can make'
+# PLAN_STOP, outcome.ts's plan-level stop, lives in lib/ship-verdict.sh.
 
 # scope_stop — true when the verdict is a blocked or plan-level stop, the two
 # a scope call (land it here, fix elsewhere) can answer.
@@ -519,7 +523,12 @@ fi
 tier=$(severity_tier "$declared_tier" "$verdict_block"$'\n'"$title")
 [ "$health_filed" = 1 ] && tier=3
 owner_blocked=0
-[[ "$verdict" == "$VERDICT_BLOCKED"* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
+# PLAN_STOP's own fixed wording ("calls only a person can make") trips the
+# owner-blocker keyword floor by itself; check the free prose after it, not
+# the template.
+blocker_text="$verdict_block"
+[[ "$verdict" == "$PLAN_STOP"* ]] && blocker_text="${verdict_block#"$PLAN_STOP".}"
+scope_stop && owner_only_blocker "$blocker_text" && owner_blocked=1
 # A "Not done: blocked on" verdict naming a credential cue word beside an
 # UPPER_SNAKE variable or a third-party account is an owner-held secret even
 # when its wording misses the keyword floor above (#305 R2); the verdict

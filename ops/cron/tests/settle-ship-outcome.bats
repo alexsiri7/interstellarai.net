@@ -2974,6 +2974,25 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
 }
 
+# A plan-level stop's own fixed wording ("calls only a person can make") must
+# not itself be read as an owner-only blocker (it would veto every plan-level
+# stop); but a genuine owner-only blocker named in the plan's free prose,
+# alongside a fix-elsewhere phrase, still parks and asks, exactly as it does
+# for a $VERDICT_BLOCKED stop.
+@test "fix elsewhere not taken: a plan-level stop naming a genuine owner-only blocker parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf '%s\n' '{"delivered":false,"reason":"blocked","pr_url":"","summary":"Not done: planning stopped on calls only a person can make. The classifier change lives entirely in a separate repository, alexsiri7/lachesis; only the owner can authorize deploying there.\nReport: /x/plan.md"}' > "$RUN_LOG"
+    fixture ref-61 '{"state":"open","labels":[]}'
+
+    run "$SCRIPT" testproj 61 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 61
+}
+
 # A verdict whose own work waits on another registered repo's change still owes
 # that work here: it is a dependency, never closed as tracked there.
 @test "fix elsewhere not taken: a cross-repo dependency, or a bare mention of another repo, parks and asks" {
@@ -2992,7 +3011,11 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; a change there must land before this ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; a change there must land until this ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis, a fix pending their next release; this issue depends on alexsiri7/lachesis#445 and then needs a config bump here.' \
-        'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first. Same as precedent issue #212, a false positive.'; do
+        'Not done: blocked on alexsiri7/lachesis#445, a change in another repository that must land first. Same as precedent issue #212, a false positive.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; once it ships, this part can proceed.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; after it merges, this part can proceed.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; it must merge first; then this repo can proceed.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part requires it to be deployed first.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
