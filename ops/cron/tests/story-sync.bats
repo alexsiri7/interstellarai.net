@@ -74,8 +74,10 @@ STUB
 #!/usr/bin/env bash
 echo "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
-    "repo clone") git clone -q "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
-    "pr list") ;;
+    "repo clone")
+        br=(); [[ " $* " == *" --branch story/annie-sync "* ]] && br=(--branch story/annie-sync)
+        git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
+    "pr list") [ -n "${PR_OPEN:-}" ] && echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
 esac
 STUB
@@ -307,4 +309,23 @@ annotations_json() {
     [ "$status" -eq 1 ]
     grep -q 'ANNIE_GAME_EXPORT_TOKEN' <<<"$output"
     [ ! -f "$HOME/gh-calls" ]
+}
+
+@test "bundle mode builds on an open sync PR's branch, keeping its fix-up commits" {
+    bundle_mode
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    # Someone fixes tests on the open PR's branch.
+    fix="$TEST_TMP/fix"
+    git clone -q --branch story/annie-sync "$ORIGIN" "$fix"
+    echo ok > "$fix/test-fix.txt"
+    git -C "$fix" add -A && git -C "$fix" -c user.name=t -c user.email=t@t commit -q -m fix && git -C "$fix" push -q origin HEAD:story/annie-sync
+    # Annie changes; the PR is still open.
+    export PR_OPEN=1
+    echo '{"files":[{"path":"content/acts.json","encoding":"utf8","content":"{\"acts\":[1]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    git -C "$ORIGIN" show story/annie-sync:test-fix.txt | grep -qx ok
+    git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '\[1\]'
+    ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
 }
