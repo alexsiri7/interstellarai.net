@@ -37,6 +37,17 @@ KEYSTORE_PATH="$KEYSTORE_DIR/${PROJECT}-release.jks"
 CREDS_PATH="$KEYSTORE_DIR/${PROJECT}-release.creds.txt"
 ALIAS="$PROJECT"
 VALIDITY_DAYS=10000  # ~27 years; Play Store requires ≥25
+# Key algorithm. EC P-256 by default since 2026-11-30 (no new RSA keys after
+# the November 2026 rumour of a practical factoring attack on RSA). Android's
+# APK v2/v3 signing schemes support EC. Not yet tried as a Play upload key: if
+# Play Console refuses the certificate, re-run with ANDROID_KEYALG=RSA and
+# record that here.
+KEYALG="${ANDROID_KEYALG:-EC}"
+case "$KEYALG" in
+  EC)  KEYSIZE_ARGS=(-keyalg EC -groupname secp256r1) ;;
+  RSA) KEYSIZE_ARGS=(-keyalg RSA -keysize 4096) ;;
+  *)   echo "ANDROID_KEYALG must be EC or RSA, got: $KEYALG" >&2; exit 2 ;;
+esac
 
 for cmd in keytool gh openssl base64; do
   command -v "$cmd" >/dev/null || { echo "missing: $cmd" >&2; exit 1; }
@@ -55,6 +66,7 @@ echo ">>> This will generate a new release keystore for $REPO"
 echo "    Keystore path : $KEYSTORE_PATH"
 echo "    Alias         : $ALIAS"
 echo "    Validity      : $VALIDITY_DAYS days"
+echo "    Algorithm     : $KEYALG"
 echo
 echo "    The generated keystore becomes the single source of app identity."
 echo "    Lose it = can never update installed apps."
@@ -75,7 +87,7 @@ keytool -genkeypair \
   -keystore "$KEYSTORE_PATH" \
   -storetype PKCS12 \
   -alias "$ALIAS" \
-  -keyalg RSA -keysize 2048 \
+  "${KEYSIZE_ARGS[@]}" \
   -validity "$VALIDITY_DAYS" \
   -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
   -dname "CN=$PROJECT, O=alexsiri7, L=Unknown, S=Unknown, C=US" \
