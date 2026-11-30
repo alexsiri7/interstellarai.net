@@ -28,7 +28,8 @@
 # game's bundle from Annie's export route with a `game-export` personal token
 # (ANNIE_GAME_EXPORT_TOKEN), writes its files where the repo's `.annie-bundle`
 # says (lib/annie_bundle.py), mirrors the story bible into story/annie/, and
-# opens or updates one PR from the branch story/annie-sync. No LLM runs: the
+# opens or updates one PR from the branch story/annie-sync (built on while its PR
+# is open, so fix-up commits survive; started afresh from main otherwise). No LLM runs: the
 # game gets exactly what was authored. A refused export (lint errors) is
 # reported once per distinct refusal, and nothing is pushed.
 #
@@ -198,7 +199,12 @@ sync_bundle() {
     return 0
   fi
   work="$dir/repo"
-  if ! gh repo clone "$repo" "$work" -- -q --depth 1 >/dev/null 2>&1; then
+  # An open sync PR is built on, not replaced: fix-up commits on it (tests updated for the new
+  # story, a placeholder model) survive the next sync. With none open, the branch starts from main.
+  pr=$(gh pr list --repo "$repo" --head "$BUNDLE_BRANCH" --state open --json url -q '.[0].url' 2>/dev/null)
+  local from=()
+  [ -n "$pr" ] && from=(--branch "$BUNDLE_BRANCH")
+  if ! gh repo clone "$repo" "$work" -- -q --depth 1 "${from[@]}" >/dev/null 2>&1; then
     log "$name: could not clone $repo"
     return 1
   fi
@@ -217,14 +223,13 @@ sync_bundle() {
   fi
   if ! (cd "$work" && git commit -q -m "Story sync from Annie ($(date -u +%F))" \
         -m "Written by ops/cron/story-sync.sh (bundle mode) from Annie project $project: the game bundle, and the story bible mirror in story/annie/." \
-        && git push -q -f origin "HEAD:refs/heads/$BUNDLE_BRANCH" 2>/dev/null); then
+        && if [ -n "$pr" ]; then git push -q origin "HEAD:refs/heads/$BUNDLE_BRANCH"; else git push -q -f origin "HEAD:refs/heads/$BUNDLE_BRANCH"; fi 2>/dev/null); then
     log "$name: could not push $BUNDLE_BRANCH"
     return 1
   fi
-  pr=$(gh pr list --repo "$repo" --head "$BUNDLE_BRANCH" --state open --json url -q '.[0].url' 2>/dev/null)
   if [ -z "$pr" ]; then
     pr=$(gh pr create --repo "$repo" --head "$BUNDLE_BRANCH" --base main --title "Story sync from Annie" \
-      --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync replaces this branch with Annie's latest." 2>/dev/null) || {
+      --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync adds Annie's latest on top while this PR is open, so commits that fix tests for the new story are kept." 2>/dev/null) || {
       log "$name: pushed $BUNDLE_BRANCH but could not open a PR"
       return 1
     }
