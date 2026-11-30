@@ -2876,6 +2876,7 @@ LOG
     for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement \
         requirement-change-noun requirement-needs-revising requirement-is-wrong fix-loosens-requirement fix-at-odds \
         requirement-possessive requirement-path-must-change requirement-does-not-cover not-without-changing negated-then-change \
+        negated-because-change fix-changes-requirement-plainly not-unless-amend not-until-revised no-fix-that-does-not-change cannot-avoid-changing \
         owner-only-step marker tier3 health; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
@@ -2899,6 +2900,12 @@ LOG
             requirement-does-not-cover) sed -i 's/Routed BLOCKED again/Requirement 020 does not cover rooted devices. Routed BLOCKED again/' "$RUN_LOG" ;;
             not-without-changing) sed -i "s/Routed BLOCKED again/Binding can't be done without changing requirement 020. Routed BLOCKED again/" "$RUN_LOG" ;;
             negated-then-change) sed -i 's/Routed BLOCKED again/This is not a bug, but the fix would change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            negated-because-change) sed -i 's/Routed BLOCKED again/It is not a bug because binding would change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            fix-changes-requirement-plainly) sed -i 's/Routed BLOCKED again/The fix modifies requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            not-unless-amend) sed -i "s/Routed BLOCKED again/Binding isn't possible unless we amend requirement 020. Routed BLOCKED again/" "$RUN_LOG" ;;
+            not-until-revised) sed -i 's/Routed BLOCKED again/It cannot be fixed until requirement 020 is revised. Routed BLOCKED again/' "$RUN_LOG" ;;
+            no-fix-that-does-not-change) sed -i 's/Routed BLOCKED again/There is no fix that does not change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            cannot-avoid-changing) sed -i 's/Routed BLOCKED again/The team cannot avoid changing requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
             owner-only-step) sed -i 's/Routed BLOCKED again/Binding needs owner-only steps in the GitHub console. Routed BLOCKED again/' "$RUN_LOG" ;;
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
             tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
@@ -2924,7 +2931,10 @@ LOG
         'There is no need to change requirement 020.' \
         'The update to requirement 020 in March chose it.' \
         'Per the updated requirements file, this is expected.' \
-        'Requirement 020 deliberately chose relaxed requirements for registration.'; do
+        'Requirement 020 deliberately chose relaxed requirements for registration.' \
+        'It was introduced by changes to requirement 020 last quarter.' \
+        'Requirement 020 chose it in response to changes in the requirements last year.' \
+        'The fix does not change requirement 020 because the bound already holds.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         sed -i "s|Routed BLOCKED again|$sentence Routed BLOCKED again|" "$RUN_LOG"

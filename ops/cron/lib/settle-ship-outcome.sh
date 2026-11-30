@@ -377,29 +377,41 @@ ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|d
 # any form ("requirement 020", "requirements 019/020", "requirement 020's
 # decision", a cited path) and the verbs that change one.
 ACCEPT_RISK_SUBJ="\`?(specs?|requirements?|reqs?)\b([/.][^ ]*)?( [0-9]+([/,] ?[0-9]+| and [0-9]+)*)?(['’]s( [a-z]+)?)?( \([^)]*\))?"
-ACCEPT_RISK_VERB='(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif|tweak|fix|loosen|tighten|weaken|strik|rework|supersed|revers|contradict|conflict|extend)'
+ACCEPT_RISK_VERB='(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif|tweak|fix|loosen|tighten|weaken|strik|rework|supersed|revers|contradict|conflict|extend|alter|violat|break|remov|narrow|broaden|abandon|redefin|revisit)'
 ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT_RISK_SUBJ"
 # Only a change still to come vetoes: a verb after a modal, "require",
-# "whether to" and the like, or in the imperative; a requirement the verdict
-# says must change, needs a change, or is wrong; a fix at odds with it.
-# Bare "the updated requirements" or "a change to requirement 020 in March"
-# describe it and do not.
-ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|es|s|ing|ping|y|ies|ying)?\b$ACCEPT_RISK_OBJ\
+# "whether to" and the like, in the imperative, or in the present tense ("the
+# fix changes requirement 020"); a requirement the verdict says must change,
+# needs a change, is wrong, or will be once a condition holds ("until
+# requirement 020 is revised"); a fix at odds with it. Bare "the updated
+# requirements", "a change to requirement 020 in March" or "introduced by
+# changes to requirement 020" describe it and do not.
+ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|ing|ping|y|ying)?\b$ACCEPT_RISK_OBJ\
 |(^|[.;:!?] |, )$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
+|\b$ACCEPT_RISK_VERB(es|s|ies)( also| directly| effectively| necessarily)? (the |its |this |that |all )?$ACCEPT_RISK_SUBJ\
+|\b(contradict|conflict)s with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
 |\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |$ACCEPT_RISK_SUBJ ((would|will|must|should|could|needs?|need to|ha(s|ve) to|can only|ought to) )+((also|first|itself|then) )?(be |being )?$ACCEPT_RISK_VERB\
+|\b(unless|until|once|if|when|before)\b $ACCEPT_RISK_SUBJ (is|are|gets?|has been|have been) $ACCEPT_RISK_VERB\
 |$ACCEPT_RISK_SUBJ (is|are|was|seems) (now )?(wrong|mistaken|outdated|incorrect|flawed|obsolete)\
 |\b(fix(es|ing)?( it)?|remediation|mitigation)\b[^.;]{0,40} (is|are|would be|will be) (at odds|in conflict|incompatible|inconsistent) with (the |its |this |that )?$ACCEPT_RISK_SUBJ"
 # A negation and the rest of its clause ("no change to requirement 020 is
 # needed", "holds without changing requirement 020") say the requirement
-# stands; accept_risk_vetoed drops them, ending a clause at punctuation or a
-# conjunction, before matching ACCEPT_RISK_CHANGE_RE.
-ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|without|cannot)\b|n['’]t\b)[^.;,:]*"
+# stands; accept_risk_vetoed drops them before matching ACCEPT_RISK_CHANGE_RE.
+# A clause ends at punctuation or at a word that starts another one, so "not a
+# bug because the fix would change requirement 020" keeps its change.
+ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;,:]*"
+ACCEPT_RISK_CLAUSE_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|that|which|whether|if|when|though|although|other than|short of|except'
 # Read on the whole verdict, negations included: "requirement 020 does not
-# cover this", "can't be done without changing requirement 020".
+# cover this"; a fix that cannot be had without changing it ("can't be done
+# without changing requirement 020", "nothing short of amending requirement
+# 020", "not possible unless we amend requirement 020", "no fix that does not
+# change requirement 020", "cannot avoid changing requirement 020").
 ACCEPT_RISK_VETO_RE="$ACCEPT_RISK_SUBJ (do(es)?n['’]t|does not|do not|never) (cover|address|decide|resolve|anticipate)\
-|\b(cannot|can['’]?t|not|impossible|no way|only)\b[^.;]{0,60}\b(without|short of) ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ"
+|(\b(cannot|can not|not|impossible|no way|only|no|nothing)\b|n['’]t\b)[^.;]{0,80}\b(without|short of|other than|unless|until|except)\b[^.;,]{0,60}\b(${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ|$ACCEPT_RISK_SUBJ\b[^.;,]{0,30}\b$ACCEPT_RISK_VERB)\
+|\b(no|nothing|not any)\b[^.;]{0,40}\b(that|which)\b[^.;,]{0,20}(n['’]t|\bnot|\bnever) ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ\
+|(\b(cannot|can not|not|no way to|impossible to|unable to)\b|n['’]t\b)[^.;,]{0,20}\bavoid(ing)? ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ"
 
 # cited_requirements — the requirement or spec files the verdict cites that
 # exist on the default branch: a spec path (fc_spec_paths), or a requirement
@@ -438,7 +450,7 @@ accept_risk_stop() {
 accept_risk_vetoed() {
   local v=${verdict_block,,}
   grep -qE "$ACCEPT_RISK_VETO_RE" <<<"$v" \
-    || sed -E "s/ (but|yet|so|and|while|whereas) ([a-z])/. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
+    || sed -E "s/ ($ACCEPT_RISK_CLAUSE_BREAK) ([a-z])/. \1 \2/g; s/$ACCEPT_RISK_NEGATED_RE//g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
 }
 
 # land_here_stop — true when the verdict stops on where to land the change.
