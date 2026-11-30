@@ -2896,7 +2896,8 @@ LOG
         owner-only-step marker tier3 health \
         clause-break-but-change clause-break-but-amend-first need-requirement-changed require-to-change requires-that-be-amended \
         incompatible-subject-other only-possible-with-change \
-        requirement-silent-on requirement-says-nothing requirement-never-considered no-bound-named; do
+        requirement-silent-on requirement-says-nothing requirement-never-considered no-bound-named \
+        clause-break-so-first-amend clause-break-and-then-relax; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2940,6 +2941,8 @@ LOG
             requirement-says-nothing) sed -i 's/Routed BLOCKED again/The re-registration is by design in the code; requirement 020 says nothing about multiple identities. Routed BLOCKED again/' "$RUN_LOG" ;;
             requirement-never-considered) sed -i 's/Routed BLOCKED again/Requirement 020 never considered multiple identities, though the behaviour looks deliberate. Routed BLOCKED again/' "$RUN_LOG" ;;
             no-bound-named) sed -i 's/registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding)/registration policy/' "$RUN_LOG" ;;
+            clause-break-so-first-amend) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, so first amend requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
+            clause-break-and-then-relax) sed -i 's/Routed BLOCKED again/This is low risk, and then relax requirement 020 before shipping. Routed BLOCKED again/' "$RUN_LOG" ;;
         esac
 
         run "$SCRIPT" testproj 506 "$RUN_LOG"
@@ -2964,7 +2967,8 @@ LOG
         'Requirement 020 deliberately chose relaxed requirements for registration.' \
         'It was introduced by changes to requirement 020 last quarter.' \
         'Requirement 020 chose it in response to changes in the requirements last year.' \
-        'The fix does not change requirement 020 because the bound already holds.'; do
+        'The fix does not change requirement 020 because the bound already holds.' \
+        "We don't think that the fix should change requirement 020."; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         sed -i "s|Routed BLOCKED again|$sentence Routed BLOCKED again|" "$RUN_LOG"

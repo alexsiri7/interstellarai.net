@@ -392,9 +392,12 @@ ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT
 # needs a change, is wrong, or will be once a condition holds ("until
 # requirement 020 is revised"); a fix at odds with it. Bare "the updated
 # requirements", "a change to requirement 020 in March" or "introduced by
-# changes to requirement 020" describe it and do not.
+# changes to requirement 020" describe it and do not. An imperative after a
+# clause break may carry a leading adverb ("so first amend requirement 020",
+# "and then relax requirement 020"); ACCEPT_RISK_LEAD_ADV allows one.
+ACCEPT_RISK_LEAD_ADV='(also |first |then |next |now )?'
 ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|ing|ping|y|ying)?\b$ACCEPT_RISK_OBJ\
-|(^|[.;:!?] |, )$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
+|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
 |\b$ACCEPT_RISK_VERB(es|s|ies)( also| directly| effectively| necessarily)? (the |its |this |that |all )?$ACCEPT_RISK_SUBJ\
 |\b(contradict|conflict)s with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
@@ -405,14 +408,22 @@ ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|v
 |[A-Za-z][^.;]{0,40} (is|are|was|were|would be|will be) (at odds|in conflict|incompatible|inconsistent) with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |\b(is|are|was|were) only possible (with|through|via) (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |\b(would|will|must|should|could|need(s|ed)?|requires?|requiring)\b $ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b\
-|(^|[.;:!?] |, )$ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b"
+|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b"
 # A negation and the rest of its clause ("no change to requirement 020 is
 # needed", "holds without changing requirement 020") say the requirement
 # stands; accept_risk_vetoed drops them before matching ACCEPT_RISK_CHANGE_RE.
-# A clause ends at punctuation or at a word that starts another one, so "not a
-# bug because the fix would change requirement 020" keeps its change.
+# A clause ends at punctuation or at a word that starts another, independent
+# one, so "not a bug because the fix would change requirement 020" keeps its
+# change. A subordinate/complement clause break (that/which/whether/if/when)
+# does not end it: "we don't think that the fix should change requirement
+# 020" stays negated through "that", so the change claim inside it is also
+# negated, not kept. accept_risk_vetoed splits on ACCEPT_RISK_INDEP_BREAK and
+# strips the negation before splitting on the fuller ACCEPT_RISK_CLAUSE_BREAK
+# (used to catch an imperative right after any break, "but amend requirement
+# 020"), so a subordinate break never cuts a negation short.
 ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;,:]*"
-ACCEPT_RISK_CLAUSE_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|that|which|whether|if|when|though|although|other than|short of|except'
+ACCEPT_RISK_INDEP_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|though|although|other than|short of|except'
+ACCEPT_RISK_CLAUSE_BREAK="$ACCEPT_RISK_INDEP_BREAK"'|that|which|whether|if|when'
 # Read on the whole verdict, negations included: "requirement 020 does not
 # cover this"; a fix that cannot be had without changing it ("can't be done
 # without changing requirement 020", "nothing short of amending requirement
@@ -464,7 +475,7 @@ accept_risk_stop() {
 accept_risk_vetoed() {
   local v=${verdict_block,,}
   grep -qE "$ACCEPT_RISK_VETO_RE" <<<"$v" \
-    || sed -E "s/ ($ACCEPT_RISK_CLAUSE_BREAK) ([a-z])/ \1. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
+    || sed -E "s/ ($ACCEPT_RISK_INDEP_BREAK) ([a-z])/ \1. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g; s/ ($ACCEPT_RISK_CLAUSE_BREAK) ([a-z])/ \1. \2/g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
 }
 
 # land_here_stop — true when the verdict stops on where to land the change.
