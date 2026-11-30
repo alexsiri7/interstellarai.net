@@ -59,6 +59,14 @@
 # marker). With pickup off nothing here changes but the judgment-close veto,
 # which runs pickup on or off.
 #
+# A parked "Not done: blocked on" verdict also records the owner-only setup
+# steps it names that GitHub can show the factory (a secret in an environment,
+# a repository secret deleted, an environment's deployment branch rule) and
+# that do not hold yet, as markers on its park comment and in words in the
+# question (lib/owner-conditions.sh, #356). Issue-pickup's
+# recheck_owner_conditions tests them every tick and releases the issue once
+# all of them hold; nothing here changes how it is settled.
+#
 # Before release_if_stale and the tiers, three scope and ownership calls are
 # the factory's own (#270), pickup on or off: a triage split verdict (the
 # grammar in this project's triage policy) files the part that waits as a new
@@ -111,6 +119,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/ship-verdict.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/severity.sh"
 # shellcheck source=lib/factory-close.sh
 source "$(dirname "${BASH_SOURCE[0]}")/factory-close.sh"
+# shellcheck source=lib/owner-conditions.sh
+source "$(dirname "${BASH_SOURCE[0]}")/owner-conditions.sh"
 outcome_text="$run_log"
 outcome_json=$(grep -E '^\{.*"delivered" *:' "$run_log" \
   | jq -cR 'fromjson? | select(type == "object" and (.delivered | type) == "boolean")' 2>/dev/null \
@@ -886,6 +896,14 @@ if [[ "$verdict" == "Not done: blocked on "* ]] \
   fi
   question="archon-ship finished on #$issue without a PR: its verdict says it waits on a secret or credential only the owner can set${secret_names:+ (${secret_names})}. Set or rotate it, then answer this question to let the factory run it again, or close the issue."
 fi
+owner_conditions="" condition_markers=""
+if [ "$health_filed" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]]; then
+  owner_conditions=$(oc_pending "$repo" "$verdict_block")
+  if [ -n "$owner_conditions" ]; then
+    question+=" $(oc_question_note "$owner_conditions")"
+    condition_markers="$(oc_markers "$owner_conditions")"$'\n'
+  fi
+fi
 if lachesis_pickup_enabled; then
   if ! lachesis_ask "$project" "$issue" "$question" \
       "The run's verdict: ${verdict:0:600}" "${ask_defaults[@]}"; then
@@ -909,5 +927,6 @@ gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a 
 
 Parked as archon:skipped. ${rerun_note}${park_note}${stale_note} Run log: \`${run_log}\`
 
-<!-- lachesis:automated -->" >/dev/null 2>&1 || true
+${condition_markers}<!-- lachesis:automated -->" >/dev/null 2>&1 \
+  || echo "$(date -Is) [issue-pickup] $project: #$issue — parked, but could not post the park comment${condition_markers:+, so its owner-step conditions are not recorded}"
 echo "$(date -Is) [issue-pickup] $project: #$issue settled as archon:skipped (${verdict:0:120})${tier_log}"

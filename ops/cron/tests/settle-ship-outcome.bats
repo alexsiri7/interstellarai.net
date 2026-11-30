@@ -25,11 +25,20 @@ setup() {
     # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
-    # fixture (default: none), or fails with GH_ISSUE_LIST_RC.
+    # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
+    # conditions (#356) read the environments fixture (one name per line) and,
+    # for repos/o/r/<path>, the fixture <path> with / as _ (absent = 404; a
+    # line starting "gh:" is that error).
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_ARGV"
 case "$*" in
+  "api --paginate "*/environments\?*) cat "$GH_FIXTURES/environments" 2>/dev/null ;;
+  "api "*/environments/*|"api "*/actions/secrets/*)
+    p=${2#repos/*/*/} f="$GH_FIXTURES/${p//\//_}"
+    [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    grep -q '^gh:' "$f" && { cat "$f" >&2; exit 1; }
+    jq -r "$4" "$f" ;;
   *sub_issues*)       cat "$GH_FIXTURES/sub-$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")" 2>/dev/null || printf '0\t0\n' ;;
   *"/comments"*)
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
@@ -1199,6 +1208,60 @@ asked_proceed() {
     [ "$status" -eq 0 ]
     [[ "$(asked_default)" == *"<!-- archon-settle-default: depend-8 -->" ]]
     [[ "$output" == *"tier 2, default depend-8"* ]]
+}
+
+# ── Owner-step conditions (#356) ──────────────────────────────────────────
+
+# park_body — the park comment, the last call settle makes.
+park_body() { sed -n '/^issue comment .* --body archon-ship finished without a PR: /,$p' "$GH_ARGV"; }
+
+@test "owner steps: a blocked verdict records the step GitHub refuses to show, in the park comment and the question" {
+    lachesis_on
+    printf 'staging\nproduction\n' > "$T/fixtures/environments"
+    fixture environments_staging_secrets_RAILWAY_PROJECT_TOKEN 'gh: Resource not accessible by personal access token (HTTP 403)'
+    printf 'Not done: blocked on storing RAILWAY_PROJECT_TOKEN under the staging GitHub environment, a GitHub-settings action with no git-tracked representation.\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    [[ "$output" == *"default none (owner-only blocker)"* ]]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e '.question | endswith("whether environment `staging` has secret `RAILWAY_PROJECT_TOKEN`, and once all of them hold it answers this question itself with the evidence and runs the issue again (#356).")'
+    park_body | grep -q '^Parked as archon:skipped\. '
+    [ "$(park_body | sed -n '/^Parked as/,$p' | tail -n 3)" = '
+<!-- archon-owner-condition: env-secret staging RAILWAY_PROJECT_TOKEN present -->
+<!-- lachesis:automated -->' ]
+}
+
+@test "owner steps: a park comment that fails to post says the conditions are not recorded" {
+    echo staging > "$T/fixtures/environments"
+    fixture environments_staging_secrets_RAILWAY_PROJECT_TOKEN 'gh: Resource not accessible by personal access token (HTTP 403)'
+    printf 'Not done: blocked on storing RAILWAY_PROJECT_TOKEN under the staging GitHub environment.\n' > "$RUN_LOG"
+    GH_COMMENT_RC=1 run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"#9 — parked, but could not post the park comment, so its owner-step conditions are not recorded"* ]]
+}
+
+@test "owner steps: a step that already holds is not recorded, and the park comment is as before" {
+    lachesis_on
+    echo staging > "$T/fixtures/environments"
+    fixture environments_staging_secrets_RAILWAY_PROJECT_TOKEN '{"updated_at":"2026-11-19T10:00:00Z"}'
+    printf 'Not done: blocked on storing RAILWAY_PROJECT_TOKEN under the staging GitHub environment.\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-owner-condition')" -eq 0 ]
+    [ "$(gh_calls '#356')" -eq 0 ]
+    [ "$(park_body | tail -n 2)" = '
+<!-- lachesis:automated -->' ]
+}
+
+@test "owner steps: a pipeline-health issue records none" {
+    health_verdict 'Not done: blocked on storing RAILWAY_PROJECT_TOKEN under the staging GitHub environment.'
+    echo staging > "$T/fixtures/environments"
+    run "$SCRIPT" testproj 450 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'environments')" -eq 0 ]
+    [ "$(gh_calls 'archon-owner-condition')" -eq 0 ]
 }
 
 @test "tiers: a blocked-on verdict naming an account or billing action asks with no default" {
