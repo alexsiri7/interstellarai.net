@@ -28,6 +28,8 @@ VERDICT_RE='^(No delivery (needed|started)|Not done|No work owed in this reposit
 # The stop for a run that found its issue blocked: settle defers it to the
 # blocker, and pickup holds the issue an hour after one (#306).
 VERDICT_BLOCKED='Not done: blocked on '
+# outcome.ts's plan-level stop: planning stopped on a call it would not make.
+PLAN_STOP='Not done: planning stopped on calls only a person can make'
 
 SHIP_VERDICT_STOCK_WORDS='test|tests|testing|todo|tbd|fixme|placeholder|dummy|lorem|ipsum|xxx|foo|bar|baz|null|none|undefined|n|a|na'
 
@@ -44,7 +46,7 @@ verdict_is_placeholder() {
   reason=${reason#"${VERDICT_BLOCKED#Not done: }"}
   reason=${reason#the work item needs contract work before a run can start.}
   reason=${reason#the investigation was inconclusive.}
-  reason=${reason#planning stopped on calls only a person can make.}
+  reason=${reason#"${PLAN_STOP#Not done: }".}
   [[ "$reason" =~ \#[0-9] ]] && return 1
   words=$(tr '[:upper:]' '[:lower:]' <<<"$reason" | tr -cs 'a-z0-9' '\n' \
     | grep -vxE "$SHIP_VERDICT_STOCK_WORDS" | sort -u | grep -c .)
