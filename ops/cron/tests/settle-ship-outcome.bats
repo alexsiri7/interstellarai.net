@@ -827,6 +827,19 @@ asked() { sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -r "$1"; }
     done
 }
 
+@test "security: a release that fails posts no risk-reframe comment, so the retry marker never lands on an issue still in-progress" {
+    lachesis_on
+    security_unframed_verdict
+    fixture labels-9 security
+    export GH_EDIT_RC=1
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+    [[ "$output" == *"#9 — could not release to run again"* ]]
+}
+
 @test "security: an issue that is not a security finding is asked as before" {
     lachesis_on
     security_unframed_verdict
@@ -884,15 +897,15 @@ archon-ship finished on #9 without a PR"*"Close the issue"* ]]
     [[ "$output" == *"default none (security question withheld)"* ]]
 }
 
-@test "security: an issue that cannot be read may be a security finding, so it is left in progress, asking nothing (#357)" {
+@test "security: an issue that cannot be read is not gated as a security finding, and keeps the ordinary unreadable-issue fallback (#357)" {
     lachesis_on
     security_unframed_verdict
     export GH_VIEW_RC=1
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"#9 — could not read the issue to check whether it is a security finding; left archon:in-progress"* ]]
-    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    assert_untouched
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    [ "$(asked_default)" = "" ]
 }
 
 @test "security: with pickup off a security finding parks as before, asking nothing" {
@@ -1584,9 +1597,8 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     export GH_VIEW_RC=1
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
-    [ "$(gh_calls 'issue close')" -eq 0 ]
-    [ "$(gh_calls 'issue edit')" -eq 0 ]
-    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
 }
 
 @test "tiers: a tier-1 close that fails asks with no default" {

@@ -83,7 +83,9 @@
 # `(recommended)` (lib/severity.sh risk_framing_missing), and it opens with
 # them (#357). Otherwise it is not asked: the issue runs again once with that
 # direction, and after that the factory asks only about itself, with no
-# default. An issue it cannot read is left archon:in-progress, asked nothing.
+# default. An issue it cannot read carries no label or title to check, so
+# this never applies to it; it keeps the ordinary "any gh failure parks"
+# fallback above.
 #
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
@@ -905,12 +907,11 @@ A question without them is not asked. Released to run again. ${requeue_note} Run
 # them the factory asks only about itself, with no default and none of the
 # run's prose, so the finding is never put to the owner as a design fork.
 # With pickup off settle asks nothing, so nothing here applies. An issue that
-# could not be read may be a security finding, so it is not asked about either.
+# could not be read carries no labels or title (view_ok=0 above), so
+# security_finding is false for it and it falls through to the ordinary
+# fallback below — the pre-existing "any gh failure parks" promise still
+# holds for it.
 risk_gate="" risk_missing=""
-if lachesis_pickup_enabled && [ "$view_ok" = 0 ]; then
-  echo "$(date -Is) [issue-pickup] $project: #$issue — could not read the issue to check whether it is a security finding; left archon:in-progress, settled again later"
-  exit 0
-fi
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
   risk_missing=$(risk_framing_missing "$verdict_block")
