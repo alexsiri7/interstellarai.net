@@ -24,9 +24,21 @@
 #   - core.limit below GH_FACTORY_CORE_MIN_LIMIT (default 1000; a working
 #     token gets 5000, an unauthenticated or flagged one 60)
 #   - the account's public profile (github.com/<login>) answers 404
-# Unknown: the probe itself failed (sudo, gh, network, timeout). Unknown never
-# holds a launch (the same rule as lib/quota-pause.sh: a gate that cannot read
-# its evidence lets the per-run checks decide); pipeline-health logs it.
+#   - App mode only: factory-gh-token could not mint a token at all, for any
+#     reason — a missing/unreadable key.pem, a bad signature, an owner
+#     dropped from the allow-list, the App not installed, or a plain network
+#     blip hitting GitHub during the mint itself. Deliberately as durable as
+#     "not installed" (interstellarai.net#362 review R4): a run that cannot
+#     mint a token cannot open a PR either way, so the conservative choice is
+#     to hold launches and alert rather than burn Claude tokens on work that
+#     can never land, even though a transient blip would eventually clear on
+#     its own. This is the one case where "blocked" is not pure positive
+#     evidence of an account problem — see gh-factory.bats's App-mode tests.
+# Unknown: the probe mechanism itself failed (sudo, gh, network, timeout)
+# *after* a token was already minted (or in non-App mode, probing the stored
+# account directly). Unknown never holds a launch (the same rule as
+# lib/quota-pause.sh: a gate that cannot read its evidence lets the per-run
+# checks decide); pipeline-health logs it.
 #
 # Owner fallback (#272): since 2026-10-17 the factory runs as the owner's own
 # account (GH_FACTORY_OWNER_LOGIN) on purpose, and archon's hosts.yml holds
@@ -44,6 +56,8 @@ _GH_FACTORY_SH=1
 
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
+# shellcheck source=../../host/factory-gh-app/app-env.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../host/factory-gh-app/app-env.sh"
 
 GH_FACTORY_HOME="${GH_FACTORY_HOME:-/mnt/ext-fast/archon-home}"
 GH_FACTORY_GRAPHQL_MIN="${GH_FACTORY_GRAPHQL_MIN:-200}"
@@ -51,6 +65,7 @@ GH_FACTORY_CORE_MIN_LIMIT="${GH_FACTORY_CORE_MIN_LIMIT:-1000}"
 GH_FACTORY_TIMEOUT="${GH_FACTORY_TIMEOUT:-20}"
 GH_FACTORY_PROFILE_BASE="${GH_FACTORY_PROFILE_BASE:-https://github.com}"
 GH_FACTORY_OWNER_LOGIN="${GH_FACTORY_OWNER_LOGIN:-alexsiri7}"
+GH_FACTORY_APP_MINT="${GH_FACTORY_APP_MINT:-/usr/local/lib/archon-user/factory-gh-app/factory-gh-token}"
 GH_FACTORY_SWITCH_LOCK="${GH_FACTORY_SWITCH_LOCK:-$HOME/.archon/state/gh-factory-switch.lock}"
 GH_FACTORY_SWITCH_ANNOUNCE="${GH_FACTORY_SWITCH_ANNOUNCE:-$(dirname "$GH_FACTORY_SWITCH_LOCK")/gh-factory-switch-announce}"
 
@@ -71,18 +86,77 @@ _gh_factory_exec() {
 # gh_factory_gh <args...> — gh as the factory identity, bounded in time.
 gh_factory_gh() { _gh_factory_exec gh "$@"; }
 
+# gh_factory_app_mode — true when the factory acts as the GitHub App
+# (ops/host/factory-gh-app): archon mode and FACTORY_APP_ENABLED=1 in archon's
+# ~/.config/factory-gh-app/app.env, the same switch archon-as-archon reads.
+# Sets GH_FACTORY_APP_SLUG.
+gh_factory_app_mode() {
+  GH_FACTORY_APP_SLUG=""
+  gh_factory_as_archon || return 1
+  local env
+  # shellcheck disable=SC2016  # expanded by the factory user's shell
+  env=$(_gh_factory_exec sh -c 'cat "$HOME/.config/factory-gh-app/app.env"' 2>/dev/null) || return 1
+  [ "$(factory_app_env_get FACTORY_APP_ENABLED <<<"$env")" = 1 ] || return 1
+  GH_FACTORY_APP_SLUG=$(factory_app_env_get FACTORY_APP_SLUG <<<"$env")
+  [ -n "$GH_FACTORY_APP_SLUG" ]
+}
+
+# _gh_factory_rate_limit — `gh api rate_limit` as the identity factory runs
+# use: in App mode with a freshly minted installation token for the owner's
+# repos (minted and used inside the factory user's shell, so the token never
+# reaches an argv), else with gh's stored account.
+_gh_factory_rate_limit() {
+  if [ -n "${GH_FACTORY_APP_SLUG:-}" ]; then
+    # shellcheck disable=SC2016  # expanded by the factory user's shell
+    _gh_factory_exec bash -c 't=$("$1" --owner "$2") || exit 3; GH_TOKEN=$t exec gh api rate_limit' \
+      _ "$GH_FACTORY_APP_MINT" "$GH_FACTORY_OWNER_LOGIN"
+  else
+    gh_factory_gh api rate_limit
+  fi
+}
+
 # gh_factory_probe — sets
-#   GH_FACTORY_STATE   ok | blocked | unknown
-#   GH_FACTORY_LOGIN   the account's login ("" when it could not be read)
-#   GH_FACTORY_GRAPHQL "<remaining>/<limit>" ("" when unknown)
-#   GH_FACTORY_DETAIL  one line: why blocked / why unknown / a summary when ok
+#   GH_FACTORY_STATE         ok | blocked | unknown
+#   GH_FACTORY_LOGIN         the account's login ("" when it could not be read)
+#   GH_FACTORY_GRAPHQL       "<remaining>/<limit>" ("" when unknown)
+#   GH_FACTORY_DETAIL        one line: why blocked / why unknown / a summary when ok
+#   GH_FACTORY_PROFILE_LOGIN the login whose public profile was (or would be)
+#                            checked: the owner's in App mode (the bot has no
+#                            profile page), else GH_FACTORY_LOGIN
 # Returns 0 ok, 1 blocked, 2 unknown. Call it directly, not in $( ).
 # shellcheck disable=SC2034  # the GH_FACTORY_* results are read by the callers
 gh_factory_probe() {
-  GH_FACTORY_STATE=unknown GH_FACTORY_LOGIN="" GH_FACTORY_GRAPHQL="" GH_FACTORY_DETAIL=""
-  local rl gl gr greset cl code
+  GH_FACTORY_STATE=unknown GH_FACTORY_LOGIN="" GH_FACTORY_GRAPHQL="" GH_FACTORY_DETAIL="" GH_FACTORY_APP_SLUG=""
+  GH_FACTORY_PROFILE_LOGIN=""
+  local rl gl gr greset cl code rc
   local -a why=()
-  if ! rl=$(gh_factory_gh api rate_limit 2>&1); then
+  gh_factory_app_mode || true
+  [ -n "$GH_FACTORY_APP_SLUG" ] && GH_FACTORY_PROFILE_LOGIN="$GH_FACTORY_OWNER_LOGIN"
+  rl=$(_gh_factory_rate_limit 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # _gh_factory_rate_limit's own subshell (`t=$(factory-gh-token ...) ||
+    # exit 3`) turns *any* nonzero exit from factory-gh-token into rc 3,
+    # whatever it died on: app not installed, a missing/unreadable key.pem,
+    # a bad signature, an owner not on the allow-list, a failed mint
+    # request, ... -- every one is a durable credential break the run
+    # cannot route around, the same class as "is not installed on" (the
+    # only message this used to recognize) -- deliberately, including a
+    # plain network blip during the mint itself: see the header's "Blocked"
+    # list. That means the same transient blip is "blocked" when the cached
+    # token has already expired (so this call has to mint) but "unknown"
+    # when it hits `gh api rate_limit` instead, a few lines below, because a
+    # cached token was still fresh enough to skip minting -- an accepted
+    # inconsistency, not a bug: minting is believed durable until it isn't,
+    # so a failure there is never free to assume "try again later" the way a
+    # bare rate_limit call is (interstellarai.net#362 review R4). A
+    # sudo/exec/timeout failure against the probe mechanism itself, or `gh
+    # api rate_limit` failing after a real mint, exits some other way and is
+    # left genuinely "unknown" below (interstellarai.net#362 review R2).
+    if [ -n "$GH_FACTORY_APP_SLUG" ] && [ "$rc" -eq 3 ]; then
+      GH_FACTORY_STATE=blocked GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]"
+      GH_FACTORY_DETAIL="factory-gh-token could not mint a token for $GH_FACTORY_OWNER_LOGIN: $(tail -n 1 <<<"$rl" | cut -c1-200)"
+      return 1
+    fi
     GH_FACTORY_DETAIL="gh api rate_limit failed: $(tail -n 1 <<<"$rl" | cut -c1-200)"
     return 2
   fi
@@ -101,12 +175,21 @@ gh_factory_probe() {
   [ "$cl" -lt "$GH_FACTORY_CORE_MIN_LIMIT" ] \
     && why+=("REST core limit $cl (a working token gets 5000)")
 
-  GH_FACTORY_LOGIN=$(gh_factory_gh api user --jq .login 2>/dev/null) || GH_FACTORY_LOGIN=""
-  [[ "$GH_FACTORY_LOGIN" =~ ^[A-Za-z0-9-]+$ ]] || GH_FACTORY_LOGIN=""
-  if [ -n "$GH_FACTORY_LOGIN" ]; then
+  if [ -n "$GH_FACTORY_APP_SLUG" ]; then
+    # An installation token cannot read /user. The bot has no profile page to
+    # be flagged; the owner's account still matters (a flagged owner hides
+    # the repos and stops their Actions), so its profile is checked instead.
+    GH_FACTORY_LOGIN="${GH_FACTORY_APP_SLUG}[bot]"
+    # GH_FACTORY_PROFILE_LOGIN already set to the owner's, above.
+  else
+    GH_FACTORY_LOGIN=$(gh_factory_gh api user --jq .login 2>/dev/null) || GH_FACTORY_LOGIN=""
+    [[ "$GH_FACTORY_LOGIN" =~ ^[A-Za-z0-9-]+$ ]] || GH_FACTORY_LOGIN=""
+    GH_FACTORY_PROFILE_LOGIN="$GH_FACTORY_LOGIN"
+  fi
+  if [ -n "$GH_FACTORY_PROFILE_LOGIN" ]; then
     # Only a 404 counts: anything else (429, 5xx, no network) proves nothing.
-    code=$(curl -s -o /dev/null --max-time 15 -w '%{http_code}' "$GH_FACTORY_PROFILE_BASE/$GH_FACTORY_LOGIN" 2>/dev/null) || true
-    [ "$code" = 404 ] && why+=("public profile $GH_FACTORY_PROFILE_BASE/$GH_FACTORY_LOGIN is 404 (account flagged)")
+    code=$(curl -s -o /dev/null --max-time 15 -w '%{http_code}' "$GH_FACTORY_PROFILE_BASE/$GH_FACTORY_PROFILE_LOGIN" 2>/dev/null) || true
+    [ "$code" = 404 ] && why+=("public profile $GH_FACTORY_PROFILE_BASE/$GH_FACTORY_PROFILE_LOGIN is 404 (account flagged)")
   fi
 
   if [ "${#why[@]}" -gt 0 ]; then
@@ -126,6 +209,20 @@ gh_factory_who() {
   local as=asiri
   gh_factory_as_archon && as="${ARCHON_AS_USER:-archon}"
   echo "${GH_FACTORY_LOGIN:-?}, as $as"
+}
+
+# gh_factory_creator_login — the login that identifies the factory's own
+# GitHub activity for a `creator=` filter: the bot's <slug>[bot] in App mode
+# (an installation token cannot read /user, and that is the identity issues
+# it files actually carry), else gh's own stored account, same as
+# gh_factory_probe's GH_FACTORY_LOGIN. Prints the login; fails with nothing
+# printed when it cannot be read (review R4).
+gh_factory_creator_login() {
+  if gh_factory_app_mode; then
+    printf '%s[bot]\n' "$GH_FACTORY_APP_SLUG"
+    return 0
+  fi
+  gh_factory_gh api user --jq .login
 }
 
 # gh_factory_hosts_mtime — when the factory gh's hosts.yml last changed, or "?".
@@ -189,6 +286,8 @@ gh_factory_log_check() {
 gh_factory_try_switch() {
   local fd rc
   gh_factory_as_archon || return 1
+  # App mode: runs do not use gh's stored account, so switching it fixes nothing.
+  [ -z "${GH_FACTORY_APP_SLUG:-}" ] || return 1
   mkdir -p "$(dirname "$GH_FACTORY_SWITCH_LOCK")"
   if ! { exec {fd}>"$GH_FACTORY_SWITCH_LOCK"; } 2>/dev/null; then
     echo "$(date -Is) [gh-factory] $1: cannot open $GH_FACTORY_SWITCH_LOCK — not switching"

@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# setup — walk the owner through creating the factory's GitHub App, then store
+# its id and private key for the `archon` user and check that tokens work.
+#
+# Run as the owner (asiri), in a terminal; it works over SSH. Nothing is sent
+# anywhere except GitHub. The private key is never printed or logged.
+#
+#   ops/host/factory-gh-app/setup 2>&1 | tee ~/.local/state/claude-cmd/factory-gh-app-setup.log
+#
+# Steps it guides:
+#   1. create the App under the organisation (a pre-filled GitHub link)
+#   2. type the App ID and slug shown on the App's page
+#   3. generate a private key, then give its path on this machine or paste it
+#   4. install the App on the owners that hold factory repos (a link)
+#   5. it checks: lists installations and mints one token per owner
+#
+# `setup --check` re-runs only step 5.
+# `setup --enable` runs the check and, only if it passes, switches the factory
+# to the App (FACTORY_APP_ENABLED=1 in archon's app.env: archon-as-archon then
+# gives every run GITHUB_APP_* and the bot as commit author, and the gh-factory
+# probe follows). `setup --disable` switches back to the stored owner token.
+# Re-running is safe: it overwrites the stored id/key with what you give it.
+# Env: FACTORY_APP_ORG (default Alex-Siri-ltd), FACTORY_APP_OWNERS (default
+# "alexsiri7 Alex-Siri-ltd"), FACTORY_APP_RUNAS (default "sudo -n -u archon -H";
+# empty = current user, for testing).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=app-env.sh
+source "$HERE/app-env.sh"
+ORG="${FACTORY_APP_ORG:-Alex-Siri-ltd}"
+OWNERS="${FACTORY_APP_OWNERS:-alexsiri7 Alex-Siri-ltd}"
+read -r -a RUNAS <<<"${FACTORY_APP_RUNAS-sudo -n -u archon -H}"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+die() { printf '\nsetup: %s\n' "$*" >&2; exit 1; }
+as_archon() { if [ ${#RUNAS[@]} -gt 0 ]; then "${RUNAS[@]}" "$@"; else "$@"; fi; }
+minter() { as_archon bash -s -- "$@" <"$HERE/factory-gh-token"; }
+
+if [ ${#RUNAS[@]} -gt 0 ]; then
+    as_archon true 2>/dev/null || die "cannot run commands as archon without a password (${RUNAS[*]} true failed)"
+fi
+
+check() {
+    say "Step 5 of 5 — check"
+    minter --jwt >/dev/null || die "could not sign a JWT with the stored key"
+    installs=$(minter --installations) || die "GitHub refused the App's JWT (check the App ID)"
+    echo "Installations:"; while IFS= read -r l; do echo "  $l"; done <<<"$installs"
+    ok=1
+    for o in $OWNERS; do
+        if tok=$(minter --owner "$o" 2>&1); then
+            n=$(curl -fsS -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/installation/repositories?per_page=1" | jq -r .total_count 2>/dev/null)
+            echo "  $o: token OK, ${n:-?} repos reachable"
+        else
+            echo "  $o: FAILED — $tok"; ok=0
+        fi
+    done
+    unset tok
+    [ "$ok" = 1 ] || die "not every owner works yet; fix the install and re-run step 5 with: $0 --check"
+}
+
+# app_set KEY VALUE / app_unset KEY — edit archon's app.env in place.
+app_set() {
+    # shellcheck disable=SC2016  # expanded by archon's shell
+    as_archon bash -c 'f=~/.config/factory-gh-app/app.env; umask 077
+        { grep -v "^$1=" "$f" 2>/dev/null; printf "%s=%s\n" "$1" "$2"; } > "$f.tmp" && mv "$f.tmp" "$f"' _ "$1" "$2"
+}
+app_unset() {
+    # shellcheck disable=SC2016  # expanded by archon's shell
+    as_archon bash -c 'f=~/.config/factory-gh-app/app.env; umask 077
+        { grep -v "^$1=" "$f" 2>/dev/null || true; } > "$f.tmp" && mv "$f.tmp" "$f"' _ "$1"
+}
+app_get() { as_archon bash -c 'cat ~/.config/factory-gh-app/app.env' 2>/dev/null | factory_app_env_get "$1"; }
+# bot_id <slug> — the numeric id of <slug>[bot], for its noreply commit email.
+bot_id() {
+    curl -fsS "${GITHUB_API:-https://api.github.com}/users/$1%5Bbot%5D" | jq -r '.id // empty'
+}
+
+case "${1:-}" in
+    --check) check; say "Done."; exit 0 ;;
+    --enable)
+        check
+        slug=$(app_get FACTORY_APP_SLUG); id=$(app_get FACTORY_APP_BOT_ID)
+        [ -n "$id" ] || id=$(bot_id "$slug") || true
+        [[ "$id" =~ ^[0-9]+$ ]] || die "could not look up the id of ${slug}[bot]"
+        app_set FACTORY_APP_BOT_ID "$id" || die "could not write app.env"
+        app_set FACTORY_APP_ENABLED 1 || die "could not enable: app.env was not written"
+        say "Enabled: new factory runs act as ${slug}[bot]. Undo: $0 --disable"
+        exit 0 ;;
+    --disable)
+        app_unset FACTORY_APP_ENABLED || die "could not disable: app.env was not cleared"
+        say "Disabled: new factory runs use the stored owner token again."
+        exit 0 ;;
+    "") ;;
+    *) die "unknown argument: $1 (use --check, --enable or --disable)" ;;
+esac
+
+# Permissions are the factory's needs and no more: no administration, no
+# secrets, no members. Webhooks off: the crons poll.
+perms="contents=write&pull_requests=write&issues=write&workflows=write&actions=write&checks=read&statuses=read&metadata=read"
+create_url="https://github.com/organizations/$ORG/settings/apps/new?name=$ORG%20Factory&description=Archon%20factory%20bot%20(issues%2C%20PRs%2C%20merges)&url=https%3A%2F%2Finterstellarai.net&public=true&webhook_active=false&$perms"
+
+say "Step 1 of 5 — create the App"
+cat <<EOF
+Open this link while signed in to GitHub (any device):
+
+  $create_url
+
+Everything is pre-filled. Check that:
+  • the name is free (change it if GitHub says it is taken),
+  • "Webhook → Active" is unticked,
+  • "Where can this GitHub App be installed?" is "Any account"
+    (needed so it can reach your personal repos until they move to $ORG),
+then press "Create GitHub App".
+EOF
+read -r -p "Press Enter once it is created… " _
+
+say "Step 2 of 5 — App ID and slug"
+echo "On the App's settings page (General), near the top: \"App ID: 1234567\"."
+read -r -p "App ID: " app_id
+[[ "$app_id" =~ ^[0-9]+$ ]] || die "the App ID is a number, got '$app_id'"
+echo "Its public link is https://github.com/apps/<slug> (lower-case name with dashes)."
+read -r -p "Slug: " slug
+[[ "$slug" =~ ^[a-z0-9-]+$ ]] || die "the slug is lower-case letters, digits and dashes, got '$slug'"
+
+say "Step 3 of 5 — private key"
+cat <<EOF
+On the same page, scroll to "Private keys" → "Generate a private key".
+Your browser downloads a .pem file. Either
+  • copy it to this machine (e.g. scp) and type its path, or
+  • open it, copy all of it, and paste it here (the text is not shown).
+EOF
+read -r -p "Path to the .pem on this machine (leave empty to paste): " pem_path
+tmp=$(mktemp) || die "mktemp failed"
+trap 'rm -f "$tmp"' EXIT
+chmod 600 "$tmp"
+if [ -n "$pem_path" ]; then
+    pem_path="${pem_path/#\~/$HOME}"
+    [ -r "$pem_path" ] || die "cannot read $pem_path"
+    cat -- "$pem_path" >"$tmp"
+else
+    echo "Paste the key now (it ends with -----END RSA PRIVATE KEY-----):"
+    stty -echo 2>/dev/null || true
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >>"$tmp"
+        [[ "$line" == -----END*PRIVATE\ KEY----- ]] && break
+    done
+    stty echo 2>/dev/null || true
+fi
+openssl pkey -in "$tmp" -noout 2>/dev/null || die "that is not a valid private key"
+echo "Key OK."
+
+as_archon bash -c 'umask 077; mkdir -p ~/.config/factory-gh-app && cat > ~/.config/factory-gh-app/key.pem' <"$tmp" \
+    || die "could not store the key for archon"
+bot=$(bot_id "$slug" 2>/dev/null) || bot=""
+# Write each key with app_set (the same incremental writer --enable/--disable
+# use) instead of truncating app.env, so a re-run preserves any key these
+# five don't cover — today just FACTORY_APP_ENABLED (interstellarai.net#362
+# review R1).
+app_set FACTORY_APP_ID "$app_id" || die "could not store app.env for archon"
+app_set FACTORY_APP_SLUG "$slug" || die "could not store app.env for archon"
+app_set FACTORY_APP_OWNERS "\"$OWNERS\"" || die "could not store app.env for archon"
+app_set FACTORY_APP_OWNER "${OWNERS%% *}" || die "could not store app.env for archon"
+app_set FACTORY_APP_BOT_ID "$bot" || die "could not store app.env for archon"
+as_archon bash -c 'rm -rf ~/.cache/factory-gh-app' || die "could not clear archon's token cache"
+echo "Stored in archon's ~/.config/factory-gh-app/ (key 0600)."
+if [ -n "$pem_path" ]; then
+    echo "You can now delete $pem_path (archon has its own copy)."
+fi
+
+say "Step 4 of 5 — install the App"
+cat <<EOF
+Open the App's own settings, "Install App" tab:
+  https://github.com/organizations/$ORG/settings/apps/$slug/installations
+It lists the accounts you can install it on. For each of: $OWNERS
+  • press "Install" next to it,
+  • choose "All repositories" (new repos are covered without another step),
+  • press Install.
+(The public page https://github.com/apps/$slug/installations/new also works,
+but only once the App is installable on any account.)
+EOF
+read -r -p "Press Enter once it is installed on all of them… " _
+
+check
+if [ "$(app_get FACTORY_APP_ENABLED)" = 1 ]; then
+    say "Done. The App is ready and already enabled from a previous run; still ${slug}[bot]. Disable with: $0 --disable"
+else
+    say "Done. The App is ready; nothing uses it yet. Switch the factory over with: $0 --enable"
+fi

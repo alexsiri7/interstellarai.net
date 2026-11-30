@@ -17,9 +17,34 @@ setup() {
     export ARCHON_AS_TEST=1 ARCHON_AS_DRY_EXEC=1
     export ARCHON_AS_HOME="$T/home" ARCHON_AS_PROJECTS_FILE="$T/projects" ARCHON_AS_OWNER_BASE="$T/owner"
     export ARCHON_AS_ARCHON_BIN=/usr/local/lib/archon-user/bin/archon
+    export ARCHON_AS_APP_ENV_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../host/factory-gh-app" && pwd)/app-env.sh"
     unset SUDO_USER
     # A secret in the caller's environment must never reach the child.
     export RELI_DB_URL=postgres://secret NTFY_TOPIC=secret-topic GH_TOKEN=ghp_secret CLAUDE_CONFIG_DIR=/home/asiri/.claude
+}
+
+@test "GitHub App mode: off by default, on only with FACTORY_APP_ENABLED=1, values read as data" {
+    d="$T/home/.config/factory-gh-app"; mkdir -p "$d"; : > "$d/key.pem"
+    printf 'FACTORY_APP_ID=5968592\nFACTORY_APP_SLUG=alex-siri-ltd-factory\nFACTORY_APP_BOT_ID=362415236\n' > "$d/app.env"
+    run "$W" claude-probe
+    [[ "$output" != *GITHUB_APP_ID* && "$output" != *GIT_AUTHOR* ]]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$d/app.env"
+    run "$W" claude-probe
+    [[ "$output" == *"ENV=GITHUB_APP_ID=5968592"* ]]
+    [[ "$output" == *"ENV=GITHUB_APP_SLUG=alex-siri-ltd-factory"* ]]
+    [[ "$output" == *"ENV=GITHUB_APP_PRIVATE_KEY_PATH=$d/key.pem"* ]]
+    [[ "$output" == *"ENV=GIT_AUTHOR_NAME=alex-siri-ltd-factory[bot]"* ]]
+    [[ "$output" == *"ENV=GIT_COMMITTER_EMAIL=362415236+alex-siri-ltd-factory[bot]@users.noreply.github.com"* ]]
+    # no key: off
+    rm "$d/key.pem"
+    run "$W" claude-probe
+    [[ "$output" != *GITHUB_APP_ID* ]]
+    # malformed value: off, and nothing executed
+    : > "$d/key.pem"
+    printf 'FACTORY_APP_ENABLED=1\nFACTORY_APP_ID=$(touch %s/pwned)\nFACTORY_APP_SLUG=x\nFACTORY_APP_BOT_ID=1\n' "$T" > "$d/app.env"
+    run "$W" claude-probe
+    [[ "$output" != *GITHUB_APP_ID* ]]
+    [ ! -e "$T/pwned" ]
 }
 
 @test "workflow run from the owner's clone runs in the factory clone, no --cwd passed on" {

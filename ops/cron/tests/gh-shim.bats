@@ -377,3 +377,34 @@ STUB
     [ "$status" -eq 2 ]
     [ ! -e "$T/argv" ]
 }
+
+@test "a self-prepending shim ahead of us on PATH (Archon's App-mode gh shim) does not loop forever" {
+    # Archon's gh shim (packages/core/src/github-auth/gh-archon.sh) puts its
+    # own directory first on PATH and execs the first "gh" on PATH that is
+    # not itself -- exactly what this wrapper used to do too, which made the
+    # two exec each other forever once Archon's shim sat ahead of ours
+    # (interstellarai.net#362 review R1). Stand a minimal stand-in for it in
+    # front of SHIM and confirm the call still terminates, reaches the real
+    # gh, and the comment is still stamped.
+    mkdir -p "$T/archon"
+    cat > "$T/archon/gh" <<'STUB'
+#!/usr/bin/env bash
+self="$0"
+real=""
+IFS=: read -r -a dirs <<<"${PATH:-}"
+for d in "${dirs[@]}"; do
+    [ -n "$d" ] || continue
+    c="$d/gh"
+    if [ -f "$c" ] && [ -x "$c" ] && ! [ "$c" -ef "$self" ]; then real="$c"; break; fi
+done
+[ -n "$real" ] || { echo "no gh found" >&2; exit 127; }
+exec "$real" "$@"
+STUB
+    chmod +x "$T/archon/gh"
+    export PATH="$T/archon:$PATH"
+
+    run timeout 5 gh issue comment 5 -b "hi"
+    [ "$status" -eq 0 ]
+    argv_is issue comment 5 --body-file -
+    stdin_is "hi"$'\n\n'"$MARKER"
+}
