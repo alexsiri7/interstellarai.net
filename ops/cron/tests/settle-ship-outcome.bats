@@ -2876,6 +2876,39 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
 }
 
+# The 30000/8000-char truncation guards (just below gh issue create's call
+# site) have no test anywhere near their thresholds (R5): a plausible edit
+# raising or dropping them during a refactor of the body-composition block
+# would pass every other test here, since every fixture problem/fix in this
+# suite is a few hundred characters. A `gh issue create` failure here falls
+# back to asking the owner (R5's own stated cost), so this also proves the
+# oversized problem/fix is filed and closed as tracked, not asked about.
+@test "fix elsewhere: a problem or fix past the truncation threshold is filed and closed as tracked, truncated at exactly 30000/8000 chars (R5)" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    local problem_filler fix_filler
+    problem_filler=$(printf '%*s' 30010 '' | tr ' ' x)
+    fix_filler=$(printf '%*s' 8010 '' | tr ' ' y)
+    printf 'Not done: blocked on The actionable fix lives entirely in a different repository, alexsiri7/lachesis, which has its own owner/deploy. %s\nReport: /x/triage.md\n' "$fix_filler" > "$RUN_LOG"
+    fixture title-500 'A long one'
+    fixture body-500 "$problem_filler"
+    fixture ref-500 '{"state":"open","labels":[]}'
+
+    run "$SCRIPT" testproj 500 "$RUN_LOG"
+
+    assert_tracked_elsewhere 500 alexsiri7/lachesis#99
+    # Isolated to the filed issue's own body: the original issue's close
+    # comment (checked above) carries the verdict in full, untruncated.
+    local filed
+    filed=$(sed -n '/^issue create/,/<!-- lachesis:automated -->/p' "$GH_ARGV")
+    # The prefix sentence (134 chars) plus 7866 of the fix filler's y's is
+    # exactly 8000 chars; one more y would mean the cap missed by one.
+    grep -qE 'owner/deploy\. y{7866}…$' <<<"$filed"
+    if grep -qE 'y{7867}' <<<"$filed"; then echo "fix truncated past 8000 chars"; return 1; fi
+    grep -qE '^x{30000}…$' <<<"$filed"
+    if grep -qE 'x{30001}' <<<"$filed"; then echo "problem truncated past 30000 chars"; return 1; fi
+}
+
 @test "fix elsewhere: the real cosmic-match#477 verdict files the fix in the registered repo and closes as tracked there" {
     lachesis_on
     lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
@@ -2893,6 +2926,30 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'archon-split-from')" -eq 0 ]
     grep -qx -- "list_repos {}" "$LACHESIS_ARGV"
     sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#99"))'
+}
+
+# qualify_bare_refs must not mistake a hex colour ("#333 background",
+# "#000000") or a ranked item ("#1 priority") copied verbatim from the
+# original issue for a same-repo issue reference, while a genuine bare ref
+# in that same text, and in the title, must still resolve against this repo
+# once filed in the target (the exact over-match reproduced in R2, and the
+# title/problem inconsistency from R3).
+@test "fix elsewhere: a hex colour and a ranked item in the problem are left alone, but a real bare ref in the problem and the title are still qualified (R2/R3)" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf 'Not done: blocked on The actionable fix lives entirely in a different repository, alexsiri7/lachesis, which has its own owner/deploy; no tracking item exists yet in that repo to cite.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture title-500 'Fix regression from #42'
+    fixture body-500 'The badge text is drawn in #000000 on a #333 background. This is the #1 priority bug, following up on #42.'
+    fixture ref-500 '{"state":"open","labels":[{"name":"bug"}]}'
+
+    run "$SCRIPT" testproj 500 "$RUN_LOG"
+
+    assert_tracked_elsewhere 500 alexsiri7/lachesis#99
+    grep -q -- "drawn in #000000 on a #333 background" "$GH_ARGV"
+    grep -q -- "This is the #1 priority bug" "$GH_ARGV"
+    grep -q -- "following up on alexsiri7/testproj#42" "$GH_ARGV"
+    grep -q -- "--title Fix regression from alexsiri7/testproj#42 --label archon:queued --body" "$GH_ARGV"
+    grep -qx -- "\*\*Fix regression from alexsiri7/testproj#42\*\*" "$GH_ARGV"
 }
 
 @test "fix elsewhere: the real #315 verdict, tier 3, files in alexsiri7/lachesis with no security label, pickup on or off" {
@@ -3202,6 +3259,25 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     assert_parked 50
 }
 
+# FIX_ELSEWHERE_NAMED_RE's own "belongs in owner/repo" has no "a different
+# repository" wording to negate the way FIX_ELSEWHERE_GENERIC_RE's two tests
+# above do, so it needs its own polarity check: a verdict denying the fix
+# belongs in the named repo must not be read as confirming it (R1).
+@test "fix elsewhere not taken: a verdict denying the fix belongs in the named repo parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf 'Not done: blocked on unclear ownership: the fix does not belong in alexsiri7/lachesis, which only records the fault until the merge fallback runs.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
+}
+
 # The blocked template's own "blocked on " is not a dependency: triage names
 # the issue already tracking the fix, and the reason may open with it.
 @test "fix elsewhere: a reason opening with the target's tracking ref links it, not parked as a dependency" {
@@ -3254,18 +3330,32 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     grep -q -- "Closed as archon:done: matches closed precedent #8" "$GH_ARGV"
 }
 
-@test "fix elsewhere: a close that fails after filing exits 1; the next settle links the filed issue" {
+# The fix is already filed elsewhere by the time the close fails: exiting 1
+# here would leave #477 archon:in-progress, indistinguishable from "nothing
+# happened" to unstick_stale, which could then release or re-queue it with a
+# false "no run was found" comment in the same pass. Falling through to the
+# ordinary park/ask tail instead (naming the target in the question) settles
+# it the same way every other close_as_done failure in this file already
+# does (R4).
+@test "fix elsewhere: a close that fails after filing parks and asks, naming what was already filed; the next settle links it" {
     lachesis_on
     lachesis_registers alexsiri7/interstellarai.net
     fix_elsewhere_verdict
 
     GH_CLOSE_RC=1 run "$SCRIPT" testproj 477 "$RUN_LOG"
 
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [ "$(gh_calls 'issue create')" -eq 1 ]
-    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
-    [[ "$output" == *"#477 — tracked in alexsiri7/interstellarai.net#99, but the close failed; left in progress, the next settle links it again"* ]]
+    [[ "$output" == *"#477 — tracked in alexsiri7/interstellarai.net#99, but the close failed; asking the owner to close it"* ]]
     [ "$(gh_calls 'closed as tracked here')" -eq 0 ]
+    # Exactly the one failed close from settle_tracked_elsewhere above — the
+    # park/ask tail below never closes, so assert_parked's own "no issue
+    # close" check does not apply as-is here.
+    [ "$(gh_calls 'issue close')" -eq 1 ]
+    grep -q -- "issue edit 477 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:skipped" "$GH_ARGV"
+    [ "$(gh_calls '--add-label archon:done')" -eq 0 ]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e \
+        '.question | contains("alexsiri7/interstellarai.net#99") and contains("already filed there")'
 
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
     fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (alexsiri7/interstellarai.net#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
