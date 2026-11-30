@@ -26,6 +26,8 @@
 #                                          RebootWatchdogSec=3min (a hung reboot gets a hardware reset)
 #  15. kernel cmdline                      /etc/default/grub.d/90-interstellar.cfg: "quiet reboot=efi" (no splash);
 #                                          update-grub when it changed or grub.cfg does not match it; next boot
+#  16. sshd: no RSA                        /etc/ssh/sshd_config.d/10-no-rsa.conf: only the Ed25519 + ECDSA host keys,
+#                                          no RSA login keys; sshd -t before reload, removed again if it fails
 #
 # Every step is guarded so it can be run again after a partial failure.
 #
@@ -61,6 +63,7 @@ REPO_TMPFILES_CARGO="$SCRIPT_DIR/cargo-tmp-build-dir.conf"
 REPO_WDT_UNIT="$SCRIPT_DIR/watchdog/itco-wdt.service"
 REPO_WDT_DROPIN="$SCRIPT_DIR/watchdog/60-watchdog.conf"
 REPO_GRUB_DROPIN="$SCRIPT_DIR/watchdog/90-interstellar.cfg"
+REPO_SSHD_NO_RSA="$SCRIPT_DIR/ssh/10-no-rsa.conf"
 
 SUDOERS_D="${HOST_INSTALL_SUDOERS_D:-/etc/sudoers.d}"
 SUDOERS_DST="$SUDOERS_D/archon-cron"
@@ -89,6 +92,7 @@ WDT_DROPIN=/etc/systemd/system.conf.d/60-watchdog.conf      # also in archon-use
 WDT_SYSFS=/sys/class/watchdog/watchdog0
 GRUB_DROPIN=/etc/default/grub.d/90-interstellar.cfg          # also in watchdog/verify-host.sh
 GRUB_CFG=/boot/grub/grub.cfg
+SSHD_NO_RSA=/etc/ssh/sshd_config.d/10-no-rsa.conf
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -601,6 +605,44 @@ else
         done_ "running kernel still has: $(tr -d '\n' < /proc/cmdline | sed 's/^BOOT_IMAGE=[^ ]* //') — the new cmdline applies from the next boot"
     else
         done_ "running kernel already booted without splash, with reboot=efi"
+    fi
+fi
+
+# ------------------------------------------------------- 16. sshd: no RSA --
+say "16. sshd: no RSA host key or login keys via $SSHD_NO_RSA"
+# sshd_no_rsa_live: the effective config (sshd -T) offers no RSA host key and
+# accepts no RSA login key. False when sshd -T fails (e.g. not root).
+sshd_no_rsa_live() {
+    local t
+    t=$(sshd -T 2>/dev/null) || return 1
+    ! printf '%s\n' "$t" | grep -qE '^hostkey .*_rsa_key$' || return 1
+    ! printf '%s\n' "$t" | awk '$1=="pubkeyacceptedalgorithms"{print $2}' | tr ',' '\n' | grep -qE '^(ssh-rsa|rsa-sha2-)'
+}
+missing_hostkey=""
+for k in /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ecdsa_key; do
+    [ "$DRY" -eq 1 ] || [ -e "$k" ] || missing_hostkey="$missing_hostkey $k"
+done
+if [ -n "$missing_hostkey" ]; then
+    fail sshd "missing host key(s):$missing_hostkey — not removing RSA (ssh-keygen -A first)"
+else
+    sshd_changed=0
+    install_file "$REPO_SSHD_NO_RSA" "$SSHD_NO_RSA" 0644 && sshd_changed=1
+    if [ "$DRY" -eq 1 ]; then
+        run sshd -t
+        run systemctl reload ssh.service
+    elif ! sshd -t; then
+        # Never leave a config that the next sshd start would refuse.
+        rm -f "$SSHD_NO_RSA"
+        fail sshd "sshd -t rejected the config with $SSHD_NO_RSA — removed it again, nothing reloaded"
+    else
+        if [ "$sshd_changed" -eq 1 ] && systemctl is-active -q ssh.service; then
+            if systemctl reload ssh.service; then did "reloaded ssh.service (open sessions are kept)"; else fail sshd "systemctl reload ssh.service failed"; fi
+        fi
+        if sshd_no_rsa_live; then
+            done_ "sshd -T: no RSA host key, no RSA login keys"
+        else
+            fail sshd "sshd -T still offers an RSA host key or accepts RSA login keys — another sshd_config.d file sorting before ${SSHD_NO_RSA##*/}?"
+        fi
     fi
 fi
 
