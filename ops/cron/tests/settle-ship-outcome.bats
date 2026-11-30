@@ -2937,11 +2937,11 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
 
 @test "fix elsewhere not taken: each failing check parks and asks the owner, filing nothing" {
     lachesis_on
-    for case in unregistered list-fails two-repos marker owner-only secret open-ref same-repo-ref-lookup-fails health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails list-search-fails create-fails; do
+    for case in unregistered list-fails two-repos marker owner-only secret open-ref same-repo-ref-lookup-fails health labels-unreadable no-delivery-needed two-open-targets target-lookup-fails list-search-fails create-fails create-bad-number; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
         fix_elsewhere_verdict
-        unset LACHESIS_LIST_RC GH_CREATE_RC GH_ISSUE_LIST_RC
+        unset LACHESIS_LIST_RC GH_CREATE_RC GH_CREATE_NUM GH_ISSUE_LIST_RC
         case "$case" in
             unregistered) lachesis_registers alexsiri7/lachesis ;;
             list-fails) export LACHESIS_LIST_RC=2 ;;
@@ -2959,6 +2959,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
             target-lookup-fails) sed -i '1s/no tracking item exists yet in that repo to cite/alexsiri7\/interstellarai.net#369 tracks it/' "$RUN_LOG" ;;
             list-search-fails) export GH_ISSUE_LIST_RC=1 ;;
             create-fails) export GH_CREATE_RC=1 ;;
+            create-bad-number) export GH_CREATE_NUM=ok ;;
         esac
 
         run "$SCRIPT" testproj 477 "$RUN_LOG"
@@ -2967,7 +2968,11 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         [ "$(gh_calls 'archon-settle-tracked-elsewhere: alexsiri7/interstellarai.net#99 -->$')" -eq 0 ] \
             || [ "$case" = marker ] || { echo "case $case took"; return 1; }
         [ "$(gh_calls 'issue close')" -eq 0 ] || { echo "case $case closed"; return 1; }
-        [ "$case" = create-fails ] || [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $case filed"; return 1; }
+        [ "$case" = create-fails ] || [ "$case" = create-bad-number ] \
+            || [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $case filed"; return 1; }
+        [ "$case" != create-bad-number ] \
+            || [[ "$output" == *"printed no issue number; asking the owner"* ]] \
+            || { echo "case $case: no bad-number log line"; return 1; }
         assert_parked 477
         grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
     done
@@ -3029,7 +3034,15 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; after it merges, this part can proceed.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; it must merge first; then this repo can proceed.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part requires it to be deployed first.' \
-        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here needs an API change in another repository, alexsiri7/lachesis, before the dashboard here can use it.'; do
+        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here needs an API change in another repository, alexsiri7/lachesis, before the dashboard here can use it.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue can only proceed after it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part can only resume once it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue is blocked until it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this item stays blocked until it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this work can resume only when it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue still owes work after it ships.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this item still owes work after it.' \
+        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here still owes work after it merges.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
