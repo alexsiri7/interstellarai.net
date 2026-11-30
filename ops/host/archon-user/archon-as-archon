@@ -717,6 +717,17 @@ verb_selftest() {
     out=$(env -i "${ENV[@]}" bash -c 'command -v gh' 2>/dev/null) || true
     if [ "$out" = "$GH_SHIM_DIR/gh" ]; then pass "gh: the comment-marking wrapper is first on PATH (#298)"
     else fail "gh resolves to ${out:-nothing}, not $GH_SHIM_DIR/gh — factory comments would lack <!-- lachesis:automated --> (re-run install.sh)"; fi
+    # docker must not be executable (install.sh step 3's ACL): the engine skips
+    # verification-image cleanup only then. `command -v` also reports a
+    # non-executable file, so test each PATH entry.
+    local path_entry dir docker_hit="" path_dirs=()
+    for path_entry in "${ENV[@]}"; do [[ "$path_entry" == PATH=* ]] && break; done
+    IFS=: read -ra path_dirs <<<"${path_entry#PATH=}"
+    for dir in "${path_dirs[@]}"; do
+        [ -n "$dir" ] && [ -f "$dir/docker" ] && [ -x "$dir/docker" ] && { docker_hit="$dir/docker"; break; }
+    done
+    if [ -z "$docker_hit" ]; then pass "docker: not executable by $ARCHON_USER (verification-image cleanup is skipped, #367)"
+    else warn "docker executable by $ARCHON_USER at $docker_hit — every run's verification-image cleanup logs 'inventory failed' (#367); re-run install.sh"; fi
     # cargo intermediates off / wherever an agent builds, /tmp included (#133)
     if grep -q '^build-dir = "'"$ARCHON_HOME_DIR"'/' "$ARCHON_HOME_DIR/.cargo/config.toml" 2>/dev/null; then
         pass "cargo build-dir: $(grep -m1 '^build-dir' "$ARCHON_HOME_DIR/.cargo/config.toml")"

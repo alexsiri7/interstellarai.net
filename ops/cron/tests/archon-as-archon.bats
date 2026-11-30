@@ -364,6 +364,19 @@ STUB
     [[ "$output" == *"selftest: "*" failure(s)"* ]]
 }
 
+@test "selftest's docker line passes when docker on PATH is not executable, warns when it is (#367)" {
+    mkdir -p "$T/sysbin"
+    printf '#!/bin/sh\n' > "$T/sysbin/docker"
+    chmod 0644 "$T/sysbin/docker"
+    export ARCHON_AS_SYSTEM_PATH_TAIL="$T/sysbin"
+    run "$W" selftest
+    [[ "$output" == *"PASS docker: not executable by "*" (verification-image cleanup is skipped, #367)"* ]]
+
+    chmod 0755 "$T/sysbin/docker"
+    run "$W" selftest
+    [[ "$output" == *"WARN docker executable by "*" at $T/sysbin/docker — every run's verification-image cleanup logs 'inventory failed' (#367); re-run install.sh"* ]]
+}
+
 @test "selftest survives a getent that fails for a missing asiri account and still reaches the PATH-check line" {
     mkdir -p "$T/bin"
     cat > "$T/bin/getent" <<'STUB'

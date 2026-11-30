@@ -30,7 +30,10 @@
 #   2. owner secrets: home 0750, secret dirs 0700, secret files 0600
 #   3. ACL deny for archon (u:archon:---) on every top-level entry of
 #      /mnt/ext-fast except the engine and archon's home, on /mnt/nas and on
-#      /home/*; /mnt/ext-fast itself becomes traverse-only for archon
+#      /home/*; /mnt/ext-fast itself becomes traverse-only for archon; the same
+#      deny on /usr/bin/docker (archon has no Docker access, and with no docker
+#      on PATH the engine skips verification-image cleanup, #367), kept across
+#      docker.io upgrades by /etc/apt/apt.conf.d/80-archon-user-docker-acl
 #   4. the NTFS mounts (/mnt/steam-*: DB backups) lose umask=000 in /etc/fstab
 #      (-> umask=077) and are remounted when idle
 #   5. archon's home: ~/.archon (config.yaml, .env, workflows), ~/.gitconfig,
@@ -104,6 +107,8 @@ OPS_ENTRYPOINTS=(archon-user-install archon-host-install archon-ops-promote)
 # .tmp-root: the NVMe dir /tmp is bound from (ops/host/install.sh step 11),
 # root:root 1777 like /tmp itself. A deny ACL on it would lock archon out of /tmp.
 BASE_ALLOW=(archon archon-home lost+found .tmp-root)
+DOCKER_BIN=/usr/bin/docker
+APT_DOCKER_ACL=/etc/apt/apt.conf.d/80-archon-user-docker-acl
 
 OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6); OWNER_HOME=${OWNER_HOME:-/home/$OWNER}
 OWNER_UID=$(id -u "$OWNER" 2>/dev/null || echo 1000)
@@ -135,7 +140,7 @@ for a in "$@"; do
         --rollback) MODE=rollback ;;
         --status) MODE=status ;;
         --install-sudo-ops) MODE=sudo-ops ;;
-        -h|--help) sed -n '2,62p' "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"; exit 0 ;;
+        -h|--help) sed -n '2,68p' "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"; exit 0 ;;
         *) echo "unknown argument: $a (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -671,6 +676,25 @@ else
     done
     shopt -u dotglob nullglob
     done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory added later is NOT covered — re-run this script (verify.sh flags it)"
+    if [ -e "$DOCKER_BIN" ]; then
+        if deny "$DOCKER_BIN"; then
+            done_ "$DOCKER_BIN: $ARCHON_USER may not execute it (no Docker access; the engine then skips verification-image cleanup, #367)"
+        else
+            fail acl "could not deny $ARCHON_USER execute on $DOCKER_BIN"
+        fi
+    else
+        done_ "$DOCKER_BIN absent — nothing to deny"
+    fi
+    # dpkg replaces the binary on every docker.io upgrade, dropping the ACL.
+    # The hook string may hold no '"' (apt.conf quoting) and must never fail apt.
+    write_file "$APT_DOCKER_ACL" 0644 root:root "// Managed by interstellarai.net ops/host/archon-user/install.sh (step 3), issue #367.
+// A docker.io upgrade replaces $DOCKER_BIN and drops its u:$ARCHON_USER:--- ACL;
+// this re-applies it after every dpkg run. It never fails apt.
+DPkg::Post-Invoke { \"if [ -e $DOCKER_BIN ] && getent passwd $ARCHON_USER >/dev/null && command -v setfacl >/dev/null; then setfacl -m u:$ARCHON_USER:--- $DOCKER_BIN || true; fi\"; };
+" || fail acl "could not write $APT_DOCKER_ACL"
+    if [ "$DRY" -eq 0 ] && ! apt-config dump DPkg::Post-Invoke | grep -q "u:$ARCHON_USER:---"; then
+        fail acl "apt-config does not list the docker ACL hook after writing $APT_DOCKER_ACL"
+    fi
 fi
 
 # ------------------------------------------------------------ 4. NTFS -------
