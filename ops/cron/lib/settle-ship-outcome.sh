@@ -367,8 +367,13 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
 # (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
 # repository" (#315), and this project's triage policy's "belongs in owner/repo".
-# A bare "another repository" is not enough: a blocker can live there too.
-FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+# A bare "another repository" is not enough: a blocker can live there too. The
+# "belongs in" alternative's slash-token is anchored to this repository's own
+# owner, the same shape other_repos() requires: unanchored, it also matched a
+# local file path ("belongs in src/client.ts"), which fix_elsewhere_target
+# then paired with an unrelated cross-repo ref elsewhere in the same verdict
+# and wrongly closed as tracked there (R1).
+FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?'"${repo%%/*}"'/[A-Za-z0-9_.-]+'
 # A verdict whose own work waits on another repository's change: "blocked on
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first"
 # (or merge/ship/deploy/release first), "this part cannot start until it
@@ -397,6 +402,17 @@ FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirel
 # matches the fix's own state ("a fix pending their next release"), so it
 # defers to FIX_PENDING_DESCRIBES_RE instead of counting outright.
 FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
+# "item", "issue", "work"); that list cannot enumerate every noun a verdict
+# might use for this issue's own local work ("the dashboard here needs an API
+# change in another repository ... before the dashboard here can use it",
+# R2). A bare "here" right after a "the "-prefixed noun is this issue's own
+# local-work cue regardless of which noun it names, so it stands in for the
+# enumerated list in the same three shapes FIX_DEPENDENCY_RE checks: the
+# subject governing a modal verb that reaches "until"/"before", "until"/
+# "before" followed by the subject, and "until"/"before"/"then" followed by
+# the subject and a completion verb.
+FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+ here\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) the [a-z]+ here\b|\b(until|before|then) the [a-z]+ here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
 # The weaker "pending" cues: a subject this issue's own prose uses for itself
 # governing a modal verb that eventually reaches "pending" ("this part needs
 # the other fix, pending its release"), or the fix described as pending a
@@ -439,19 +455,20 @@ other_repos() {
 # elsewhere_dependency — true when a blocked or plan-level stop names another
 # repository of this owner and says this issue's own work waits on a change
 # there. The blocked template's own "blocked on " is no cue: the reason after
-# it may open with the ref that already tracks the fix. FIX_DEPENDENCY_RE's
-# cues count outright, even alongside a "fix pending" phrase describing the
-# fix elsewhere in the same reason (an explicit "depends on owner/repo#N" is
-# a real dependency regardless). Only the weaker FIX_DEPENDENCY_PENDING_RE
-# cues, checked second, defer to FIX_PENDING_DESCRIBES_RE: a verdict that
-# describes the fix itself as pending (FIX_PENDING_DESCRIBES_RE) is not this
-# issue's own dependency even when it trips FIX_DEPENDENCY_PENDING_RE's bare
-# "pending" cue.
+# it may open with the ref that already tracks the fix. FIX_DEPENDENCY_RE and
+# FIX_DEPENDENCY_HERE_RE's cues count outright, even alongside a "fix
+# pending" phrase describing the fix elsewhere in the same reason (an
+# explicit "depends on owner/repo#N" is a real dependency regardless). Only
+# the weaker FIX_DEPENDENCY_PENDING_RE cues, checked second, defer to
+# FIX_PENDING_DESCRIBES_RE: a verdict that describes the fix itself as
+# pending (FIX_PENDING_DESCRIBES_RE) is not this issue's own dependency even
+# when it trips FIX_DEPENDENCY_PENDING_RE's bare "pending" cue.
 elsewhere_dependency() {
   scope_stop || return 1
   [ -n "$(other_repos)" ] || return 1
   local reason="${verdict_block#"$VERDICT_BLOCKED"}"
   grep -qiE "$FIX_DEPENDENCY_RE" <<<"$reason" && return 0
+  grep -qiE "$FIX_DEPENDENCY_HERE_RE" <<<"$reason" && return 0
   grep -qiE "$FIX_DEPENDENCY_PENDING_RE" <<<"$reason" || return 1
   ! grep -qiE "$FIX_PENDING_DESCRIBES_RE" <<<"$reason"
 }

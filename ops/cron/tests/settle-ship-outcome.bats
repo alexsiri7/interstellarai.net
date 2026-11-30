@@ -3015,7 +3015,8 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; once it ships, this part can proceed.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; after it merges, this part can proceed.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; it must merge first; then this repo can proceed.' \
-        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part requires it to be deployed first.'; do
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this part requires it to be deployed first.' \
+        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here needs an API change in another repository, alexsiri7/lachesis, before the dashboard here can use it.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
@@ -3031,6 +3032,26 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ] || { echo "$verdict: took"; return 1; }
         assert_parked 50
     done
+}
+
+# "belongs in" must name a repository of this owner, not a local file path: a
+# verdict can name a real cross-repo blocker elsewhere in its text while its
+# own remaining work "belongs in" a path like src/client.ts, and that path
+# must not be read as the fix-elsewhere target (R1).
+@test "fix elsewhere not taken: a belongs-in phrase naming a local path, beside an unrelated cross-repo ref, parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf 'Not done: blocked on alexsiri7/lachesis#5, the new export endpoint this issue calls. The client code that calls it belongs in src/client.ts and is written here once the endpoint exists.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+    ref 5 open-issue
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
 }
 
 # The blocked template's own "blocked on " is not a dependency: triage names
