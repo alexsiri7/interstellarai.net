@@ -363,18 +363,20 @@ LAND_HERE_RE='(whether|where) to land|land(ing)? it (there|here|locally|upstream
 # A ref to another repository's issue: a real dependency on its work, unless
 # the verdict says the fix belongs there (#370, settle_tracked_elsewhere).
 CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
+# The verbs FIX_ELSEWHERE_GENERIC_RE and FIX_ELSEWHERE_NEG_RE both check,
+# shared so the two can never drift apart on what counts as "the fix is
+# elsewhere".
+FIX_ELSEWHERE_VERBS='lives?|belongs?|sits?|implemented|fixed|made|change'
 # A verdict saying the fix lives in another repository, as the real ones put
 # it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
 # (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
 # repository" (#315). This generic shape already says "a different/separate/
 # another/other repository", so it can never name this repository itself.
-FIX_ELSEWHERE_GENERIC_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
+FIX_ELSEWHERE_GENERIC_RE='('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
 # The same shape, negated ("the fix does not live in a different repository")
 # — a denial that the fix is elsewhere, not a confirmation. Mirrors
-# FC_PRECEDENT_NEG_RE's veto (factory-close.sh) for the same reason: the verb
-# list is FIX_ELSEWHERE_GENERIC_RE's own, so a change to one must be mirrored
-# in the other.
-FIX_ELSEWHERE_NEG_RE='\b(not|n.t|never|no)\b( [a-z]+){0,2} (lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
+# FC_PRECEDENT_NEG_RE's veto (factory-close.sh) for the same reason.
+FIX_ELSEWHERE_NEG_RE='\b(not|n.t|never|no)\b( [a-z]+){0,2} ('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
 # This project's triage policy's own "belongs in owner/repo", anchored to this
 # repository's own owner, the same shape other_repos() requires: unanchored,
 # it also matched a local file path ("belongs in src/client.ts"). Unlike the
@@ -433,7 +435,7 @@ FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
 # below): it also matches the fix's own state ("a fix pending their next
 # release"), so it defers to FIX_PENDING_DESCRIBES_RE instead of counting
 # outright.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?'"$CROSS_REPO_REF_RE"'|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
 # FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
 # "item", "issue", "work"); that list cannot enumerate every noun a verdict
 # might use for this issue's own local work ("the dashboard here needs an API
@@ -450,7 +452,7 @@ FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)
 # one also allows the once/after shape FIX_DEPENDENCY_RE's own version
 # requires "it"/"that"/"the <word>" to open on — "once alexsiri7/lachesis#445
 # merges, the settle script here can call it".
-FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|'"$CROSS_REPO_REF_RE"')( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
 # The weaker "pending" cues: a subject this issue's own prose uses for itself
 # governing a modal verb that eventually reaches "pending" ("this part needs
 # the other fix, pending its release"), or the fix described as pending a
@@ -930,8 +932,8 @@ settle_tracked_elsewhere() {
     num=${open_nums[0]} how="the verdict names $target#$num, which is open"
   else
     if ! list=$(gh issue list --repo "$target" --state open --limit 500 --json number,body 2>/dev/null) \
-        || ! num=$(jq -r --arg l "${repo,,}#$issue" '[.[] | select((.body // "") | ascii_downcase
-                     | any(scan("[a-z0-9_.-]+/[a-z0-9_.-]+#[0-9]+"); . == $l)) | .number] | min // empty' \
+        || ! num=$(jq -r --arg marker "<!-- archon-tracked-from: ${repo,,}#$issue -->" \
+                     '[.[] | select((.body // "") | ascii_downcase | contains($marker)) | .number] | min // empty' \
                      <<<"$list" 2>/dev/null); then
       echo "$(date -Is) [issue-pickup] $project: #$issue — could not list $target's open issues to check for one already tracking it; not filed there"
       return 0
@@ -950,7 +952,7 @@ settle_tracked_elsewhere() {
     fix=$(qualify_bare_refs "$fix")
     [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
     [ "${#fix}" -gt 8000 ] && fix="${fix:0:8000}…"
-    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue (#370): the run there found that the fix belongs in this repository.
+    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue ($repo#370): the run there found that the fix belongs in this repository.
 
 ## Problem (from $repo#$issue)
 

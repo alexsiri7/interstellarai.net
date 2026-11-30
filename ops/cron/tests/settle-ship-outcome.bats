@@ -2886,7 +2886,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
     grep -q -- "^label create security --repo alexsiri7/interstellarai.net" "$GH_ARGV"
     [ "$(gh_calls 'issue create')" -eq 1 ]
-    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (#370)" "$GH_ARGV"
+    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (alexsiri7/testproj#370)" "$GH_ARGV"
     grep -qx -- "Player feedback message/title is embedded unescaped." "$GH_ARGV"
     grep -q -- "^Not done: blocked on The actionable fix (escaping" "$GH_ARGV"
     grep -qx -- "<!-- archon-tracked-from: alexsiri7/testproj#477 -->" "$GH_ARGV"
@@ -2928,7 +2928,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
             want=369
         else
             rm -f "$T/fixtures/ref-369"
-            fixture issue-list '[{"number":380,"body":"From alexsiri7/testproj#4770"},{"number":375,"body":"Escape feedback (from Alexsiri7/TestProj#477)."},{"number":376,"body":"see alexsiri7/testproj#477"}]'
+            fixture issue-list '[{"number":380,"body":"From alexsiri7/testproj#4770"},{"number":375,"body":"Escape feedback.\n\n<!-- archon-tracked-from: Alexsiri7/TestProj#477 -->"},{"number":376,"body":"see alexsiri7/testproj#477"}]'
             want=375
         fi
 
@@ -3085,6 +3085,28 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     assert_parked 50
 }
 
+# FIX_ELSEWHERE_NAMED_RE's "belongs in owner/repo" can name this repository's
+# own slug, which is not an elsewhere signal; fix_elsewhere_target's self-name
+# guard (the only thing excluding this case, since the named branch does not
+# narrow to a sentence the way the generic branch does) must not let an
+# unrelated same-owner repo mentioned elsewhere in the block stand in for it
+# (R5).
+@test "fix elsewhere not taken: a belongs-in phrase naming this repo itself, beside an unrelated other-repo mention, parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf 'Not done: blocked on the fix belongs in alexsiri7/testproj, in the renderer module. For background, a similar bug was fixed in alexsiri7/lachesis#12 (closed) last year, unrelated to this one.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+    ref 12 closed-issue
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
+}
+
 # FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository, so the repo
 # it means has to come from elsewhere in the verdict — but a precedent
 # citation to a stale, unrelated sibling repo in a later sentence is not that
@@ -3189,7 +3211,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'closed as tracked here')" -eq 0 ]
 
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
-    fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
+    fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (alexsiri7/testproj#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
 
     run "$SCRIPT" testproj 477 "$RUN_LOG"
 
@@ -3223,4 +3245,21 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$status" -eq 0 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     assert_parked 477
+}
+
+# settle_tracked_elsewhere shares the same early "[ "$recheck" = 1 ] && exit 1"
+# gate (#270/#370) as every other scope call; this exercises that gate on this
+# call specifically, not just the split path "--recheck never splits" already
+# covers (R6).
+@test "fix elsewhere: --recheck never files or closes as tracked elsewhere, even when the target is registered" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
+    fix_elsewhere_verdict
+
+    run "$SCRIPT" --recheck testproj 477 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    assert_untouched
 }
