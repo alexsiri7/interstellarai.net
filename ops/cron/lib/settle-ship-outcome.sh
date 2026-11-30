@@ -324,11 +324,15 @@ closed_refs=""
 sub_open=""
 # The verdict, past its first line but not past the report path or the park.
 verdict_block=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && /^(Report: |Parked as archon:skipped)/{exit} p' "$outcome_text")
+# A character not valid in a repo slug: what excludes "owner/repo#N" from
+# counting as a bare, same-repo "#N" below and in qualify_bare_refs (#370),
+# so the two can never drift apart on where that boundary falls.
+BARE_REF_BOUNDARY_RE='[^A-Za-z0-9/_.-]'
 # Bare same-repo refs only ("owner/repo#N" is excluded), self dropped, the
 # first five checked to bound the API calls; a sixth marks the rest unchecked.
 mapfile -t refs < <(
   printf '%s\n' "$verdict_block" \
-    | grep -oE '(^|[^A-Za-z0-9/_.-])#[0-9]+' | grep -oE '[0-9]+$' \
+    | grep -oE "(^|${BARE_REF_BOUNDARY_RE})#[0-9]+" | grep -oE '[0-9]+$' \
     | awk -v self="$issue" '$0 != self && !seen[$0]++' | head -6)
 all_refs_known=1
 [ "${#refs[@]}" -gt 5 ] && { all_refs_known=0; refs=("${refs[@]:0:5}"); }
@@ -876,13 +880,13 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
-# qualify_bare_refs — $1 with every bare "#N" (the same boundary refs above
-# excludes "owner/repo#N" with: not preceded by a repo-slug character)
-# rewritten to "$repo#N". Without this, a problem/fix copied verbatim into a
-# different repository's filed issue has every bare #N silently resolve
-# against the target's own issue numbering instead of this repo's (R3).
+# qualify_bare_refs — $1 with every bare "#N" (BARE_REF_BOUNDARY_RE above
+# excludes "owner/repo#N") rewritten to "$repo#N". Without this, a problem/fix
+# copied verbatim into a different repository's filed issue has every bare #N
+# silently resolve against the target's own issue numbering instead of this
+# repo's (R3).
 qualify_bare_refs() {
-  sed -E "s#(^|[^A-Za-z0-9/_.-])\\#([0-9]+)#\\1${repo}\\#\\2#g" <<<"$1"
+  sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]+)#\\1${repo}\\#\\2#g" <<<"$1"
 }
 
 # settle_tracked_elsewhere — when the verdict says the fix belongs in another
@@ -952,7 +956,7 @@ settle_tracked_elsewhere() {
     fix=$(qualify_bare_refs "$fix")
     [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
     [ "${#fix}" -gt 8000 ] && fix="${fix:0:8000}…"
-    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue ($repo#370): the run there found that the fix belongs in this repository.
+    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue (alexsiri7/interstellarai.net#370): the run there found that the fix belongs in this repository.
 
 ## Problem (from $repo#$issue)
 

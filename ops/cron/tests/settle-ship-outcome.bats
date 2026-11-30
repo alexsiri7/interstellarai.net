@@ -2886,7 +2886,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
     grep -q -- "^label create security --repo alexsiri7/interstellarai.net" "$GH_ARGV"
     [ "$(gh_calls 'issue create')" -eq 1 ]
-    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (alexsiri7/testproj#370)" "$GH_ARGV"
+    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (alexsiri7/interstellarai.net#370)" "$GH_ARGV"
     grep -qx -- "Player feedback message/title is embedded unescaped." "$GH_ARGV"
     grep -q -- "^Not done: blocked on The actionable fix (escaping" "$GH_ARGV"
     grep -qx -- "<!-- archon-tracked-from: alexsiri7/testproj#477 -->" "$GH_ARGV"
@@ -3211,7 +3211,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'closed as tracked here')" -eq 0 ]
 
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
-    fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (alexsiri7/testproj#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
+    fixture issue-list '[{"number":99,"body":"Filed by the factory from alexsiri7/testproj#477 (alexsiri7/interstellarai.net#370).\n\n<!-- archon-tracked-from: alexsiri7/testproj#477 -->"}]'
 
     run "$SCRIPT" testproj 477 "$RUN_LOG"
 

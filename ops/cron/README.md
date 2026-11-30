@@ -525,9 +525,10 @@ on or off and on tier 3 too (#370): a `Not done: blocked on` or plan-level stop 
 prose says the fix lives in a different/separate repository (or "belongs in
 `owner/repo`") and names exactly one other repository of the same owner, which
 Lachesis `list_repos` lists, is tracked there — linked to the one open issue there the
-verdict names, else to the lowest open issue there whose body names this issue as
-`owner/repo#N`, else filed there with this issue's title, its body as the problem
-statement, the verdict as the fix, a back-link (`archon-tracked-from`) and this
+verdict names, else to the lowest open issue there carrying this issue's
+`archon-tracked-from` marker (one an earlier settle filed), else filed there with
+this issue's title, its body as the problem statement, the verdict as the fix, a
+back-link (`archon-tracked-from`) and this
 issue's `security` label (created there if missing) — and this issue is closed as not
 planned, `tracked in owner/repo#M`, with an `archon-settle-tracked-elsewhere` marker,
 asking nothing. It is not taken on a stop whose own work waits on a change there
