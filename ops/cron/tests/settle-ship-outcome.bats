@@ -2871,9 +2871,9 @@ LOG
     [ "$(gh_calls 'factory-closed')" -eq 0 ]
 }
 
-@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a requirement that must change, answered before, tier 3, or a health issue still asks the owner" {
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
-    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change marker tier3 health; do
+    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement owner-only-step marker tier3 health; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2884,6 +2884,9 @@ LOG
             no-requirement-file) fixture dir-requirements '001-stochastic-triggers.md' ;;
             no-requirement-cited) sed -i 's/requirements\? \?0[0-9][0-9]\(\/020\)\?/the design/g; s/req 020/the design/' "$RUN_LOG" ;;
             requirement-must-change) sed -i 's/Routed BLOCKED again/Requirement 020 must be revised to bind registration. Routed BLOCKED again/' "$RUN_LOG" ;;
+            fix-changes-requirement) sed -i 's/Routed BLOCKED again/The fix would require amending requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            whether-to-change-requirement) sed -i 's/Routed BLOCKED again/The owner decides whether to change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            owner-only-step) sed -i 's/Routed BLOCKED again/Binding needs owner-only steps in the GitHub console. Routed BLOCKED again/' "$RUN_LOG" ;;
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
             tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
             health) fixture body-506 "$(printf '**Severity:** MEDIUM\nAuto-filed by `pipeline-health-cron.sh`')" ;;
@@ -2905,4 +2908,15 @@ LOG
 
     [ "$status" -eq 1 ]
     [ "$(gh_calls 'issue comment')" -eq 0 ]
+}
+
+@test "accept and document whose comment fails after a successful release exits 0, having released" {
+    lachesis_on
+    accept_risk_issue
+
+    GH_COMMENT_RC=1 run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    [[ "$output" == *"#506 — released, but could not comment the accept-and-document decision"* ]]
 }

@@ -372,8 +372,10 @@ PLAN_SPLIT_RE='split off|should be split'
 
 # A requirement or spec the verdict says made the choice the finding questions.
 ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|decided|chose|chosen|chooses|accepts|accepted|states|specifies|rules)\b|by design|on purpose|deliberate(ly)?|intentional|trade-?off'
-# A verdict saying the fix would change that requirement: the owner's call.
-ACCEPT_RISK_VETO_RE='(must|should|needs? to|has to|have to|would have to) (revise|change|amend|update|rewrite|reopen|drop|replace) (the |its |this |that )?(specs?|requirements?)|\b(specs?|requirements?)( [0-9]+)? (must|should|needs? to|has to|would have to) (be )?(revised?|changed?|amend(ed)?|updated?|rewrit(e|ten)|drop(ped)?|replaced?)\b|\b(specs?|requirements?)( [0-9]+)? (do(es)?n.t|does not|do not|never) (cover|address|decide|resolve|anticipate)'
+# A verdict saying the fix would change that requirement, in any form ("would
+# change requirement 020", "whether to revise the spec", "requirement 020 must
+# be amended"), or that it does not cover the case: the owner's call.
+ACCEPT_RISK_VETO_RE='\b(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif)[a-z]* (to |of |in )?(the |its |this |that )?(specs?|requirements?)\b|\b(specs?|requirements?)( [0-9]+([/,] ?[0-9]+)*)? ((would|will|must|should|needs? to|ha(s|ve) to) )+(be )?(revis|chang|amend|updat|rewrit|drop|replac)[a-z]*|\b(specs?|requirements?)( [0-9]+([/,] ?[0-9]+)*)? (do(es)?n.t|does not|do not|never) (cover|address|decide|resolve|anticipate)'
 
 # cited_requirements — the requirement or spec files the verdict cites that
 # exist on the default branch: a spec path (fc_spec_paths), or a requirement
