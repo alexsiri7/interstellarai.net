@@ -2871,13 +2871,32 @@ LOG
     [ "$(gh_calls 'factory-closed')" -eq 0 ]
 }
 
-@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+# cited_requirements must not cite the same requirement twice when the verdict
+# names it both as a literal path (fc_spec_paths) and by bare number.
+@test "accept and document cites a requirement once even when the verdict names it both by path and by number" {
+    lachesis_on
+    accept_risk_issue
+    touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
+    sed -i 's#Routed BLOCKED again#The file requirements/020-play-integrity-registration.md confirms this. Routed BLOCKED again#' "$RUN_LOG"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    decision=$(grep -- 'Decision (factory' "$GH_ARGV")
+    [ "$(grep -o 'requirements/020-play-integrity-registration.md' <<<"$decision" | wc -l)" -eq 1 ]
+}
+
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement (however reachably phrased), a requirement the verdict names but never bounds, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
     for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement \
         requirement-change-noun requirement-needs-revising requirement-is-wrong fix-loosens-requirement fix-at-odds \
         requirement-possessive requirement-path-must-change requirement-does-not-cover not-without-changing negated-then-change \
         negated-because-change fix-changes-requirement-plainly not-unless-amend not-until-revised no-fix-that-does-not-change cannot-avoid-changing \
-        owner-only-step marker tier3 health; do
+        owner-only-step marker tier3 health \
+        clause-break-but-change clause-break-but-amend-first need-requirement-changed require-to-change requires-that-be-amended \
+        incompatible-subject-other only-possible-with-change \
+        requirement-silent-on requirement-says-nothing requirement-never-considered no-bound-named; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2910,6 +2929,17 @@ LOG
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
             tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
             health) fixture body-506 "$(printf '**Severity:** MEDIUM\nAuto-filed by `pipeline-health-cron.sh`')" ;;
+            clause-break-but-change) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, but change requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
+            clause-break-but-amend-first) sed -i 's/Routed BLOCKED again/This is low risk, but amend requirement 020 first if binding is wanted. Routed BLOCKED again/' "$RUN_LOG" ;;
+            need-requirement-changed) sed -i 's/Routed BLOCKED again/The fix would need requirement 020 changed. Routed BLOCKED again/' "$RUN_LOG" ;;
+            require-to-change) sed -i 's/Routed BLOCKED again/Binding would require requirement 020 to change. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requires-that-be-amended) sed -i 's/Routed BLOCKED again/The fix requires that requirement 020 be amended. Routed BLOCKED again/' "$RUN_LOG" ;;
+            incompatible-subject-other) sed -i 's/Routed BLOCKED again/Device binding is incompatible with requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            only-possible-with-change) sed -i 's/Routed BLOCKED again/Binding is only possible with a change to requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-silent-on) sed -i 's/Routed BLOCKED again/The re-registration path looks intentional, but requirement 020 is silent on it. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-says-nothing) sed -i 's/Routed BLOCKED again/The re-registration is by design in the code; requirement 020 says nothing about multiple identities. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-never-considered) sed -i 's/Routed BLOCKED again/Requirement 020 never considered multiple identities, though the behaviour looks deliberate. Routed BLOCKED again/' "$RUN_LOG" ;;
+            no-bound-named) sed -i 's/registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding)/registration policy/' "$RUN_LOG" ;;
         esac
 
         run "$SCRIPT" testproj 506 "$RUN_LOG"
