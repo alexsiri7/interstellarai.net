@@ -2886,7 +2886,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
     grep -q -- "^label create security --repo alexsiri7/interstellarai.net" "$GH_ARGV"
     [ "$(gh_calls 'issue create')" -eq 1 ]
-    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label security --body Filed by the factory from alexsiri7/testproj#477 (alexsiri7/interstellarai.net#370)" "$GH_ARGV"
+    grep -q -- "^issue create --repo alexsiri7/interstellarai.net --title SEC-09: feedback text is embedded unescaped --label archon:queued --label security --body Filed by the factory from alexsiri7/testproj#477 (alexsiri7/interstellarai.net#370)" "$GH_ARGV"
     grep -qx -- "Player feedback message/title is embedded unescaped." "$GH_ARGV"
     grep -q -- "^Not done: blocked on The actionable fix (escaping" "$GH_ARGV"
     grep -qx -- "<!-- archon-tracked-from: alexsiri7/testproj#477 -->" "$GH_ARGV"
@@ -2904,7 +2904,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         GH_CREATE_NUM=12 run "$SCRIPT" testproj 315 "$RUN_LOG"
 
         assert_tracked_elsewhere 315 alexsiri7/lachesis#12
-        grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
+        grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --label archon:queued --body " "$GH_ARGV"
         [ "$(gh_calls 'label create security')" -eq 0 ]
         [ "$(gh_calls '--label security')" -eq 0 ]
         # The verdict's own bare #327/#333/#315 must resolve against this
@@ -2937,6 +2937,10 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         assert_tracked_elsewhere 477 "alexsiri7/interstellarai.net#$want"
         [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $how filed"; return 1; }
         [ "$(gh_calls 'label create security')" -eq 0 ]
+        # The Lachesis audit note fires on the linked path too, not only the
+        # filed path (R4).
+        sed -n 's/^add_note //p' "$LACHESIS_ARGV" \
+            | jq -e --arg want "$want" '.issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#" + $want))'
     done
 }
 
@@ -3018,7 +3022,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     GH_CREATE_NUM=12 run "$SCRIPT" testproj 60 "$RUN_LOG"
 
     assert_tracked_elsewhere 60 alexsiri7/lachesis#12
-    grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
+    grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --label archon:queued --body " "$GH_ARGV"
 }
 
 # A plan-level stop's own fixed wording ("calls only a person can make") must
@@ -3071,7 +3075,9 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this work can resume only when it ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue still owes work after it ships.' \
         'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this item still owes work after it.' \
-        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here still owes work after it merges.'; do
+        'Not done: blocked on alexsiri7/lachesis#445: the dashboard here still owes work after it merges.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue has to wait until that change ships before the dashboard can show the queue.' \
+        'Not done: blocked on the next_issue API: the fix belongs in alexsiri7/lachesis; this issue still needs that endpoint to exist first, then the dashboard reads it.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
         lachesis_registers alexsiri7/lachesis
         printf '%s\nReport: /x/triage.md\n' "$verdict" > "$RUN_LOG"
@@ -3166,6 +3172,25 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     lachesis_on
     lachesis_registers alexsiri7/lachesis
     printf 'Not done: blocked on the fix does not live in a different repository, since alexsiri7/lachesis already serves the endpoint.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
+}
+
+# Same as above, but the denial uses an ordinary contraction instead of
+# "does not": the "n.t" branch has no leading word boundary, since a
+# contraction's "n" follows a word character ("doesn't") with no boundary in
+# front of it (R2).
+@test "fix elsewhere not taken: a verdict denying the fix belongs elsewhere with a contraction parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf "Not done: blocked on the fix doesn't belong in a different repository, since alexsiri7/lachesis already serves the endpoint.\nReport: /x/triage.md\n" > "$RUN_LOG"
     fixture ref-50 '{"state":"open","labels":[]}'
 
     run "$SCRIPT" testproj 50 "$RUN_LOG"

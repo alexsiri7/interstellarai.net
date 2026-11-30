@@ -377,10 +377,13 @@ FIX_ELSEWHERE_VERBS='lives?|belongs?|sits?|implemented|fixed|made|change'
 # repository" (#315). This generic shape already says "a different/separate/
 # another/other repository", so it can never name this repository itself.
 FIX_ELSEWHERE_GENERIC_RE='('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
-# The same shape, negated ("the fix does not live in a different repository")
-# — a denial that the fix is elsewhere, not a confirmation. Mirrors
-# FC_PRECEDENT_NEG_RE's veto (factory-close.sh) for the same reason.
-FIX_ELSEWHERE_NEG_RE='\b(not|n.t|never|no)\b( [a-z]+){0,2} ('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
+# The same shape, negated ("the fix does not live in a different repository",
+# "the fix doesn't belong in a different repository") — a denial that the fix
+# is elsewhere, not a confirmation. Mirrors FC_PRECEDENT_NEG_RE's veto
+# (factory-close.sh) for the same reason. "n.t" has no leading \b: a
+# contraction's "n" follows the word character "s" directly ("doesn't",
+# "isn't"), so no word boundary ever sits in front of it (R2).
+FIX_ELSEWHERE_NEG_RE='(\b(not|never|no)|n.t)\b( [a-z]+){0,2} ('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
 # This project's triage policy's own "belongs in owner/repo", anchored to this
 # repository's own owner, the same shape other_repos() requires: unanchored,
 # it also matched a local file path ("belongs in src/client.ts"). Unlike the
@@ -438,8 +441,14 @@ FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
 # alone, without "until"/"before", is weaker (FIX_DEPENDENCY_PENDING_RE
 # below): it also matches the fix's own state ("a fix pending their next
 # release"), so it defers to FIX_PENDING_DESCRIBES_RE instead of counting
-# outright.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?'"$CROSS_REPO_REF_RE"'|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
+# outright. The subject-modal shape's modal also reaches "has to"/"have to"
+# ("this issue has to wait until that change ships"), and a bare "first"
+# right after it counts the same as "until"/"before"/"after"/"once"/"when"
+# ("this issue still needs that endpoint to exist first") — the same cue
+# the "(land|merge|ship|deploy|release)(s|ed)? first" shape already gives a
+# named completion verb, generalized to the subject-modal shape's own reach
+# group (R3).
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?'"$CROSS_REPO_REF_RE"'|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes|has to|have to)\b([^.;]|\.[^ ])*\b(until|before|after|once|when|first)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
 # FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
 # "item", "issue", "work"); that list cannot enumerate every noun a verdict
 # might use for this issue's own local work ("the dashboard here needs an API
@@ -903,7 +912,9 @@ qualify_bare_refs() {
 # asking nothing; exits 0. Returns, for the owner's question below, when any
 # check does not hold or a GitHub call fails. Tier 3 does not stop it: filing
 # elsewhere takes no dangerous action, and the target's own settle applies its
-# tiers to the fix. The filed issue carries archon-tracked-from, so a close
+# tiers to the fix — the filed issue carries archon:queued (R1), the same
+# label every other call site sets so issue-pickup-cron.sh's queue scan
+# reaches it. The filed issue carries archon-tracked-from, so a close
 # that fails exits 1 and the next settle links that issue instead of filing
 # it again.
 settle_tracked_elsewhere() {
@@ -970,9 +981,10 @@ settle_tracked_elsewhere() {
   fi
 
   if [ -z "$num" ]; then
+    labels=(--label archon:queued)
     if [ "$security" = true ]; then
       gh label create security --repo "$target" --color B60205 --description "Security finding" >/dev/null 2>&1 || true
-      labels=(--label security)
+      labels+=(--label security)
     fi
     problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
     fix=$verdict_block
