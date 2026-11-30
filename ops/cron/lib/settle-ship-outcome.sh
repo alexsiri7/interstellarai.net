@@ -171,6 +171,10 @@ repo="alexsiri7/$project"
 # archon:done edit. close_detail, when set, is the evidence paragraph a
 # reason close (#259) adds to the comment.
 act_marker="" act_note="" close_detail=""
+# Set by settle_tracked_elsewhere when it filed the fix elsewhere but the
+# close that marks the original as tracked there failed, so the owner
+# question below can name what was already filed (R4).
+tracked_elsewhere_close_failed=""
 close_as_done() {
   local evidence="$1"; shift
   fc_ensure_label "$repo"
@@ -393,6 +397,13 @@ FIX_ELSEWHERE_NEG_RE='(\b(not|never|no)|n.t)\b( [a-z]+){0,2} ('"$FIX_ELSEWHERE_V
 # $repo separately, since POSIX ERE cannot exclude one specific string from a
 # character class.
 FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
+# FIX_ELSEWHERE_NAMED_RE's own "belongs in owner/repo" has no "a different/
+# separate/another/other repository" wording to negate the way
+# FIX_ELSEWHERE_GENERIC_RE does, so FIX_ELSEWHERE_NEG_RE's own shape cannot
+# match it; this is the same negation idea, anchored to "belongs in" instead
+# ("the fix does not belong in owner/repo", "doesn't belong in owner/repo" —
+# a denial, not a confirmation, matching R1's reproduced verdict).
+FIX_ELSEWHERE_NAMED_NEG_RE='(\b(not|never|no)|n.t)\b( [a-z]+){0,2} belongs? in'
 # A verdict whose own work waits on another repository's change: "blocked on
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first"
 # (or merge/ship/deploy/release first), "this part cannot start until it
@@ -567,8 +578,12 @@ fix_elsewhere_target() {
     echo "${named[0]}"
     return 0
   fi
-  local named_elsewhere
-  named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$verdict_block" \
+  local scope named_elsewhere
+  scope=$(grep -oiE "([^.;]|\\.[^ ])*${FIX_ELSEWHERE_NAMED_RE}([^.;]|\\.[^ ])*" \
+    <<<"$verdict_block" | head -1)
+  [ -n "$scope" ] || return 1
+  grep -qiE "$FIX_ELSEWHERE_NAMED_NEG_RE" <<<"$scope" && return 1
+  named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$scope" \
     | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1 | sed -E 's#[.]+$##')
   [ -n "$named_elsewhere" ] || return 1
   [[ "${named_elsewhere,,}" != "${repo,,}" ]] || return 1
@@ -901,9 +916,21 @@ ${requeue_note} Run log: \`${run_log}\`
 # excludes "owner/repo#N") rewritten to "$repo#N". Without this, a problem/fix
 # copied verbatim into a different repository's filed issue has every bare #N
 # silently resolve against the target's own issue numbering instead of this
-# repo's (R3).
+# repo's. Two shapes are left unrewritten as implausible issue references
+# (R2): a 5-or-more-digit run (a hex colour's #RRGGBB is 6 digits; every real
+# issue number in this project is under 1000) and a 1-to-4-digit run
+# immediately followed by a word a real issue reference is never followed by
+# directly — "background"/"colour" (a hex colour, "#333 background") or
+# "priority" (a ranked item, "#1 priority"). Both protect the digits behind a
+# sentinel no "#" survives to, so the rewrite below skips them, then restore
+# the original "#N" afterward.
+BARE_REF_NONISSUE_FOLLOW_RE='(background|colou?r|priority)\b'
 qualify_bare_refs() {
-  sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]+)#\\1${repo}\\#\\2#g" <<<"$1"
+  local sentinel='@@archon-bare-ref@@'
+  sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]{5,})#\\1${sentinel}\\2${sentinel}#g" <<<"$1" \
+    | sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]{1,4})( ${BARE_REF_NONISSUE_FOLLOW_RE})#\\1${sentinel}\\2${sentinel}\\3#g" \
+    | sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]+)#\\1${repo}\\#\\2#g" \
+    | sed -E "s#${sentinel}([0-9]+)${sentinel}#\\#\\1#g"
 }
 
 # settle_tracked_elsewhere — when the verdict says the fix belongs in another
@@ -914,11 +941,12 @@ qualify_bare_refs() {
 # elsewhere takes no dangerous action, and the target's own settle applies its
 # tiers to the fix — the filed issue carries archon:queued (R1), the same
 # label every other call site sets so issue-pickup-cron.sh's queue scan
-# reaches it. The filed issue carries archon-tracked-from, so a close
-# that fails exits 1 and the next settle links that issue instead of filing
-# it again.
+# reaches it. The filed issue carries archon-tracked-from, so a close that
+# fails falls through to the park/ask tail (R4) naming the target, and the
+# next settle links that issue instead of filing it again.
 settle_tracked_elsewhere() {
   local target security state list num="" how n url problem fix repo_lc
+  local title="$title"
   local -a named_nums open_nums=() labels=()
   repo_lc="${repo,,}"
   target=$(fix_elsewhere_target) || return 0
@@ -988,6 +1016,7 @@ settle_tracked_elsewhere() {
     fi
     problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
     fix=$verdict_block
+    title=$(qualify_bare_refs "$title")
     problem=$(qualify_bare_refs "$problem")
     fix=$(qualify_bare_refs "$fix")
     [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
@@ -1022,8 +1051,15 @@ ${fix}
   lachesis_pickup_enabled \
     && act_note="Closed #$issue as tracked in $target#$num, where its fix belongs. Taken without asking (#370)."
   close_as_done "tracked in $target#$num" --reason "not planned"
-  echo "$(date -Is) [issue-pickup] $project: #$issue — tracked in $target#$num, but the close failed; left in progress, the next settle links it again"
-  exit 1
+  # close_as_done exits 0 on success, so reaching here means it failed: the
+  # fix is already filed in $target, so don't exit 1 (unstick_stale would read
+  # that as "nothing happened" and release or re-queue with a false "no run
+  # was found" comment, R4) — fall through to the same park/ask tail every
+  # other close_as_done failure in this file already uses, naming
+  # $target#$num so the question doesn't ask as if nothing had been filed.
+  act_marker="" act_note="" close_detail=""
+  tracked_elsewhere_close_failed="$target#$num"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — tracked in $target#$num, but the close failed; asking the owner to close it"
 }
 
 if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
@@ -1321,6 +1357,12 @@ ${question}" ;;
     ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${run_log}" ;;
 esac
 
+# settle_tracked_elsewhere already filed the fix in $tracked_elsewhere_close_failed
+# before its close of #$issue failed (R4): settle_tracked_elsewhere returns
+# before filing on every other park/ask reason above (a secret blocker, an
+# unregistered target, ...), so this never competes with their question text.
+[ -n "$tracked_elsewhere_close_failed" ] \
+  && question="archon-ship finished on #$issue without a PR: its fix belongs in $tracked_elsewhere_close_failed, which Lachesis has registered; the fix is already filed there, but closing #$issue as tracked there failed. Close #$issue as tracked in $tracked_elsewhere_close_failed, or answer this question to let the factory try the close again."
 owner_conditions="" condition_markers=""
 if [ "$health_filed" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]]; then
   owner_conditions=$(oc_pending "$repo" "$verdict_block")
