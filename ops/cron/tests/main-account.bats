@@ -341,6 +341,32 @@ hold_run() {
     [[ "$output" == *"rate limit in effect until"* ]]
 }
 
+# antigravity_on — the owner's Antigravity switch on, and route_run naming an
+# Antigravity model (lib/antigravity.sh, #358).
+antigravity_on() {
+    echo "ANTIGRAVITY=on" > "$T/home/.config/archon-cron/antigravity"
+    export ROUTE_JSON='{"via": "antigravity", "model": "gemini-3.8-flash-medium", "trial": true, "reason": "trial"}'
+}
+
+@test "route on: an Antigravity model binds the tiers of any launcher's run, on factory" {
+    route_on; antigravity_on
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-smart-pr-review "review #5"
+    [ "$status" -eq 0 ]
+    grep -q '^route_run {"kind":"audit"}$' "$LACHESIS_ARGV"
+    m=antigravity/gemini-3.8-flash-medium
+    grep -q "^sudo -n -u archon /usr/local/bin/archon-as-archon workflow run archon-smart-pr-review --model small=$m --model medium=$m --model large=$m review #5$" "$T/argv"
+    grep -qP '^\d+\tfactory\tarchon-smart-pr-review\treview #5$' "$QUOTA_LEDGER"
+}
+
+@test "route on: an Antigravity model while the factory is held — refused" {
+    route_on; antigravity_on; hold_run factory
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
+    [ "$status" -eq 75 ]
+    [[ "$output" == *"names antigravity/gemini-3.8-flash-medium on factory, but its last run hit the rate limit until"* ]]
+    run ! grep -q archon-as-archon "$T/argv"
+}
+
 @test "the ledger is trimmed when it grows past QUOTA_LEDGER_MAX" {
     export QUOTA_LEDGER="$T/ledger.tsv" QUOTA_LEDGER_MAX=10
     source "$LIB/ship-breaker.sh"; source "$LIB/quota-pause.sh"

@@ -51,7 +51,7 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 
 ### Lachesis account routing (`LACHESIS_ROUTE`, off by default)
 
-With `~/.config/archon-cron/lachesis-route` holding `LACHESIS_ROUTE=on`, every archon launch (the shim, and each launching script's `quota_may_launch`) asks Lachesis `route_run` for the workflow's kind of work and runs on the Claude account it names, `factory` or `main` (`--account main` to `archon-as-archon`) (#156). No Claude account named (Requesty or none): no launch, with Lachesis's reason in the log. `main` also needs the owner's `ARCHON_MAIN_ACCOUNT=on`. An account whose own last run hit the rate limit is held until its reset (the local safety net when fuel is stale); the other account is not. `route_run` unreadable: the local rules below decide, as with the switch off. Whatever the switch, the shim records each launch's account in `~/.local/state/archon-cron/run-accounts.tsv`, which `lachesis-report.sh` reads for `report_usage`'s `account`.
+With `~/.config/archon-cron/lachesis-route` holding `LACHESIS_ROUTE=on`, every archon launch (the shim, and each launching script's `quota_may_launch`) asks Lachesis `route_run` for the workflow's kind of work and runs on the Claude account it names, `factory` or `main` (`--account main` to `archon-as-archon`) (#156). No Claude account named (Requesty or none): no launch, with Lachesis's reason in the log. The one exception is an Antigravity model (`via: antigravity`, see [the Antigravity section](#antigravity-googles-agy-cli-as-a-second-capacity-source-358)), which launches on `factory`. `main` also needs the owner's `ARCHON_MAIN_ACCOUNT=on`. An account whose own last run hit the rate limit is held until its reset (the local safety net when fuel is stale); the other account is not. `route_run` unreadable: the local rules below decide, as with the switch off. Whatever the switch, the shim records each launch's account in `~/.local/state/archon-cron/run-accounts.tsv`, which `lachesis-report.sh` reads for `report_usage`'s `account`.
 
 ### Lachesis pickup (`LACHESIS_PICKUP`, off by default)
 
@@ -454,3 +454,21 @@ Bats tests live in `tests/`. Run them all with:
 ```
 bunx bats ops/cron/tests/
 ```
+
+## Antigravity (Google's agy CLI) as a second capacity source (#358)
+
+`lib/antigravity.sh` is off unless the owner writes `ANTIGRAVITY=on` to `~/.config/archon-cron/antigravity`. When it is on:
+
+- **Daily, from `pipeline-health-cron.sh` (`antigravity_daily`):**
+  - It installs the provider plugin (`alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0`, source in alexsiri7/Archon#9) for the factory's engine when it is missing. An engine older than 0.15.0 refuses the install; the refusal is logged and retried the next day, and an install still failing on a later day sends one ntfy a day until it succeeds.
+  - It probes the factory user's `agy` login with a real request (`agy models`). A failure sends one ntfy a day and opens one `human-needed` issue that names the sign-in command; the issue closes on recovery. Under `ARCHON_RUN_AS=archon` both steps run as archon, through `sudo -n -u archon setpriv --no-new-privs -- env -i …`, the same path `archon-update.sh` uses for plugins.
+- **Routing (`lib/quota-pause.sh`, under `ARCHON_RUN_AS=archon` only):** when Lachesis `route_run` answers `via: antigravity` with a model, the launch runs on the factory account, held like any factory launch while the factory's last run hit the rate limit. The archon shim adds `--model small|medium|large=antigravity/<model>` (`QUOTA_MODEL_ARGS`) right after the workflow name, so every launcher's run gets the routed model, not only the ship run. Nodes that pin a Claude model keep it. A model id that isn't plain `[a-z0-9.-]` never reaches the command line. With the switch off, or the factory not running as archon, such a route launches nothing.
+- **Engine config:** the archon user's `~/.archon/config.yaml` needs no `antigravity` entry. The plugin's only setting, `assistants.antigravity.binaryPath`, is for an `agy` off `PATH`, and both engine paths (`archon-as-archon` and `archon-serve.service`) put `~/.local/bin`, where `agy` installs, on it. `defaultAssistant` stays `claude`, so a run uses Antigravity only when its launch carries the flags above.
+- **Fuel:** not reported to Lachesis yet. `report_fuel` takes a Claude plan's weekly percentage, and Lachesis has no Antigravity account to report against until alexsiri7/lachesis#468 lands. Antigravity runs' usage is reported (`report_usage`, model `antigravity/<model>`) on the factory account.
+
+Owner steps before it routes anything:
+
+1. Install `agy` for the archon user and sign in as that user.
+2. Lachesis must be able to name an Antigravity model (alexsiri7/lachesis#468).
+
+Google says that driving `agy` from an orchestrator on a consumer login is not supported and may lead to enforcement; the owner accepted that risk on 2026-11-28.
