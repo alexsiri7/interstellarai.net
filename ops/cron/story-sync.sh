@@ -23,6 +23,15 @@
 # The hash is recorded only when the workflow succeeded, so a failed run is
 # retried the next day.
 #
+# Bundle mode (a third field `bundle` on the config line) is for a game whose
+# content is authored in Annie's game editors. Instead of step 3, it fetches the
+# game's bundle from Annie's export route with a `game-export` personal token
+# (ANNIE_GAME_EXPORT_TOKEN), writes its files where the repo's `.annie-bundle`
+# says (lib/annie_bundle.py), mirrors the story bible into story/annie/, and
+# opens or updates one PR from the branch story/annie-sync. No LLM runs: the
+# game gets exactly what was authored. A refused export (lint errors) is
+# reported once per distinct refusal, and nothing is pushed.
+#
 # Crontab:
 #   30 6 * * * <repo>/ops/cron/story-sync.sh >> ~/.local/state/archon-cron/logs/story-sync.log 2>&1
 
@@ -45,7 +54,7 @@ quota_may_launch "story-sync" || exit 0
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
 secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_R2_ACCOUNT_ID ANNIE_R2_ACCESS_KEY_ID ANNIE_R2_SECRET_ACCESS_KEY \
-  ANNIE_MARK_SENT_TOKEN
+  ANNIE_MARK_SENT_TOKEN ANNIE_GAME_EXPORT_TOKEN
 : "${NTFY_TOPIC:?NTFY_TOPIC not set}"
 : "${ANNIE_DB_URL:?ANNIE_DB_URL not set}"
 
@@ -156,9 +165,79 @@ find_clone() {
   return 1
 }
 
+BUNDLE_BRANCH="story/annie-sync"
+
+# sync_bundle <name> <project> <owner/repo> <export-dir> — bundle mode (see the header).
+# The export dir holds the story bible mirror in annie/. Returns 0 when the game
+# matches Annie or a PR carries the difference.
+sync_bundle() {
+  local name="$1" project="$2" repo="$3" dir="$4" bundle code reason rhash hash work pr
+  if [ -z "${ANNIE_GAME_EXPORT_TOKEN:-}" ]; then
+    log "$name: bundle mode needs ANNIE_GAME_EXPORT_TOKEN"
+    notify "Story sync: $name" "Bundle mode needs ANNIE_GAME_EXPORT_TOKEN (a game-export token from Annie)" high warning
+    return 1
+  fi
+  bundle="$dir/bundle.json"
+  code=$(curl -sS -o "$bundle" -w '%{http_code}' --max-time 120 \
+    -H "Authorization: Bearer $ANNIE_GAME_EXPORT_TOKEN" \
+    "$ANNIE_URL/api/projects/$project/game/export" 2>/dev/null) || code=000
+  if [ "$code" != 200 ]; then
+    reason=$(jq -r '.error // empty' "$bundle" 2>/dev/null | head -c 1500)
+    log "$name: Annie did not export the game (HTTP $code): ${reason//$'\n'/; }"
+    rhash=$(printf '%s %s' "$code" "$reason" | sha256sum | cut -c1-16)
+    if [ "$(cat "$STATE_DIR/$name.refused" 2>/dev/null)" != "$rhash" ]; then
+      notify "Story sync: $name not exported" "HTTP $code. ${reason:-no reason given}" high warning
+      echo "$rhash" > "$STATE_DIR/$name.refused"
+    fi
+    return 1
+  fi
+  rm -f "$STATE_DIR/$name.refused"
+  hash=$( { cat "$bundle"; (cd "$dir/annie" && find . -type f -print0 | sort -z | xargs -0 sha256sum); } | sha256sum | cut -d' ' -f1)
+  if [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
+    log "$name: Annie unchanged since the last sync"
+    return 0
+  fi
+  work="$dir/repo"
+  if ! gh repo clone "$repo" "$work" -- -q --depth 1 >/dev/null 2>&1; then
+    log "$name: could not clone $repo"
+    return 1
+  fi
+  if ! python3 -I "$SCRIPT_DIR/lib/annie_bundle.py" "$bundle" "$work" > "$dir/written" 2> "$dir/bundle-error"; then
+    log "$name: could not write the bundle: $(head -c 300 "$dir/bundle-error")"
+    notify "Story sync failed: $name" "Could not write the bundle: $(head -c 300 "$dir/bundle-error")" high x
+    return 1
+  fi
+  rm -rf "$work/story/annie"
+  mkdir -p "$work/story"
+  cp -r "$dir/annie" "$work/story/annie"
+  if ! (cd "$work" && git add -A && ! git diff --cached --quiet); then
+    log "$name: the game already matches Annie"
+    echo "$hash" > "$STATE_DIR/$name.sha"
+    return 0
+  fi
+  if ! (cd "$work" && git commit -q -m "Story sync from Annie ($(date -u +%F))" \
+        -m "Written by ops/cron/story-sync.sh (bundle mode) from Annie project $project: the game bundle, and the story bible mirror in story/annie/." \
+        && git push -q -f origin "HEAD:refs/heads/$BUNDLE_BRANCH" 2>/dev/null); then
+    log "$name: could not push $BUNDLE_BRANCH"
+    return 1
+  fi
+  pr=$(gh pr list --repo "$repo" --head "$BUNDLE_BRANCH" --state open --json url -q '.[0].url' 2>/dev/null)
+  if [ -z "$pr" ]; then
+    pr=$(gh pr create --repo "$repo" --head "$BUNDLE_BRANCH" --base main --title "Story sync from Annie" \
+      --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync replaces this branch with Annie's latest." 2>/dev/null) || {
+      log "$name: pushed $BUNDLE_BRANCH but could not open a PR"
+      return 1
+    }
+  fi
+  echo "$hash" > "$STATE_DIR/$name.sha"
+  log "$name: STORY_SYNC_PR: $pr ($(wc -l < "$dir/written") bundle files)"
+  notify "Story synced: $name" "Annie's game changed: $pr" default books
+  return 0
+}
+
 [ -r "$CONFIG" ] || { log "no config at $CONFIG"; exit 0; }
 failed=0
-while read -r project repo _; do
+while read -r project repo mode _; do
   [ -z "${project:-}" ] || [[ "$project" == \#* ]] && continue
   name=$(basename "$repo")
   # The export dir must be readable by the user archon runs agents as.
@@ -170,6 +249,14 @@ while read -r project repo _; do
     rm -rf "$export_dir"; failed=1; continue
   fi
   chmod -R a+rX "$export_dir"
+  if [ "${mode:-}" = bundle ]; then
+    if sync_bundle "$name" "$project" "$repo" "$export_dir"; then
+      hand_over_annotations "$name" "$project" "$json" || failed=1
+    else
+      failed=1
+    fi
+    rm -rf "$export_dir"; continue
+  fi
   hash=$(cd "$export_dir/annie" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
   if [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
     log "$name: Annie unchanged since the last sync"

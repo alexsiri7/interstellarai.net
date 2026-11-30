@@ -40,7 +40,16 @@ STUB
     cat > "$bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$HOME/curl-calls"
-case "$*" in *snapshot-annotations/sent*) ;; *) exit 0 ;; esac
+case "$*" in
+    *game/export*)
+        out=""; prev=""
+        for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+        cat "$BUNDLE_JSON" > "$out"
+        printf '%s' "${EXPORT_CODE:-200}"
+        exit 0 ;;
+    *snapshot-annotations/sent*) ;;
+    *) exit 0 ;;
+esac
 while [ $# -gt 0 ]; do
     case "$1" in
         -H) [[ "$2" == @* ]] && cat "${2#@}" >> "$HOME/mark-sent-headers"; shift ;;
@@ -50,7 +59,32 @@ while [ $# -gt 0 ]; do
 done
 exit "${MARK_SENT_EXIT:-0}"
 STUB
+    export BUNDLE_JSON="$TEST_TMP/bundle.json"
+    echo '{"files":[{"path":"manifest.json","encoding":"utf8","content":"{}"},{"path":"content/acts.json","encoding":"utf8","content":"{\"acts\":[]}\n"},{"path":"assets/models.json","encoding":"utf8","content":"{\"models\":[]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    # The game repo the bundle goes to: a bare origin with .annie-bundle on main.
+    export ORIGIN="$TEST_TMP/origin.git"
+    git init -q --bare -b main "$ORIGIN"
+    local seed="$TEST_TMP/seed"
+    git init -q -b main "$seed"
+    printf 'content/ web/content/\nassets/models.json web/models.json\n' > "$seed/.annie-bundle"
+    git -C "$seed" add -A
+    git -C "$seed" -c user.name=t -c user.email=t@t commit -q -m seed
+    git -C "$seed" push -q "$ORIGIN" main
+    cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/gh-calls"
+case "$1 $2" in
+    "repo clone") git clone -q "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
+    "pr list") ;;
+    "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
+esac
+STUB
     chmod +x "$bin"/*
+}
+
+bundle_mode() {
+    printf 'proj1 alexsiri7/game bundle\n' > "$STORY_SYNC_CONFIG"
+    echo 'ANNIE_GAME_EXPORT_TOKEN=annie_pat_export' >> "$ARCHON_CRON_SECRETS"
 }
 
 teardown() { rm -rf "$TEST_TMP"; }
@@ -218,4 +252,59 @@ annotations_json() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     ! grep -q snapshot-annotations "$HOME/curl-calls" 2>/dev/null
+}
+
+@test "bundle mode writes the bundle where .annie-bundle says, with the story mirror, and opens a PR without archon" {
+    bundle_mode
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -f "$HOME/archon-calls" ]
+    grep -q 'Bearer annie_pat_export' "$HOME/curl-calls"
+    grep -q '/api/projects/proj1/game/export' "$HOME/curl-calls"
+    git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '"acts"'
+    git -C "$ORIGIN" show story/annie-sync:web/models.json | grep -q '"models"'
+    ! git -C "$ORIGIN" show story/annie-sync:manifest.json 2>/dev/null
+    git -C "$ORIGIN" show story/annie-sync:story/annie/README.md > /dev/null
+    grep -q 'pr create --repo alexsiri7/game --head story/annie-sync' "$HOME/gh-calls"
+    [ -s "$HOME/.archon/story-sync-state/game.sha" ]
+}
+
+@test "bundle mode: an unchanged bundle pushes nothing the second time" {
+    bundle_mode
+    run "$SCRIPT"
+    rm "$HOME/gh-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q 'Annie unchanged' <<<"$output"
+    [ ! -f "$HOME/gh-calls" ]
+}
+
+@test "bundle mode: a refused export is reported once, pushes nothing and is not remembered" {
+    bundle_mode
+    export EXPORT_CODE=400
+    echo '{"error":"The game cannot be exported:\nact \"2\": stuck"}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$HOME/gh-calls" ]
+    [ ! -f "$HOME/.archon/story-sync-state/game.sha" ]
+    [ "$(grep -c 'not exported' "$HOME/curl-calls")" -eq 1 ]
+    run "$SCRIPT"
+    [ "$(grep -c 'not exported' "$HOME/curl-calls")" -eq 1 ]
+}
+
+@test "bundle mode: a bundle path that escapes the repo is refused" {
+    bundle_mode
+    echo '{"files":[{"path":"content/../../../evil","encoding":"utf8","content":"x"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    ! git -C "$ORIGIN" rev-parse -q --verify story/annie-sync
+    [ ! -e "$TEST_TMP/evil" ]
+}
+
+@test "bundle mode without a token says so and runs nothing" {
+    printf 'proj1 alexsiri7/game bundle\n' > "$STORY_SYNC_CONFIG"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    grep -q 'ANNIE_GAME_EXPORT_TOKEN' <<<"$output"
+    [ ! -f "$HOME/gh-calls" ]
 }
