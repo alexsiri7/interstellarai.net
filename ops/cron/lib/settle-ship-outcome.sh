@@ -298,7 +298,10 @@ defers=0
 
 # Keyed on the marker every pipeline-health issue body carries. A failed
 # lookup counts as health-filed, since any gh failure parks (and releases or
-# closes nothing); with pickup on it asks nothing either (the #357 gate below).
+# closes nothing); health_filed=1 also keeps the #357 gate below from firing
+# (it needs the title/labels a failed lookup never returns), so the question
+# still goes out, just without risk framing — the ordinary ask-with-no-default
+# fallback, not withheld.
 health_filed=1
 title="" body="" issue_labels="" view_ok=0
 if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
