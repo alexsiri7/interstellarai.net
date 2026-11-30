@@ -471,6 +471,19 @@ json_outcome() {  # <delivered> <summary, with literal \n escapes>
     [[ "$output" == *"placeholder verdict"* ]]
 }
 
+@test "a placeholder plan-level stop (planning stopped on calls only a person can make. test. test) is not settled (#209)" {
+    lachesis_on
+    printf '{"delivered":false,"reason":"blocked","pr_url":"","summary":"%s"}\n' \
+        'Not done: planning stopped on calls only a person can make. test. test\nReport: /x/plan.md' > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+    [ ! -s "$LACHESIS_ARGV" ]
+    [[ "$output" == *"placeholder verdict"* ]]
+}
+
 @test "placeholder verdicts of other shapes are not settled, nor closed on recheck (#209)" {
     for summary in 'No delivery needed: placeholder' 'Not done: blocked on asdf. asdf' 'Not done: blocked on . '; do
         : > "$GH_ARGV"

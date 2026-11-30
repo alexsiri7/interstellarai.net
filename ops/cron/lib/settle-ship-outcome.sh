@@ -366,14 +366,18 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # A verdict saying the fix lives in another repository, as the real ones put
 # it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
 # (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
-# repository" (#315), and this project's triage policy's "belongs in owner/repo".
-# A bare "another repository" is not enough: a blocker can live there too. The
-# "belongs in" alternative's slash-token is anchored to this repository's own
-# owner, the same shape other_repos() requires: unanchored, it also matched a
-# local file path ("belongs in src/client.ts"), which fix_elsewhere_target
-# then paired with an unrelated cross-repo ref elsewhere in the same verdict
-# and wrongly closed as tracked there (R1).
-FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)|belongs? in `?'"${repo%%/*}"'/[A-Za-z0-9_.-]+'
+# repository" (#315). This generic shape already says "a different/separate/
+# another/other repository", so it can never name this repository itself.
+FIX_ELSEWHERE_GENERIC_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
+# This project's triage policy's own "belongs in owner/repo", anchored to this
+# repository's own owner, the same shape other_repos() requires: unanchored,
+# it also matched a local file path ("belongs in src/client.ts"). Unlike the
+# generic shape above, this one does not itself say "a different repository",
+# so it can name this repository's own slug too ("belongs in
+# alexsiri7/testproj"); fix_elsewhere_target checks the named repo against
+# $repo separately, since POSIX ERE cannot exclude one specific string from a
+# character class.
+FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
 # A verdict whose own work waits on another repository's change: "blocked on
 # owner/repo#N", "depends on owner/repo#N", "a change there must land first"
 # (or merge/ship/deploy/release first), "this part cannot start until it
@@ -397,22 +401,39 @@ FIX_ELSEWHERE_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirel
 # "it" ("before it can be stored" is the fix's own description, not this
 # issue's). The same "once"/"after" the elsewhere change completes, this
 # issue's own bare subject resumes, counts too ("once it ships, this issue
-# can proceed"), within the same sentence. "Pending" alone, without
-# "until"/"before", is weaker (FIX_DEPENDENCY_PENDING_RE below): it also
-# matches the fix's own state ("a fix pending their next release"), so it
-# defers to FIX_PENDING_DESCRIBES_RE instead of counting outright.
-FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# can proceed"), within the same sentence; the resuming subject is also read
+# as any bare "the <noun>" there ("once it ships, the dashboard can call
+# it") — unlike the "until"/"before"/"then" shape above, this one only ever
+# follows a completion verb already named earlier in the same clause, so it
+# cannot also catch the fix's own completion elsewhere ("records a fault
+# until the merge fallback runs" has no leading "once"/"after" to anchor on).
+# A verdict's own prose can also name itself by the possessive "this
+# repository's <noun>" instead of "this"/"our"/"the remaining" ("this
+# repository's dashboard needs it before it can show the queue"), the same
+# modal-reaching-until/before shape as the enumerated nouns above. And a
+# subject tagged "in this repo" (instead of "here") can wait on the fix with
+# no until/before/once/after connector at all, just "wait(s) for" directly
+# ("the UI change in this repo has to wait for that release"). "Pending"
+# alone, without "until"/"before", is weaker (FIX_DEPENDENCY_PENDING_RE
+# below): it also matches the fix's own state ("a fix pending their next
+# release"), so it defers to FIX_PENDING_DESCRIBES_RE instead of counting
+# outright.
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
 # FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
 # "item", "issue", "work"); that list cannot enumerate every noun a verdict
 # might use for this issue's own local work ("the dashboard here needs an API
-# change in another repository ... before the dashboard here can use it",
-# R2). A bare "here" right after a "the "-prefixed noun is this issue's own
-# local-work cue regardless of which noun it names, so it stands in for the
-# enumerated list in the same three shapes FIX_DEPENDENCY_RE checks: the
-# subject governing a modal verb that reaches "until"/"before", "until"/
-# "before" followed by the subject, and "until"/"before"/"then" followed by
-# the subject and a completion verb.
-FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+ here\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) the [a-z]+ here\b|\b(until|before|then) the [a-z]+ here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# change in another repository ... before the dashboard here can use it").
+# A bare "here" right after a "the "-prefixed noun (one or two words, "the
+# settle script here") is this issue's own local-work cue regardless of which
+# noun it names, so it stands in for the enumerated list in the same four
+# shapes FIX_DEPENDENCY_RE checks: the subject governing a modal verb that
+# reaches "until"/"before", "until"/"before" followed by the subject,
+# "until"/"before"/"then" followed by the subject and a completion verb, and
+# — since "here" is as unambiguous an anchor as the enumerated nouns, this
+# one also allows the once/after shape FIX_DEPENDENCY_RE's own version
+# requires "it"/"that"/"the <word>" to open on — "once alexsiri7/lachesis#445
+# merges, the settle script here can call it".
+FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
 # The weaker "pending" cues: a subject this issue's own prose uses for itself
 # governing a modal verb that eventually reaches "pending" ("this part needs
 # the other fix, pending its release"), or the fix described as pending a
@@ -476,10 +497,21 @@ elsewhere_dependency() {
 # fix_elsewhere_target — prints the repository a blocked or plan-level stop
 # says the fix belongs in, and is true, when its prose says so and names
 # exactly one other repository of this repository's owner, and is not a
-# dependency on a change there.
+# dependency on a change there. FIX_ELSEWHERE_NAMED_RE's "belongs in
+# owner/repo" can name this repository's own slug too ("the fix belongs in
+# alexsiri7/testproj"), which is not an elsewhere signal at all; when
+# FIX_ELSEWHERE_GENERIC_RE (which already says "a different/separate/
+# another/other repository", so never names this repo) did not match, the
+# repo FIX_ELSEWHERE_NAMED_RE names must differ from $repo.
 fix_elsewhere_target() {
   scope_stop || return 1
-  grep -qiE "$FIX_ELSEWHERE_RE" <<<"$verdict_block" || return 1
+  if ! grep -qiE "$FIX_ELSEWHERE_GENERIC_RE" <<<"$verdict_block"; then
+    local named_elsewhere
+    named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$verdict_block" \
+      | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1)
+    [ -n "$named_elsewhere" ] || return 1
+    [[ "${named_elsewhere,,}" != "${repo,,}" ]] || return 1
+  fi
   elsewhere_dependency && return 1
   local -a named
   mapfile -t named < <(other_repos)
