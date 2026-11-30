@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# story-sync-token-setup — store Annie's game-export token for story-sync's bundle mode.
+#
+# Owner-run, once (or to rotate). It:
+#   1. says where to create the token in Annie (Settings → API tokens, scope
+#      "Read a game's export");
+#   2. reads it without echo (paste), checks it is an Annie personal token, and
+#      checks it against the export route of the project in story-sync.txt;
+#   3. stores it as ANNIE_GAME_EXPORT_TOKEN in Doppler (factory/prd) from stdin,
+#      never on argv.
+#
+#   ops/cron/story-sync-token-setup 2>&1 | tee ~/.local/state/claude-cmd/story-sync-token.log
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ANNIE_URL="${STORY_SYNC_ANNIE_URL:-https://annie.interstellarai.net}"
+CONFIG="${STORY_SYNC_CONFIG:-$SCRIPT_DIR/story-sync.txt}"
+project=$(grep -vE '^\s*(#|$)' "$CONFIG" | awk 'NR==1{print $1}')
+[ -n "$project" ] || { echo "No Annie project in $CONFIG"; exit 1; }
+
+cat <<EOF
+Story sync — Annie game-export token
+
+1. Open $ANNIE_URL/settings (API tokens).
+2. Create a token named "story-sync game export" with the scope "Read a game's export".
+3. Copy it (it starts with annie_pat_) and paste it below. It is not shown as you paste.
+
+EOF
+printf 'Token: '
+stty -echo 2>/dev/null || true
+IFS= read -r token
+stty echo 2>/dev/null || true
+echo
+token="${token//[[:space:]]/}"
+case "$token" in annie_pat_*) ;; *) echo "That is not an Annie personal token (annie_pat_…)."; exit 1 ;; esac
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 120 -K - <<<"header = \"Authorization: Bearer $token\"
+url = \"$ANNIE_URL/api/projects/$project/game/export\"") || code=000
+case "$code" in
+  200) echo "Annie exported the game with it." ;;
+  400) echo "The token works (Annie refused the export itself, for lint errors: story-sync will report them)." ;;
+  401|403) echo "Annie rejected the token (HTTP $code): check its scope is \"Read a game's export\"."; exit 1 ;;
+  *) echo "Could not check the token (HTTP $code)."; exit 1 ;;
+esac
+
+printf '%s' "$token" | doppler secrets set ANNIE_GAME_EXPORT_TOKEN --project factory --config prd --silent >/dev/null
+echo "Stored ANNIE_GAME_EXPORT_TOKEN in Doppler factory/prd. Done."
