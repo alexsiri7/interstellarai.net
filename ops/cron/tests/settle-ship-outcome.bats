@@ -2907,6 +2907,11 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         grep -q -- "^issue create --repo alexsiri7/lachesis --title An ordinary issue --body " "$GH_ARGV"
         [ "$(gh_calls 'label create security')" -eq 0 ]
         [ "$(gh_calls '--label security')" -eq 0 ]
+        # The verdict's own bare #327/#333/#315 must resolve against this
+        # repo once filed in alexsiri7/lachesis, not against lachesis's own
+        # issue numbering (R3).
+        grep -q -- "merged alexsiri7/testproj#327 and alexsiri7/testproj#333" "$GH_ARGV"
+        grep -q -- "Issue alexsiri7/testproj#315 is BLOCKED" "$GH_ARGV"
     done
     [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
 }
@@ -3070,6 +3075,44 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     printf 'Not done: blocked on alexsiri7/lachesis#5, the new export endpoint this issue calls. The client code that calls it belongs in src/client.ts and is written here once the endpoint exists.\nReport: /x/triage.md\n' > "$RUN_LOG"
     fixture ref-50 '{"state":"open","labels":[]}'
     ref 5 open-issue
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
+}
+
+# FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository, so the repo
+# it means has to come from elsewhere in the verdict — but a precedent
+# citation to a stale, unrelated sibling repo in a later sentence is not that
+# repo, even though it is the only same-owner repo mentioned anywhere in the
+# block (R1).
+@test "fix elsewhere not taken: a generic elsewhere phrase beside a precedent citation to an unrelated repo in another sentence parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/legacy-tool
+    printf '%s\nReport: /x/triage.md\n' "Not done: blocked on The actual rendering bug lives entirely in a different repository, not in this one. For background, the symptom was first reported in alexsiri7/legacy-tool#12 years ago but that was closed as stale and unrelated; this repository's own renderer needs the equivalent fix applied once the pattern is confirmed." > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
+    ref 12 closed-issue
+
+    run "$SCRIPT" testproj 50 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-tracked-elsewhere')" -eq 0 ]
+    assert_parked 50
+}
+
+# FIX_ELSEWHERE_GENERIC_RE has no polarity check: a verdict denying the fix
+# lives elsewhere must not be read as confirming it (R2).
+@test "fix elsewhere not taken: a verdict denying the fix lives in another repository parks and asks" {
+    lachesis_on
+    lachesis_registers alexsiri7/lachesis
+    printf 'Not done: blocked on the fix does not live in a different repository, since alexsiri7/lachesis already serves the endpoint.\nReport: /x/triage.md\n' > "$RUN_LOG"
+    fixture ref-50 '{"state":"open","labels":[]}'
 
     run "$SCRIPT" testproj 50 "$RUN_LOG"
 

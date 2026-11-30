@@ -369,6 +369,12 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # repository" (#315). This generic shape already says "a different/separate/
 # another/other repository", so it can never name this repository itself.
 FIX_ELSEWHERE_GENERIC_RE='(lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
+# The same shape, negated ("the fix does not live in a different repository")
+# — a denial that the fix is elsewhere, not a confirmation. Mirrors
+# FC_PRECEDENT_NEG_RE's veto (factory-close.sh) for the same reason: the verb
+# list is FIX_ELSEWHERE_GENERIC_RE's own, so a change to one must be mirrored
+# in the other.
+FIX_ELSEWHERE_NEG_RE='\b(not|n.t|never|no)\b( [a-z]+){0,2} (lives?|belongs?|sits?|implemented|fixed|made|change) (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
 # This project's triage policy's own "belongs in owner/repo", anchored to this
 # repository's own owner, the same shape other_repos() requires: unanchored,
 # it also matched a local file path ("belongs in src/client.ts"). Unlike the
@@ -476,10 +482,11 @@ land_here_stop() {
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
 }
 
-# other_repos — prints each other repository of this repository's owner the
-# verdict names, lowercased, once.
+# other_repos — prints each other repository of this repository's owner named
+# in $1 (default: the whole verdict_block), lowercased, once.
 other_repos() {
-  grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$verdict_block" \
+  local scope="${1:-$verdict_block}"
+  grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$scope" \
     | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
     | grep -vxF "${repo,,}" | awk '!seen[$0]++'
 }
@@ -514,9 +521,25 @@ elsewhere_dependency() {
 # FIX_ELSEWHERE_GENERIC_RE (which already says "a different/separate/
 # another/other repository", so never names this repo) did not match, the
 # repo FIX_ELSEWHERE_NAMED_RE names must differ from $repo.
+#
+# FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository (it only
+# ever says "a different/separate/another/other repository"), so the repo it
+# means has to be read from elsewhere in the verdict — but a same-owner repo
+# mention anywhere in the block (a stale precedent citation, an unrelated
+# cross-repo ref) is not necessarily the one the phrase is about (R1), and the
+# phrase itself can be negated ("the fix does not live in a different
+# repository" — R2, FIX_ELSEWHERE_NEG_RE). Both are checked against the same
+# bounded span the phrase matched in — the sentence containing it, using
+# FIX_DEPENDENCY_RE's own ([^.;]|\.[^ ])* idiom so the span does not cross a
+# sentence boundary — rather than the whole verdict_block.
 fix_elsewhere_target() {
   scope_stop || return 1
-  if ! grep -qiE "$FIX_ELSEWHERE_GENERIC_RE" <<<"$verdict_block"; then
+  local scope="$verdict_block"
+  if grep -qiE "$FIX_ELSEWHERE_GENERIC_RE" <<<"$verdict_block"; then
+    scope=$(grep -oiE "([^.;]|\\.[^ ])*${FIX_ELSEWHERE_GENERIC_RE}([^.;]|\\.[^ ])*" \
+      <<<"$verdict_block" | head -1)
+    grep -qiE "$FIX_ELSEWHERE_NEG_RE" <<<"$scope" && return 1
+  else
     local named_elsewhere
     named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$verdict_block" \
       | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1)
@@ -525,7 +548,7 @@ fix_elsewhere_target() {
   fi
   elsewhere_dependency && return 1
   local -a named
-  mapfile -t named < <(other_repos)
+  mapfile -t named < <(other_repos "$scope")
   [ "${#named[@]}" -eq 1 ] || return 1
   echo "${named[0]}"
 }
@@ -851,6 +874,15 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# qualify_bare_refs — $1 with every bare "#N" (the same boundary refs above
+# excludes "owner/repo#N" with: not preceded by a repo-slug character)
+# rewritten to "$repo#N". Without this, a problem/fix copied verbatim into a
+# different repository's filed issue has every bare #N silently resolve
+# against the target's own issue numbering instead of this repo's (R3).
+qualify_bare_refs() {
+  sed -E "s#(^|[^A-Za-z0-9/_.-])\\#([0-9]+)#\\1${repo}\\#\\2#g" <<<"$1"
+}
+
 # settle_tracked_elsewhere — when the verdict says the fix belongs in another
 # repository Lachesis has registered (#370), files it there, or links the open
 # issue there that already tracks it, and closes this issue as tracked there,
@@ -914,6 +946,8 @@ settle_tracked_elsewhere() {
     fi
     problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
     fix=$verdict_block
+    problem=$(qualify_bare_refs "$problem")
+    fix=$(qualify_bare_refs "$fix")
     [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
     [ "${#fix}" -gt 8000 ] && fix="${fix:0:8000}…"
     if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue (#370): the run there found that the fix belongs in this repository.
