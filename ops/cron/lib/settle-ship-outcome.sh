@@ -372,10 +372,34 @@ PLAN_SPLIT_RE='split off|should be split'
 
 # A requirement or spec the verdict says made the choice the finding questions.
 ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|decided|chose|chosen|chooses|accepts|accepted|states|specifies|rules)\b|by design|on purpose|deliberate(ly)?|intentional|trade-?off'
-# A verdict saying the fix would change that requirement, in any form ("would
-# change requirement 020", "whether to revise the spec", "requirement 020 must
-# be amended"), or that it does not cover the case: the owner's call.
-ACCEPT_RISK_VETO_RE='\b(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif)[a-z]* (to |of |in )?(the |its |this |that )?(specs?|requirements?)\b|\b(specs?|requirements?)( [0-9]+([/,] ?[0-9]+)*)? ((would|will|must|should|needs? to|ha(s|ve) to) )+(be )?(revis|chang|amend|updat|rewrit|drop|replac)[a-z]*|\b(specs?|requirements?)( [0-9]+([/,] ?[0-9]+)*)? (do(es)?n.t|does not|do not|never) (cover|address|decide|resolve|anticipate)'
+# A verdict saying the fix would change that requirement, or that it does not
+# cover the case: the owner's call. Built from a requirement or spec named in
+# any form ("requirement 020", "requirements 019/020", "requirement 020's
+# decision", a cited path) and the verbs that change one.
+ACCEPT_RISK_SUBJ="\`?(specs?|requirements?|reqs?)\b([/.][^ ]*)?( [0-9]+([/,] ?[0-9]+| and [0-9]+)*)?(['’]s( [a-z]+)?)?( \([^)]*\))?"
+ACCEPT_RISK_VERB='(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif|tweak|fix|loosen|tighten|weaken|strik|rework|supersed|revers|contradict|conflict|extend)'
+ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT_RISK_SUBJ"
+# Only a change still to come vetoes: a verb after a modal, "require",
+# "whether to" and the like, or in the imperative; a requirement the verdict
+# says must change, needs a change, or is wrong; a fix at odds with it.
+# Bare "the updated requirements" or "a change to requirement 020 in March"
+# describe it and do not.
+ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|es|s|ing|ping|y|ies|ying)?\b$ACCEPT_RISK_OBJ\
+|(^|[.;:!?] |, )$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
+|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
+|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
+|$ACCEPT_RISK_SUBJ ((would|will|must|should|could|needs?|need to|ha(s|ve) to|can only|ought to) )+((also|first|itself|then) )?(be |being )?$ACCEPT_RISK_VERB\
+|$ACCEPT_RISK_SUBJ (is|are|was|seems) (now )?(wrong|mistaken|outdated|incorrect|flawed|obsolete)\
+|\b(fix(es|ing)?( it)?|remediation|mitigation)\b[^.;]{0,40} (is|are|would be|will be) (at odds|in conflict|incompatible|inconsistent) with (the |its |this |that )?$ACCEPT_RISK_SUBJ"
+# A negation and the rest of its clause ("no change to requirement 020 is
+# needed", "holds without changing requirement 020") say the requirement
+# stands; accept_risk_vetoed drops them, ending a clause at punctuation or a
+# conjunction, before matching ACCEPT_RISK_CHANGE_RE.
+ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|without|cannot)\b|n['’]t\b)[^.;,:]*"
+# Read on the whole verdict, negations included: "requirement 020 does not
+# cover this", "can't be done without changing requirement 020".
+ACCEPT_RISK_VETO_RE="$ACCEPT_RISK_SUBJ (do(es)?n['’]t|does not|do not|never) (cover|address|decide|resolve|anticipate)\
+|\b(cannot|can['’]?t|not|impossible|no way|only)\b[^.;]{0,60}\b(without|short of) ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ"
 
 # cited_requirements — the requirement or spec files the verdict cites that
 # exist on the default branch: a spec path (fc_spec_paths), or a requirement
@@ -405,8 +429,16 @@ accept_severity="" accept_cites=""
 accept_risk_stop() {
   [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
   accept_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$') || return 1
-  grep -qiE "$ACCEPT_RISK_CUE_RE" <<<"$verdict_block" && ! grep -qiE "$ACCEPT_RISK_VETO_RE" <<<"$verdict_block" \
-    && accept_cites=$(cited_requirements)
+  grep -qiE "$ACCEPT_RISK_CUE_RE" <<<"$verdict_block" && ! accept_risk_vetoed && accept_cites=$(cited_requirements)
+}
+
+# accept_risk_vetoed — true when the verdict says the fix would change the
+# requirement it cites, or that the requirement does not cover the case. The
+# ACCEPT_RISK_* patterns are lowercase and read the lowercased verdict.
+accept_risk_vetoed() {
+  local v=${verdict_block,,}
+  grep -qE "$ACCEPT_RISK_VETO_RE" <<<"$v" \
+    || sed -E "s/ (but|yet|so|and|while|whereas) ([a-z])/. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
 }
 
 # land_here_stop — true when the verdict stops on where to land the change.
