@@ -2873,7 +2873,10 @@ LOG
 
 @test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
-    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement owner-only-step marker tier3 health; do
+    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement \
+        requirement-change-noun requirement-needs-revising requirement-is-wrong fix-loosens-requirement fix-at-odds \
+        requirement-possessive requirement-path-must-change requirement-does-not-cover not-without-changing negated-then-change \
+        owner-only-step marker tier3 health; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2886,6 +2889,16 @@ LOG
             requirement-must-change) sed -i 's/Routed BLOCKED again/Requirement 020 must be revised to bind registration. Routed BLOCKED again/' "$RUN_LOG" ;;
             fix-changes-requirement) sed -i 's/Routed BLOCKED again/The fix would require amending requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
             whether-to-change-requirement) sed -i 's/Routed BLOCKED again/The owner decides whether to change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-change-noun) sed -i 's/Routed BLOCKED again/Binding would need a requirement change. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-needs-revising) sed -i 's/Routed BLOCKED again/Requirement 020 needs revising. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-is-wrong) sed -i 's/Routed BLOCKED again/The requirement is wrong and needs fixing. Routed BLOCKED again/' "$RUN_LOG" ;;
+            fix-loosens-requirement) sed -i 's/Routed BLOCKED again/The fix would loosen requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            fix-at-odds) sed -i 's/Routed BLOCKED again/The fix is at odds with requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
+            requirement-possessive) sed -i "s/Routed BLOCKED again/Requirement 020's decision would have to change. Routed BLOCKED again/" "$RUN_LOG" ;;
+            requirement-path-must-change) sed -i 's|Routed BLOCKED again|`requirements/020-play-integrity-registration.md` must be revised. Routed BLOCKED again|' "$RUN_LOG" ;;
+            requirement-does-not-cover) sed -i 's/Routed BLOCKED again/Requirement 020 does not cover rooted devices. Routed BLOCKED again/' "$RUN_LOG" ;;
+            not-without-changing) sed -i "s/Routed BLOCKED again/Binding can't be done without changing requirement 020. Routed BLOCKED again/" "$RUN_LOG" ;;
+            negated-then-change) sed -i 's/Routed BLOCKED again/This is not a bug, but the fix would change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
             owner-only-step) sed -i 's/Routed BLOCKED again/Binding needs owner-only steps in the GitHub console. Routed BLOCKED again/' "$RUN_LOG" ;;
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
             tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
@@ -2898,6 +2911,29 @@ LOG
         [ "$(gh_calls 'archon-settle-accept-risk')" -eq 0 ] || { echo "case $case accepted"; return 1; }
         assert_parked 506
         grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
+# A verdict that only mentions a change to the requirement, negated or past,
+# does not say the fix would change it.
+@test "accept and document taken when the verdict says no requirement change is needed or names a past one" {
+    lachesis_on
+    for sentence in \
+        'Requirement 020 deliberately chose this trade-off, so no change to requirement 020 is needed.' \
+        'The bound holds without changing requirement 020.' \
+        'There is no need to change requirement 020.' \
+        'The update to requirement 020 in March chose it.' \
+        'Per the updated requirements file, this is expected.' \
+        'Requirement 020 deliberately chose relaxed requirements for registration.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        accept_risk_issue
+        sed -i "s|Routed BLOCKED again|$sentence Routed BLOCKED again|" "$RUN_LOG"
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "$sentence: status $status"; return 1; }
+        grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV" || { echo "asked: $sentence"; return 1; }
+        assert_released 506
     done
 }
 
