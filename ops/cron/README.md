@@ -536,11 +536,12 @@ risk-framing gate. Under the same gates, a `Not done: blocked on` verdict on a
 `security`-labelled issue whose body states `**Severity:** MEDIUM` or `LOW` (as
 `archon-security-audit` files them), citing a requirement or spec that already made the
 trade-off (a spec path that exists, or `requirement NNN` found as `requirements/NNN-*.md`)
-and not saying it must change, is answered "accept and document" (#377): run again with
-direction to record the finding as an accepted risk in the project's security notes and
-close it, with a Lachesis note so the owner can reverse it; it is not closed on the spec
-it cites, is taken once per issue (`archon-settle-accept-risk`), and CRITICAL/HIGH
-findings still ask the owner. Issues `pipeline-health-cron.sh`
+and not saying the fix would change it or that it does not cover the case, is answered
+"accept and document" (#377): run again with direction to record the finding as an
+accepted risk in the project's security notes and close it, with a Lachesis note so the
+owner can reverse it; it is not closed on the spec it cites, is taken once per issue
+(`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or one whose fix would change
+the requirement, still ask the owner. Issues `pipeline-health-cron.sh`
 filed (their body carries the "Auto-filed by `pipeline-health-cron.sh`" line) are never
 closed on the refs their verdict names, since the PR such a verdict names is usually
 what broke CI or the deploy; they close only when the alert resolved itself (main's push
