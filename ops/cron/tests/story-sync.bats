@@ -82,8 +82,9 @@ case "$1 $2" in
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
     "issue list") echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
     "issue create")
-        { cat; echo '--- end of body'; } >> "$HOME/issue-bodies"
+        body=$(cat); printf '%s\n--- end of body\n' "$body" >> "$HOME/issue-bodies"
         [ "${GH_CREATE_EXIT:-0}" -eq 0 ] || exit "$GH_CREATE_EXIT"
+        [ -z "${GH_CREATE_FAIL_MARKER:-}" ] || [ "$(head -1 <<<"$body")" != "$GH_CREATE_FAIL_MARKER" ] || exit 1
         echo "https://github.com/alexsiri7/game/issues/9" ;;
 esac
 STUB
@@ -416,6 +417,30 @@ room_annotations_json() {
     ! grep -q 'annie-annotation:a2' "$HOME/issue-bodies"
     grep -q 'ANNIE_NOTE_ISSUE: https://github.com/alexsiri7/game/issues/9 (annotation a1)' <<<"$output"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+}
+
+@test "bundle mode: the trust gate reads an issue story-sync files as an Annie note" {
+    bundle_mode
+    room_annotations_json
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    body=$(sed '/^--- end of body$/q' "$HOME/issue-bodies" | sed '$d')
+    source=$(ARCHON_CRON_TRUST_FILE=/dev/null ARCHON_CRON_SECRETS=/dev/null bash -c '
+        source "$1/lib/trust.sh"
+        jq -nr --arg b "$2" "$_TRUST_SOURCE_JQ"" {title: \"Room flat: x\", labels: [], body: \$b} | bridge_source"' \
+        _ "$BATS_TEST_DIRNAME/.." "$body")
+    [ "$source" = annie-annotation ]
+}
+
+@test "bundle mode: an annotation whose issue was filed is marked sent though a sibling's failed" {
+    bundle_mode
+    room_annotations_json
+    export GH_CREATE_FAIL_MARKER='<!-- annie-annotation:a3 -->'
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 2 ]
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
+    grep -q 'Could not file 1 Annie note(s) as issues in alexsiri7/game' "$HOME/curl-calls"
 }
 
 @test "bundle mode: an annotation that already has an issue gets no second one, and is marked sent" {

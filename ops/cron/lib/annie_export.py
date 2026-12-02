@@ -212,7 +212,8 @@ def review_file(name: str, annotations: list[dict], links: dict[str, tuple[str, 
     for i, a in enumerate(annotations, 1):
         lines += [f"## {i}. {a['kind']}", ""]
         if a.get("thingKey"):
-            thing = f"`{a['thingKey']}`" + (f" ({a['thingName']})" if a.get("thingName") else "")
+            about = ", ".join(v for v in (a.get("thingName"), a.get("thingKind")) if v)
+            thing = f"`{a['thingKey']}`" + (f" ({about})" if about else "")
             lines.append(f"- **Thing:** {thing}")
         region = region_text(a.get("region"))
         if region:
