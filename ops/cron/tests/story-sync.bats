@@ -80,6 +80,11 @@ case "$1 $2" in
     "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
         [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
+    "issue list") echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
+    "issue create")
+        { cat; echo '--- end of body'; } >> "$HOME/issue-bodies"
+        [ "${GH_CREATE_EXIT:-0}" -eq 0 ] || exit "$GH_CREATE_EXIT"
+        echo "https://github.com/alexsiri7/game/issues/9" ;;
 esac
 STUB
     chmod +x "$bin"/*
@@ -383,4 +388,74 @@ annotations_json() {
     git -C "$ORIGIN" show story/annie-sync:test-fix.txt | grep -qx ok
     git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '\[1\]'
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
+}
+
+# A room, as Annie holds it: the location named with the room's id. a1 and a3
+# are open (a1 on a thing), a2 already sent.
+room_annotations_json() {
+    echo '{"objects":[{"id":"h","type":"LOCATION","name":"flat","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"h","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"Remove this.\nIt blocks the window.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"h","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"},{"id":"a3","locationId":"h","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Make the whole room a lot darker, it should feel like night time here","storyObjectId":null,"build":null,"snapshotSha256":null,"createdAt":"2026-11-14T00:00:02"}]}' > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+}
+
+@test "bundle mode: each open annotation becomes one issue, then is marked sent" {
+    bundle_mode
+    room_annotations_json
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 2 ]
+    grep -q '^issue create --repo alexsiri7/game --title Room flat: Remove this. It blocks the window. --body-file -$' "$HOME/gh-calls"
+    grep -q '^issue create --repo alexsiri7/game --title Room flat: Make the whole room a lot darker, it should feel like night… --body-file -$' "$HOME/gh-calls"
+    [ "$(head -1 "$HOME/issue-bodies")" = '<!-- annie-annotation:a1 -->' ]
+    grep -qx '> Remove this.' "$HOME/issue-bodies"
+    grep -qx '> It blocks the window.' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Thing:\*\* `lamp` — Desk lamp (object)' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Snapshot:\*\* build `b7`' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/flat' "$HOME/issue-bodies"
+    grep -q 'art/blender/flat.py' "$HOME/issue-bodies"
+    grep -qx '<!-- annie-annotation:a3 -->' "$HOME/issue-bodies"
+    ! grep -q 'annie-annotation:a2' "$HOME/issue-bodies"
+    grep -q 'ANNIE_NOTE_ISSUE: https://github.com/alexsiri7/game/issues/9 (annotation a1)' <<<"$output"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+}
+
+@test "bundle mode: an annotation that already has an issue gets no second one, and is marked sent" {
+    bundle_mode
+    room_annotations_json
+    export GH_ISSUES_JSON='[{"body":"<!-- annie-annotation:a1 -->\r\nA note left in Annie"},{"body":"<!-- annie-annotation:a3 -->"}]'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q '^issue create' "$HOME/gh-calls"
+    grep -q '^issue list --repo alexsiri7/game --state all --search a1 in:body' "$HOME/gh-calls"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+}
+
+@test "bundle mode: a body that only quotes an annotation's marker is not its issue" {
+    bundle_mode
+    room_annotations_json
+    export GH_ISSUES_JSON='[{"body":"<!-- annie-annotation:a9 -->\n> <!-- annie-annotation:a1 -->\n> <!-- annie-annotation:a3 -->"}]'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 2 ]
+}
+
+@test "bundle mode: a failed issue creation marks nothing sent, fails with an ntfy, and is retried" {
+    bundle_mode
+    room_annotations_json
+    GH_CREATE_EXIT=1 run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q 'Could not file 2 Annie note(s) as issues in alexsiri7/game' "$HOME/curl-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+}
+
+@test "bundle mode: a failed search files nothing and marks nothing" {
+    bundle_mode
+    room_annotations_json
+    GH_LIST_EXIT=1 run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    ! grep -q '^issue create' "$HOME/gh-calls"
+    [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q 'could not search alexsiri7/game for annotation a1' <<<"$output"
 }
