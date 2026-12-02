@@ -154,6 +154,7 @@ A *bridge* is a service that files issues under the owner's token with text chos
 | `sentry-app` | author `app/sentry` |
 | `sentry-bridge` (interstellarai.net `workers/sentry-bridge`; events can be forged with the public DSN) | label `sentry`, title `[Sentry] …`, or body `Automatically created from Sentry` / `**Sentry issue ID:**` |
 | `feedback` (`workers/feedback`, which is unauthenticated, and word-coach-annie `/api/feedback`) | label `feedback`, or title `Bug: …` / `Feature: …` |
+| `annie-annotation` (interstellarai.net `ops/cron/story-sync.sh` bundle mode: a note left on a game screenshot in Annie, which owner sessions, Annie's API token and its MCP and AI tools can write) | body `<!-- annie-annotation:<id> -->` |
 | `musenmingle-suggestion` (public suggest form and API) | body ``Suggested via `POST /v1/suggestions` `` or `_Filed automatically by musenmingle-api._`. The label is not used, because the owner files `new-scraper` issues too. |
 | `musenmingle-health` (the body quotes scraper errors from third-party sites) | label `scraper-broken` or body `_Filed automatically by musenmingle-ingest._` |
 
@@ -184,7 +185,7 @@ A *bridge* is a service that files issues under the owner's token with text chos
 The outcomes:
 
 - **Closed as not planned, `injection`**: `H-INJECT` in the text, the model's `suspicious` with `injection: true` (`MODEL-INJECT`), or `H-INJECT` in the model's own restatement (`RESTATE-INJECT`).
-- **Closed as not planned, `no-action`**: verdict `no_action` (praise, blank notes, test submissions, emulator traffic). Feedback and suggestions only; a Sentry event only with `H-TESTDEVICE`, so a real crash is never closed on the model's word (it is restated instead, `NO-ACTION-REFUSED`).
+- **Closed as not planned, `no-action`**: verdict `no_action` (praise, blank notes, test submissions, emulator traffic). Feedback and suggestions only; a Sentry event only with `H-TESTDEVICE`, so a real crash is never closed on the model's word (it is restated instead, `NO-ACTION-REFUSED`). An Annie note (`annie-annotation`) is the game author's own change request, so it is never closed as `no_action` either.
 - **Restated**: everything else, `safe` or `suspicious` without injection (`MODEL-SUSPICIOUS`). A type the source cannot produce is coerced to the source's default (`TYPE-COERCED`: Sentry and health `bug_report`, feedback `bug_report`/`feature`, suggestion `new_scraper`).
 
 A close posts one fixed-text comment (source, reason codes, "reopen it and add `archon:approved`" to override) and appends one line to `~/.archon/state/screen-digest.jsonl` (`SCREEN_DIGEST_FILE`: time, project, number, source, outcome, codes, URL). No per-item ntfy: once a week (`screen_digest_notify`, marker `screen-digest-week-<ISO week>`) the owner gets one ntfy with last week's counts by outcome and repo.
@@ -775,9 +776,20 @@ retried the next day. **Bundle mode** (a third field `bundle` on the line) is fo
 authored in Annie's game editors: no LLM runs. It fetches the game's bundle from Annie's
 export route with `ANNIE_GAME_EXPORT_TOKEN`, writes each file where the repo's
 `.annie-bundle` maps it (`lib/annie_bundle.py`, which refuses paths outside the repo),
-mirrors the story bible into `story/annie/`, and force-pushes one branch,
-`story/annie-sync`, opening a PR if none is open. A refused export (lint errors) is
-reported by ntfy once per distinct refusal, and nothing is pushed
+mirrors the story bible into `story/annie/`, and pushes one branch,
+`story/annie-sync`, opening a PR if none is open (an open sync PR is built on, so fix-up
+commits on it survive; otherwise the branch starts afresh from main). A refused export
+(lint errors) is reported by ntfy once per distinct refusal, and nothing is pushed.
+Instead of being handed to an LLM, each open annotation becomes one GitHub issue in the
+repo before it is marked `sent`: titled `Room <room>: <the note's first 60 characters>`,
+its body names the room (the Annie location named with its id), the thing the note is on
+(key, name, kind), the region, the snapshot build and a link to the room in Annie, quotes
+the note verbatim, and says a game-data change belongs in Annie's room editor and a look
+or clickability change in `art/blender/<room>.py`. Its first line is the hidden marker
+`<!-- annie-annotation:<id> -->`, which is searched for before filing, so an annotation
+never gets two issues. An annotation whose issue could not be filed (or whose search
+failed) stays open in Annie and is retried next run, with one ntfy. These are bridge
+issues (`annie-annotation`, see the trust model): screened before the factory works them
 
 ### `sweep-audits.sh`
 

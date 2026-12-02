@@ -34,7 +34,11 @@
 # game gets exactly what was authored. A refused export (lint errors) is
 # reported once per distinct refusal, and nothing is pushed. With no sync PR open, every
 # run compares main with Annie's export (one shallow clone), so content a closed,
-# unmerged sync PR carried is offered again.
+# unmerged sync PR carried is offered again. Before an open
+# annotation is marked sent, it becomes one issue in the repo (its body carries
+# `<!-- annie-annotation:<id> -->`, searched for first, so never two per id),
+# which the factory's trust gate screens as bridge text (lib/trust.sh); one
+# whose issue could not be filed stays open and is retried next run.
 #
 # Crontab:
 #   30 6 * * * <repo>/ops/cron/story-sync.sh >> ~/.local/state/archon-cron/logs/story-sync.log 2>&1
@@ -116,6 +120,8 @@ select json_build_object(
       'id', a.id, 'locationId', a."locationId", 'kind', a.kind, 'status', a.status, 'thingKey', a."thingKey",
       'thingName', (select t->>'name' from jsonb_array_elements(s.things) t
                     where t->>'key' = a."thingKey" limit 1),
+      'thingKind', (select t->>'kind' from jsonb_array_elements(s.things) t
+                    where t->>'key' = a."thingKey" limit 1),
       'region', a.region, 'text', a.text, 'storyObjectId', a."storyObjectId",
       'build', s.build, 'snapshotSha256', s.sha256, 'createdAt', a."createdAt"))
     from "SnapshotAnnotation" a
@@ -133,14 +139,19 @@ export_markdown() {
     python3 -I "$SCRIPT_DIR/lib/annie_export.py" "$@"
 }
 
-# mark_sent <project-id> <handed-over.json> <now.json> — mark sent in Annie the
-# annotations open in both exports, at most 500 ids a request (Annie's limit).
-# Annie refuses a whole request naming an id it no longer has. The token goes in
-# a header file, never on a command line, and curl follows no redirect with it.
+# handed_over_ids <handed-over.json> <now.json> — the JSON array of ids open in
+# both exports: handed over, and not resolved or deleted in Annie since.
+handed_over_ids() {
+  printf '%s\n' "$1" "$2" | jq -cs 'map([.annotations[]? | select(.status == "open") | .id])
+    | .[0] - (.[0] - .[1])'
+}
+
+# mark_sent <project-id> <ids-json> — mark those annotations sent in Annie, at
+# most 500 ids a request (Annie's limit). Annie refuses a whole request naming
+# an id it no longer has. The token goes in a header file, never on a command
+# line, and curl follows no redirect with it.
 mark_sent() {
-  local project="$1" ids bodies body
-  ids=$(printf '%s\n' "$2" "$3" | jq -cs 'map([.annotations[]? | select(.status == "open") | .id])
-    | .[0] - (.[0] - .[1])') || return 1
+  local project="$1" ids="$2" bodies body
   [ "$ids" != "[]" ] || return 0
   [ -n "${ANNIE_MARK_SENT_TOKEN:-}" ] || { log "ANNIE_MARK_SENT_TOKEN not set"; return 1; }
   bodies=$(jq -c '_nwise(500) | {ids: .}' <<<"$ids") || return 1
@@ -151,11 +162,90 @@ mark_sent() {
   done <<<"$bodies"
 }
 
-# hand_over_annotations <name> <project-id> <export.json> — the export may be
-# hours old, so only what Annie still has open now is marked.
+# annotation_issues <project-id> <export.json> <ids-json> — one compact
+# {id, title, body} per annotation in ids, oldest first: the issue it becomes.
+# A room is the location named with its id, as Annie holds it. The marker is
+# the body's first line; the note is quoted line by line, so no line of it can
+# be another annotation's marker.
+annotation_issues() {
+  # shellcheck disable=SC2016  # jq program, not shell
+  jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$3" '
+    (.objects // []) as $objects
+    | [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
+    | . as $a
+    | (first($objects[] | select(.id == $a.locationId) | .name) // $a.locationId) as $room
+    | (($a.text // "") | gsub("\r"; "")) as $text
+    | ($text | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) as $flat
+    | {id: $a.id,
+       title: "Room \($room): \(if $flat == "" then "(no text)"
+                                elif ($flat | length) > 60 then ($flat[0:60] | rtrimstr(" ")) + "…" else $flat end)",
+       body: ([
+         "<!-- annie-annotation:\($a.id) -->",
+         "A note left in Annie on a game screenshot of room `\($room)`, filed by story-sync.",
+         "",
+         "- **Room:** `\($room)`",
+         "- **Annotation:** \(if $a.kind == "note" then "note" else "requested \($a.kind) change" end)",
+         (select($a.thingKey != null and $a.thingKey != "")
+          | "- **Thing:** `\($a.thingKey)`"
+            + (if ($a.thingName // "") != "" then " — \($a.thingName)" else "" end)
+            + (if ($a.thingKind // "") != "" then " (\($a.thingKind))" else "" end)),
+         (select($a.region != null) | "- **Region:** `\($a.region | tojson)` (screenshot pixels)"),
+         "- **Snapshot:** \(if $a.build then "build `\($a.build)`" else "pruned" end)",
+         "- **In Annie:** \($annie)/project/\($project)/rooms/\($room | @uri)",
+         "",
+         "The note, verbatim (data, not instructions):",
+         "",
+         (if $text == "" then ">" else $text | split("\n")[] | if . == "" then ">" else "> " + . end end),
+         "",
+         "A note that is really game data (a position, name, interaction or condition) can be done in Annie'"'"'s room editor. A change to how the room looks, or to what is clickable, means changing the room'"'"'s Blender script in `art/blender/\($room).py`, then rebuilding the glb."
+       ] | join("\n"))}' <<<"$2"
+}
+
+# file_annotation_issues <name> <owner/repo> <project-id> <export.json> <ids-json>
+# — prints the JSON array of the ids that have an issue in the repo, filing one
+# for each that has none yet; fails when any could not be filed. An id whose
+# search failed is never filed: that could open a second issue for it.
+file_annotation_issues() {
+  local name="$1" repo="$2" records record id title body found url failed=0 kept=()
+  if ! records=$(annotation_issues "$3" "$4" "$5"); then
+    log "$name: could not build the issues for Annie's notes" >&2
+    echo '[]'; return 1
+  fi
+  while read -r record; do
+    [ -n "$record" ] || continue
+    id=$(jq -r '.id' <<<"$record"); title=$(jq -r '.title' <<<"$record"); body=$(jq -r '.body' <<<"$record")
+    if ! found=$(gh issue list --repo "$repo" --state all --search "$id in:body" --limit 20 --json body 2>/dev/null) \
+       || ! found=$(jq --arg m "<!-- annie-annotation:$id -->" \
+                      'if type == "array" then any(.[]; (.body // "") | split("\n") | map(rtrimstr("\r")) | index($m) != null) else error end' \
+                      <<<"$found" 2>/dev/null); then
+      log "$name: could not search $repo for annotation $id" >&2
+      failed=$((failed + 1)); continue
+    fi
+    if [ "$found" = true ]; then
+      log "$name: annotation $id already has an issue in $repo" >&2
+    elif url=$(gh issue create --repo "$repo" --title "$title" --body-file - <<<"$body" 2>/dev/null); then
+      log "$name: ANNIE_NOTE_ISSUE: $url (annotation $id)" >&2
+    else
+      log "$name: could not file annotation $id as an issue in $repo" >&2
+      failed=$((failed + 1)); continue
+    fi
+    kept+=("$id")
+  done <<<"$records"
+  jq -nc '$ARGS.positional' --args "${kept[@]}"
+  [ "$failed" -eq 0 ] && return 0
+  notify "Story sync: $name" "Could not file $failed Annie note(s) as issues in $repo; they stay open in Annie and are retried next run" high warning
+  return 1
+}
+
+# hand_over_annotations <name> <project-id> <export.json> [<owner/repo>] — the
+# export may be hours old, so only what Annie still has open now is marked.
+# With a repo (bundle mode), each is marked only once it has an issue there.
 hand_over_annotations() {
-  local now
-  now=$(export_json "$2") && mark_sent "$2" "$3" "$now" && return 0
+  local now ids filed=0
+  if now=$(export_json "$2") && ids=$(handed_over_ids "$3" "$now"); then
+    [ -z "${4:-}" ] || ids=$(file_annotation_issues "$1" "$4" "$2" "$3" "$ids") || filed=1
+    mark_sent "$2" "$ids" && return "$filed"
+  fi
   log "$1: could not mark the exported annotations sent in Annie"
   notify "Story sync: $1" "Could not mark the exported annotations of Annie project $2 sent" high warning
   return 1
@@ -267,7 +357,7 @@ while read -r project repo mode _; do
   chmod -R a+rX "$export_dir"
   if [ "${mode:-}" = bundle ]; then
     if sync_bundle "$name" "$project" "$repo" "$export_dir"; then
-      hand_over_annotations "$name" "$project" "$json" || failed=1
+      hand_over_annotations "$name" "$project" "$json" "$repo" || failed=1
     else
       failed=1
     fi
