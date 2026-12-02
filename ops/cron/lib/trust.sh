@@ -162,7 +162,7 @@ trust_notify_once() {
 #                     (workers/feedback — unauthenticated — and word-coach-annie
 #                     /api/feedback; the caller picks bug/feature/other)
 #   content-report    label `content-report` (word-coach-annie report route)
-#   annie-annotation  body "<!-- annie-annotation:<id> -->" (interstellarai.net
+#   annie-annotation  body that starts "<!-- annie-annotation:<id> -->" (interstellarai.net
 #                     ops/cron/story-sync.sh bundle mode: a note left on a game
 #                     screenshot in Annie, quoted verbatim; Annie's API token
 #                     and its MCP and AI tools can write one too)
@@ -191,7 +191,7 @@ _TRUST_SOURCE_JQ='
            or ($b | startswith("Automatically created from Sentry")) then "sentry-bridge"
       elif ($l | index("feedback")) or ($t | test("^(Bug|Feature): ")) then "feedback"
       elif ($l | index("content-report")) then "content-report"
-      elif ($b | contains("<!-- annie-annotation:")) then "annie-annotation"
+      elif ($b | startswith("<!-- annie-annotation:")) then "annie-annotation"
       elif ($b | test("Suggested via `POST /v1/suggestions`|_Filed automatically by musenmingle-api\\._")) then "musenmingle-suggestion"
       elif ($l | index("venue-request")) or ($b | test("Sent with the contact form on the site")) then "musenmingle-contact"
       elif ($l | index("scraper-broken")) or ($b | test("_Filed automatically by musenmingle-ingest\\._")) then "musenmingle-health"

@@ -163,10 +163,10 @@ mark_sent() {
 }
 
 # annotation_issues <project-id> <export.json> <ids-json> — one compact
-# {id, title, body} per annotation in ids, oldest first: the issue it becomes.
-# A room is the location named with its id, as Annie holds it. The marker is
-# the body's first line; the note is quoted line by line, so no line of it can
-# be another annotation's marker.
+# {id, marker, title, body} per annotation in ids, oldest first: the issue it
+# becomes. A room is the location named with its id, as Annie holds it. The
+# marker is the body's first line, where lib/trust.sh looks for it; the note is
+# quoted line by line, so no line of it can be another annotation's marker.
 annotation_issues() {
   # shellcheck disable=SC2016  # jq program, not shell
   jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$3" '
@@ -176,11 +176,12 @@ annotation_issues() {
     | (first($objects[] | select(.id == $a.locationId) | .name) // $a.locationId) as $room
     | (($a.text // "") | gsub("\r"; "")) as $text
     | ($text | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) as $flat
-    | {id: $a.id,
+    | "<!-- annie-annotation:\($a.id) -->" as $marker
+    | {id: $a.id, marker: $marker,
        title: "Room \($room): \(if $flat == "" then "(no text)"
                                 elif ($flat | length) > 60 then ($flat[0:60] | rtrimstr(" ")) + "…" else $flat end)",
        body: ([
-         "<!-- annie-annotation:\($a.id) -->",
+         $marker,
          "A note left in Annie on a game screenshot of room `\($room)`, filed by story-sync.",
          "",
          "- **Room:** `\($room)`",
@@ -206,16 +207,17 @@ annotation_issues() {
 # for each that has none yet; fails when any could not be filed. An id whose
 # search failed is never filed: that could open a second issue for it.
 file_annotation_issues() {
-  local name="$1" repo="$2" records record id title body found url failed=0 kept=()
+  local name="$1" repo="$2" records record id marker title body found url failed=0 kept=()
   if ! records=$(annotation_issues "$3" "$4" "$5"); then
     log "$name: could not build the issues for Annie's notes" >&2
     echo '[]'; return 1
   fi
   while read -r record; do
     [ -n "$record" ] || continue
-    id=$(jq -r '.id' <<<"$record"); title=$(jq -r '.title' <<<"$record"); body=$(jq -r '.body' <<<"$record")
+    id=$(jq -r '.id' <<<"$record"); marker=$(jq -r '.marker' <<<"$record")
+    title=$(jq -r '.title' <<<"$record"); body=$(jq -r '.body' <<<"$record")
     if ! found=$(gh issue list --repo "$repo" --state all --search "$id in:body" --limit 20 --json body 2>/dev/null) \
-       || ! found=$(jq --arg m "<!-- annie-annotation:$id -->" \
+       || ! found=$(jq --arg m "$marker" \
                       'if type == "array" then any(.[]; (.body // "") | split("\n") | map(rtrimstr("\r")) | index($m) != null) else error end' \
                       <<<"$found" 2>/dev/null); then
       log "$name: could not search $repo for annotation $id" >&2
