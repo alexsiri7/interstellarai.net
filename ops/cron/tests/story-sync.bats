@@ -77,7 +77,8 @@ case "$1 $2" in
     "repo clone")
         br=(); [[ " $* " == *" --branch story/annie-sync "* ]] && br=(--branch story/annie-sync)
         git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
-    "pr list") [ -n "${PR_OPEN:-}" ] && echo "https://github.com/alexsiri7/game/pull/7" ;;
+    "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
+        [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
 esac
 STUB
@@ -271,14 +272,68 @@ annotations_json() {
     [ -s "$HOME/.archon/story-sync-state/game.sha" ]
 }
 
-@test "bundle mode: an unchanged bundle pushes nothing the second time" {
+@test "bundle mode: an unchanged bundle its open PR carries pushes nothing the second time" {
     bundle_mode
     run "$SCRIPT"
     rm "$HOME/gh-calls"
+    export PR_OPEN=1
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     grep -q 'Annie unchanged' <<<"$output"
-    [ ! -f "$HOME/gh-calls" ]
+    ! grep -q 'repo clone\|pr create' "$HOME/gh-calls"
+}
+
+@test "bundle mode: an unchanged bundle whose sync PR was closed unmerged is offered again" {
+    bundle_mode
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    # The PR is closed without merging: main never got the content, and no PR is open.
+    git -C "$ORIGIN" branch -q -D story/annie-sync
+    rm "$HOME/gh-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q 'Annie unchanged' <<<"$output"
+    git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '"acts"'
+    grep -q 'pr create --repo alexsiri7/game --head story/annie-sync' "$HOME/gh-calls"
+}
+
+@test "bundle mode: with no PR open and main already matching Annie, nothing is pushed" {
+    bundle_mode
+    run "$SCRIPT"
+    # The sync PR merged: main has the content.
+    git -C "$ORIGIN" update-ref refs/heads/main refs/heads/story/annie-sync
+    git -C "$ORIGIN" branch -q -D story/annie-sync
+    rm "$HOME/gh-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q 'already matches Annie' <<<"$output"
+    ! grep -q 'pr create' "$HOME/gh-calls"
+    ! git -C "$ORIGIN" rev-parse -q --verify story/annie-sync
+}
+
+@test "bundle mode: a failed PR lookup pushes nothing rather than replacing an open PR's branch" {
+    bundle_mode
+    export GH_PR_LIST_EXIT=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    grep -q 'could not look up the open sync PR' <<<"$output"
+    ! git -C "$ORIGIN" rev-parse -q --verify story/annie-sync
+}
+
+@test "bundle mode: a file Annie dropped is deleted from a mapped directory, the repo's own code is kept" {
+    bundle_mode
+    seed="$TEST_TMP/seed"
+    mkdir -p "$seed/web/content/rooms"
+    echo '{}' > "$seed/web/content/rooms/cellar.json"
+    echo 'export {};' > "$seed/web/content/index.ts"
+    git -C "$seed" add -A
+    git -C "$seed" -c user.name=t -c user.email=t@t commit -q -m 'old room'
+    git -C "$seed" push -q "$ORIGIN" main
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! git -C "$ORIGIN" cat-file -e story/annie-sync:web/content/rooms/cellar.json
+    git -C "$ORIGIN" cat-file -e story/annie-sync:web/content/index.ts
+    grep -q '1 deleted' <<<"$output"
 }
 
 @test "bundle mode: a refused export is reported once, pushes nothing and is not remembered" {
