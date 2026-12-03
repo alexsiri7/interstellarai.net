@@ -169,10 +169,9 @@ mark_sent() {
 annotation_issues() {
   # shellcheck disable=SC2016  # jq program, not shell
   jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$3" '
-    (.objects // []) as $objects
-    | [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
+    [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
     | . as $a
-    | (first($objects[] | select(.id == $a.locationId) | .name) // $a.locationId) as $room
+    | $a.locationId as $room
     | (($a.text // "") | gsub("\r"; "")) as $text
     | ($text | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) as $flat
     | "<!-- annie-annotation:\($a.id) -->" as $marker
@@ -209,6 +208,7 @@ file_annotation_issues() {
   local name="$1" repo="$2" records record id marker title body found url failed=0 kept=()
   if ! records=$(annotation_issues "$3" "$4" "$5"); then
     log "$name: could not build the issues for Annie's notes" >&2
+    notify "Story sync: $name" "Could not build Annie's note issues for $repo; they stay open in Annie and are retried next run" high warning
     echo '[]'; return 1
   fi
   while read -r record; do
