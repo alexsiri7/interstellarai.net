@@ -192,6 +192,7 @@ annotations_json() {
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1"]}' ]
     grep -qx 'Authorization: Bearer annie_pat_x' "$HOME/mark-sent-headers"
     ! grep -q annie_pat_x "$HOME/curl-calls"
+    ! grep -q '^issue list\|^issue create' "$HOME/gh-calls" 2>/dev/null
 }
 
 @test "a failed run marks nothing sent" {
@@ -391,10 +392,12 @@ annotations_json() {
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
 }
 
-# A room, as Annie holds it: the location named with the room's id. a1 and a3
-# are open (a1 on a thing), a2 already sent.
+# A room, as Annie holds it: identified by the annotation's locationId, which
+# is the room's id/slug — not the location's free-text display name (deliberately
+# different here, "The Attic", to prove the id and not the name is used). a1 and
+# a3 are open (a1 on a thing), a2 already sent.
 room_annotations_json() {
-    echo '{"objects":[{"id":"h","type":"LOCATION","name":"flat","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"h","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"Remove this.\nIt blocks the window.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"h","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"},{"id":"a3","locationId":"h","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Make the whole room a lot darker, it should feel like night time here","storyObjectId":null,"build":null,"snapshotSha256":null,"createdAt":"2026-11-14T00:00:02"}]}' > "$STORY_JSON"
+    echo '{"objects":[{"id":"flat","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"flat","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"Remove this.\nIt blocks the window.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"flat","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"},{"id":"a3","locationId":"flat","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Make the whole room a lot darker, it should feel like night time here","storyObjectId":null,"build":null,"snapshotSha256":null,"createdAt":"2026-11-14T00:00:02"}]}' > "$STORY_JSON"
     printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
 }
 
@@ -412,9 +415,11 @@ room_annotations_json() {
     grep -qx -- '- \*\*Thing:\*\* `lamp` — Desk lamp (object)' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Snapshot:\*\* build `b7`' "$HOME/issue-bodies"
     grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/flat' "$HOME/issue-bodies"
+    grep -q "Annie's room editor" "$HOME/issue-bodies"
     grep -q 'art/blender/flat.py' "$HOME/issue-bodies"
     grep -qx '<!-- annie-annotation:a3 -->' "$HOME/issue-bodies"
     ! grep -q 'annie-annotation:a2' "$HOME/issue-bodies"
+    ! grep -q 'The Attic' "$HOME/issue-bodies"
     grep -q 'ANNIE_NOTE_ISSUE: https://github.com/alexsiri7/game/issues/9 (annotation a1)' <<<"$output"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
 }
@@ -483,4 +488,16 @@ room_annotations_json() {
     ! grep -q '^issue create' "$HOME/gh-calls"
     [ ! -f "$HOME/mark-sent-bodies" ]
     grep -q 'could not search alexsiri7/game for annotation a1' <<<"$output"
+}
+
+@test "bundle mode: a jq that cannot build the issue records is a failure with an ntfy, and marks nothing sent" {
+    bundle_mode
+    room_annotations_json
+    printf '#!/usr/bin/env bash\ncase "$*" in *annie-annotation*) exit 5 ;; esac\nexec /usr/bin/jq "$@"\n' > "$HOME/.local/bin/jq"
+    chmod +x "$HOME/.local/bin/jq"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    ! grep -q '^issue list\|^issue create' "$HOME/gh-calls" 2>/dev/null
+    [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q "Could not build Annie's note issues for alexsiri7/game" "$HOME/curl-calls"
 }
