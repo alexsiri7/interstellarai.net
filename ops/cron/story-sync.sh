@@ -54,7 +54,8 @@ runas_may_launch "story-sync" || exit 0
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
 # shellcheck source=lib/quota-pause.sh
 source "$SCRIPT_DIR/lib/quota-pause.sh"
-quota_may_launch "story-sync" || exit 0
+# The quota hold gates only the archon launch of an LLM sync, below: a bundle-mode sync runs no
+# LLM, so a factory rate limit must not stop a game's content reaching its repo.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
 secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_R2_ACCOUNT_ID ANNIE_R2_ACCESS_KEY_ID ANNIE_R2_SECRET_ACCESS_KEY \
@@ -282,6 +283,9 @@ while read -r project repo mode _; do
     log "$name: no local clone of $repo"
     notify "Story sync: $name" "No local clone of $repo" high warning
     rm -rf "$export_dir"; failed=1; continue
+  fi
+  if ! quota_may_launch "story-sync"; then
+    rm -rf "$export_dir"; continue
   fi
   logfile="$LOG_DIR/$name-$(date +%Y%m%d-%H%M).log"
   log "$name: Annie changed — running archon-story-sync in $clone"
