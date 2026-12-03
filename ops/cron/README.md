@@ -782,7 +782,8 @@ commits on it survive; otherwise the branch starts afresh from main). A refused 
 (lint errors) is reported by ntfy once per distinct refusal, and nothing is pushed.
 Instead of being handed to an LLM, each open annotation becomes one GitHub issue in the
 repo before it is marked `sent`: titled `Room <room>: <the note's first 60 characters>`,
-its body names the room (the Annie location named with its id), the thing the note is on
+its body names the room (the slug of the Annie location's name, the same id the game and
+Annie's room editor use), the thing the note is on
 (key, name, kind), the region, the snapshot build and a link to the room in Annie, quotes
 the note verbatim, and says a game-data change belongs in Annie's room editor and a look
 or clickability change in `art/blender/<room>.py`. Its first line is the hidden marker

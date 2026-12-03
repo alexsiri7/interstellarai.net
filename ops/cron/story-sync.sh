@@ -164,15 +164,26 @@ mark_sent() {
 
 # annotation_issues <project-id> <export.json> <ids-json> — one compact
 # {id, marker, title, body} per annotation in ids, oldest first: the issue it
-# becomes. A room is the location named with its id, as Annie holds it. The
+# becomes. A room is the slug of its location's name, the same id the game and
+# Annie's room editor use (lib/annie_export.py's slug(), same dedup order: by
+# LOCATION object name then id), not the location's internal cuid. The
 # marker is the body's first line, where lib/trust.sh looks for it; the note is
 # quoted line by line, so no line of it can be another annotation's marker.
 annotation_issues() {
   # shellcheck disable=SC2016  # jq program, not shell
   jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$3" '
-    [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
+    (.objects // [] | map(select(.type == "LOCATION")) | sort_by([((.name // "") | ascii_downcase), .id])) as $locations
+    | (reduce $locations[] as $o ({used: {}, map: {}};
+         (($o.name // "") | ascii_downcase | gsub("[^a-z0-9]+"; "-") | sub("^-+"; "") | sub("-+$"; "")) as $base0
+         | (if $base0 == "" then "untitled" else $base0 end) as $base
+         | (.used[$base] // 0) as $n
+         | (if $n == 0 then $base else ($base + "-" + (($n + 1) | tostring)) end) as $slug
+         | .used[$base] = ($n + 1)
+         | .map[$o.id] = $slug
+      )).map as $room_slugs
+    | [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
     | . as $a
-    | $a.locationId as $room
+    | ($room_slugs[$a.locationId] // $a.locationId) as $room
     | (($a.text // "") | gsub("\r"; "")) as $text
     | ($text | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")) as $flat
     | "<!-- annie-annotation:\($a.id) -->" as $marker
