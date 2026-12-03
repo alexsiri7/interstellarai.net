@@ -392,12 +392,14 @@ annotations_json() {
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
 }
 
-# A room, as Annie holds it: identified by the annotation's locationId, which
-# is the room's id/slug — not the location's free-text display name (deliberately
-# different here, "The Attic", to prove the id and not the name is used). a1 and
-# a3 are open (a1 on a thing), a2 already sent.
+# A room, as Annie holds it: identified by the slug of the location's name
+# ("The Attic" -> "the-attic") — not the location's internal id (deliberately
+# cuid-shaped here, "cm4b7xk2a0001", never slug-shaped), and not the name
+# verbatim either, so the test cannot pass by accident if the code reads the
+# raw id or the undashed display name instead of the slug. a1 and a3 are open
+# (a1 on a thing, a3 a non-"note" kind), a2 already sent.
 room_annotations_json() {
-    echo '{"objects":[{"id":"flat","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"flat","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"Remove this.\nIt blocks the window.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"flat","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"},{"id":"a3","locationId":"flat","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Make the whole room a lot darker, it should feel like night time here","storyObjectId":null,"build":null,"snapshotSha256":null,"createdAt":"2026-11-14T00:00:02"}]}' > "$STORY_JSON"
+    echo '{"objects":[{"id":"cm4b7xk2a0001","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"cm4b7xk2a0001","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"Remove this.\nIt blocks the window.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"cm4b7xk2a0001","kind":"note","status":"sent","thingKey":null,"thingName":null,"region":null,"text":"Too loud.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"},{"id":"a3","locationId":"cm4b7xk2a0001","kind":"description","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Make the whole room a lot darker, it should feel like night time here","storyObjectId":null,"build":null,"snapshotSha256":null,"createdAt":"2026-11-14T00:00:02"}]}' > "$STORY_JSON"
     printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
 }
 
@@ -407,19 +409,21 @@ room_annotations_json() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 2 ]
-    grep -q '^issue create --repo alexsiri7/game --title Room flat: Remove this. It blocks the window. --body-file -$' "$HOME/gh-calls"
-    grep -q '^issue create --repo alexsiri7/game --title Room flat: Make the whole room a lot darker, it should feel like night… --body-file -$' "$HOME/gh-calls"
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic: Remove this. It blocks the window. --body-file -$' "$HOME/gh-calls"
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic: Make the whole room a lot darker, it should feel like night… --body-file -$' "$HOME/gh-calls"
     [ "$(head -1 "$HOME/issue-bodies")" = '<!-- annie-annotation:a1 -->' ]
     grep -qx '> Remove this.' "$HOME/issue-bodies"
     grep -qx '> It blocks the window.' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Thing:\*\* `lamp` — Desk lamp (object)' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Snapshot:\*\* build `b7`' "$HOME/issue-bodies"
-    grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/flat' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/the-attic' "$HOME/issue-bodies"
     grep -q "Annie's room editor" "$HOME/issue-bodies"
-    grep -q 'art/blender/flat.py' "$HOME/issue-bodies"
+    grep -q 'art/blender/the-attic.py' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Annotation:\*\* requested description change' "$HOME/issue-bodies"
     grep -qx '<!-- annie-annotation:a3 -->' "$HOME/issue-bodies"
     ! grep -q 'annie-annotation:a2' "$HOME/issue-bodies"
-    ! grep -q 'The Attic' "$HOME/issue-bodies"
+    ! grep -q 'cm4b7xk2a0001' "$HOME/issue-bodies"
+    ! grep -qx -- '- \*\*Room:\*\* `The Attic`' "$HOME/issue-bodies"
     grep -q 'ANNIE_NOTE_ISSUE: https://github.com/alexsiri7/game/issues/9 (annotation a1)' <<<"$output"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
 }
