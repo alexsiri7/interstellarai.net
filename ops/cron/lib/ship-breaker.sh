@@ -22,7 +22,8 @@
 # (lib/ship-verdict.sh, #209) counts as failed: its triage degenerated, and
 # settle leaves the issue to be relaunched, so it must not reset the count.
 # Runs that failed on a Claude rate limit are not counted (a quota wave must not
-# park every issue it touched; lib/quota-pause.sh holds launches instead), and
+# park every issue it touched; lib/quota-pause.sh holds launches instead), nor
+# runs GitHub refused the factory's credential (SHIP_BREAKER_GITHUB_AUTH), and
 # only runs started after the breaker's last park comment on the issue count,
 # so a human who re-queues a parked issue gets fresh attempts.
 #
@@ -81,6 +82,22 @@ ship_breaker_db() {
 # A run that failed on a Claude rate limit, as a condition on its events e.
 SHIP_BREAKER_RATE_LIMITED="e.event_type IN ('node_failed', 'workflow_failed')
   AND (e.data LIKE '%rate_limit%' OR e.data LIKE '%hit your%limit%')"
+
+# A run that failed because GitHub refused the factory's credential, as a
+# condition on its events e: nothing the issue can fix. 2026-11-30..12-03: the
+# App installation token a CLI run was dispatched with expired after an hour
+# and was never refreshed (Archon refreshed it only through a server's
+# ARCHON_PORT, which cron runs did not have), so every run that outlived it
+# failed at publish with a forge 401, "Bad credentials" from gh, or a push
+# refused with "Invalid username or token", and the breaker parked issues for
+# it (word-coach-annie #1684, #1704). Matched on GitHub's own wording only, so
+# an issue about an app's 401 handling is still counted. Not counted, like a
+# rate limit: when the factory cannot mint a token at all, the gh-factory gate
+# holds launches; pipeline-health still escalates a recurring signature.
+SHIP_BREAKER_GITHUB_AUTH="e.event_type IN ('node_failed', 'workflow_failed')
+  AND (e.data LIKE '%GitHub API request failed with HTTP 401%'
+       OR e.data LIKE '%HTTP 401: Bad credentials%'
+       OR e.data LIKE '%remote: Invalid username or token%')"
 
 # ship_breaker_rate_limited — whether SHIP_BREAKER_RATE_LIMITED holds for a
 # failed node whose event data is the error text on stdin.
@@ -156,7 +173,8 @@ ship_breaker_runs_sql() {
 
 # ship_breaker_rows <project> <issue> [since 'YYYY-MM-DD HH:MM:SS' UTC]
 # Newest first, at most 10:
-# status<TAB>rate_limited(0|1)<TAB>workflow_scope(0|1)<TAB>host_wide(0|1).
+# status<TAB>uncounted(0|1)<TAB>workflow_scope(0|1)<TAB>host_wide(0|1), where
+# uncounted is a Claude rate limit or a refused GitHub credential.
 # A completed run whose outcome node printed a placeholder verdict reads failed.
 # The workflow-scope match reads only node and workflow results, where a
 # refused push lands. The agent's own stream (provider_event, tool_called,
@@ -175,7 +193,8 @@ ship_breaker_rows() {
   out=$(sqlite3 -readonly -separator $'\t' "file:$db?mode=ro" "
     SELECT r.status,
       EXISTS (SELECT 1 FROM remote_agent_workflow_events e
-              WHERE e.workflow_run_id = r.id AND $SHIP_BREAKER_RATE_LIMITED),
+              WHERE e.workflow_run_id = r.id
+                AND (($SHIP_BREAKER_RATE_LIMITED) OR ($SHIP_BREAKER_GITHUB_AUTH))),
       EXISTS (SELECT 1 FROM remote_agent_workflow_events e
               WHERE e.workflow_run_id = r.id
                 AND e.event_type IN ('node_failed', 'node_completed', 'workflow_failed')
@@ -220,7 +239,8 @@ ship_breaker_diagnosis() {
        ORDER BY e.rowid DESC LIMIT 1)
     $runs
       AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e
-                      WHERE e.workflow_run_id = r.id AND $SHIP_BREAKER_RATE_LIMITED)
+                      WHERE e.workflow_run_id = r.id
+                        AND (($SHIP_BREAKER_RATE_LIMITED) OR ($SHIP_BREAKER_GITHUB_AUTH)))
       AND NOT $host
     ORDER BY r.started_at DESC
     LIMIT 3;" 2>/dev/null); then
@@ -277,7 +297,7 @@ ship_breaker_redact() {
 # "ok", "workflow-scope" or "failed:<n>".
 ship_breaker_verdict() {
   awk -F'\t' -v max="$SHIP_BREAKER_THRESHOLD" '
-    # rate limit, or host-wide (never a refused push): not counted
+    # rate limit or GitHub credential, or host-wide (never a refused push): not counted
     $1 == "failed" && ($2 == 1 || ($4 == 1 && $3 != 1)) { next }
     $1 != "failed" { exit }                     # a success/live run resets
     n == 0 && $3 == 1 { scope = 1; exit }       # newest counted run: no push
@@ -307,7 +327,7 @@ ship_breaker_since_retry() {
 ship_breaker_retry() {
   local project="$1" issue="$2" verdict="$3" since="${4:-}"
   echo "$(date -Is) [ship-breaker] $project: #$issue — circuit would open ($verdict); one diagnose-and-retry run first"
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit and host-wide failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
+  gh issue comment "$issue" --repo "alexsiri7/$project" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit, GitHub-credential and host-wide failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
 $(ship_breaker_diagnosis "$project" "$issue" "$since")
 
 If this run fails too, the breaker parks the issue.
@@ -359,7 +379,7 @@ ship_breaker_check() {
     workflow-scope)
       why="its last archon-ship run could not push: the branch changes .github/workflows/**, and GitHub refused the factory token for lack of the Workflows permission. The token should have \"Workflows: Read and write\" (ops/host/archon-user/README.md, step (a)); check it was not regenerated without it. Until then another run cannot push it either: push the change by hand." ;;
     *)
-      why="its last ${verdict#failed:} archon-ship runs all failed (rate-limit and host-wide failures not counted). ${retried}Read the run logs under .archon-logs/cron-issue-$issue-* before re-queuing." ;;
+      why="its last ${verdict#failed:} archon-ship runs all failed (rate-limit, GitHub-credential and host-wide failures not counted). ${retried}Read the run logs under .archon-logs/cron-issue-$issue-* before re-queuing." ;;
   esac
   # With Lachesis pickup on (lib/lachesis.sh) labels gate nothing: the park is
   # a question for the author, which labels the issue needs-author so
