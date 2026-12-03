@@ -165,6 +165,37 @@ run_row() {
     [ "$(grep -c 'issue ' "$GH_ARGV")" -eq 0 ]
 }
 
+@test "runs GitHub refused the factory credential are not counted: may launch" {
+    # 2026-12-02/03, word-coach-annie #1704: the App token expired mid-run.
+    run_row failed 50 '{"error":"publish-review: forge pr.view failed: GitHub API request failed with HTTP 401 (source: GH_TOKEN)"}'
+    run_row failed 40 '{"error":"publish-pr: git push origin HEAD refused: remote: Invalid username or token. Password authentication is not supported for Git operations."}'
+    run_row failed 30 '{"error":"gh: HTTP 401: Bad credentials (https://api.github.com/graphql)"}'
+    run_row failed 20 '{"error":"lint failed"}'
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'issue ' "$GH_ARGV")" -eq 0 ]
+}
+
+@test "an app's own 401 in a failed node is still counted" {
+    run_row failed 30 '{"error":"test failed: expected HTTP 401 session-expired, got 200"}'
+    run_row failed 20 '{"error":"test failed: expected HTTP 401 session-expired, got 200"}'
+    run_row failed 10 '{"error":"test failed: expected HTTP 401 session-expired, got 200"}'
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    grep -qx -- "$SHIP_BREAKER_RETRY_MARKER" "$GH_ARGV"
+}
+
+@test "a GitHub credential failure since the retry leaves it pending: may launch" {
+    run_row failed 50
+    run_row failed 40
+    run_row failed 30
+    breaker_comment retry 20
+    run_row failed 10 '{"error":"publish-review: forge pr.view failed: GitHub API request failed with HTTP 401 (source: GH_TOKEN)"}'
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'issue ' "$GH_ARGV")" -eq 0 ]
+}
+
 @test "the diagnosis posted to the issue carries no secret-shaped text" {
     run_row failed 50 '{"error":"git push https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/a/b failed"}'
     run_row failed 30 '{"error":"env: GH_TOKEN=github_pat_11ABCDEFGHIJ_klmnopqrst NTFY_TOPIC=sekrit, Authorization: Bearer abcdefghijklmnopqrstu"}'
@@ -426,7 +457,7 @@ three_repo_outage() {
     fail_at h3 cb 5 10 forge "$FORGE_ERR"
     run ship_breaker_check testproj 5
     [ "$status" -eq 0 ]
-    grep -q -- "its last 3 runs all failed (rate-limit and host-wide failures not counted)" "$GH_ARGV"
+    grep -q -- "its last 3 runs all failed (rate-limit, GitHub-credential and host-wide failures not counted)" "$GH_ARGV"
     [ "$(grep -c -- '^- .*: plain ' "$GH_ARGV")" -eq 3 ]
     run ! grep -q 'forge metadata' "$GH_ARGV"
 }
