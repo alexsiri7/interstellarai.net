@@ -27,11 +27,14 @@
 # content is authored in Annie's game editors. Instead of step 3, it fetches the
 # game's bundle from Annie's export route with a `game-export` personal token
 # (ANNIE_GAME_EXPORT_TOKEN), writes its files where the repo's `.annie-bundle`
-# says (lib/annie_bundle.py), mirrors the story bible into story/annie/, and
+# says (lib/annie_bundle.py) and deletes the files it no longer has from the directories
+# `.annie-bundle` maps, mirrors the story bible into story/annie/, and
 # opens or updates one PR from the branch story/annie-sync (built on while its PR
 # is open, so fix-up commits survive; started afresh from main otherwise). No LLM runs: the
 # game gets exactly what was authored. A refused export (lint errors) is
-# reported once per distinct refusal, and nothing is pushed.
+# reported once per distinct refusal, and nothing is pushed. With no sync PR open, every
+# run compares main with Annie's export (one shallow clone), so content a closed,
+# unmerged sync PR carried is offered again.
 #
 # Crontab:
 #   30 6 * * * <repo>/ops/cron/story-sync.sh >> ~/.local/state/archon-cron/logs/story-sync.log 2>&1
@@ -194,14 +197,21 @@ sync_bundle() {
   fi
   rm -f "$STATE_DIR/$name.refused"
   hash=$( { cat "$bundle"; (cd "$dir/annie" && find . -type f -print0 | sort -z | xargs -0 sha256sum); } | sha256sum | cut -d' ' -f1)
-  if [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
-    log "$name: Annie unchanged since the last sync"
+  # An open sync PR is built on, not replaced: fix-up commits on it (tests updated for the new
+  # story, a placeholder model) survive the next sync. With none open, the branch starts from main.
+  # A lookup that fails is not "none open": that would force-push over the open PR's branch.
+  if ! pr=$(gh pr list --repo "$repo" --head "$BUNDLE_BRANCH" --state open --json url -q '.[0].url' 2>/dev/null); then
+    log "$name: could not look up the open sync PR of $repo"
+    return 1
+  fi
+  # The remembered hash only says what was last handed over, not what reached main. It skips the
+  # sync only while an open PR carries that export. With none open, main is compared with the
+  # export: a sync PR closed unmerged, or main edited by hand, gets a new PR.
+  if [ -n "$pr" ] && [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
+    log "$name: Annie unchanged since the last sync, which $pr carries"
     return 0
   fi
   work="$dir/repo"
-  # An open sync PR is built on, not replaced: fix-up commits on it (tests updated for the new
-  # story, a placeholder model) survive the next sync. With none open, the branch starts from main.
-  pr=$(gh pr list --repo "$repo" --head "$BUNDLE_BRANCH" --state open --json url -q '.[0].url' 2>/dev/null)
   local from=()
   [ -n "$pr" ] && from=(--branch "$BUNDLE_BRANCH")
   if ! gh repo clone "$repo" "$work" -- -q --depth 1 "${from[@]}" >/dev/null 2>&1; then
@@ -235,7 +245,7 @@ sync_bundle() {
     }
   fi
   echo "$hash" > "$STATE_DIR/$name.sha"
-  log "$name: STORY_SYNC_PR: $pr ($(wc -l < "$dir/written") bundle files)"
+  log "$name: STORY_SYNC_PR: $pr ($(grep -vc '^deleted ' "$dir/written") bundle files, $(grep -c '^deleted ' "$dir/written") deleted)"
   notify "Story synced: $name" "Annie's game changed: $pr" default books
   return 0
 }

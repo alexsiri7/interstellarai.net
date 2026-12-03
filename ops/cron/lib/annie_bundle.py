@@ -12,6 +12,11 @@ The repo says where each part of the bundle lives in its `.annie-bundle` file, o
 A bundle file goes to the first prefix it starts with, the prefix swapped for the repo path.
 Files no prefix matches (manifest.json, for a game built into its engine) are not written.
 Paths are checked: nothing is written outside the repo. Prints one line per written file.
+
+A directory mapping (a prefix ending in `/`) is the bundle's: a file in its repo directory that
+the bundle no longer has is deleted, so a character or room removed in Annie leaves the game too.
+Only files of the kinds the bundle writes (its file extensions, `.json`) are deleted, so the
+repo's own code beside them (an `index.ts`) stays. Prints one `deleted <path>` line per deletion.
 """
 
 import json
@@ -43,6 +48,38 @@ def target(pairs, bundle_path):
     return None
 
 
+def inside(repo, rel):
+    """The real path of repo-relative `rel`, refusing anything outside the repo or in .git."""
+    dest = os.path.realpath(os.path.join(repo, rel))
+    if not dest.startswith(repo + os.sep) or os.path.relpath(dest, repo).split(os.sep)[0] == ".git":
+        return None
+    return dest
+
+
+def prune(repo, pairs, written, extensions):
+    """Delete files in the mapped directories that the bundle did not write. Returns their paths."""
+    deleted = []
+    for prefix, dest in pairs:
+        if not prefix.endswith("/"):
+            continue
+        root = inside(repo, dest)
+        if root is None:
+            raise SystemExit(f".annie-bundle: {dest} is outside the repo")
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                if os.path.splitext(name)[1] not in extensions or os.path.islink(path):
+                    continue
+                if os.path.realpath(path) in written:
+                    continue
+                os.remove(path)
+                deleted.append(os.path.relpath(path, repo))
+    return sorted(deleted)
+
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
@@ -53,6 +90,7 @@ def main():
     if not isinstance(files, list) or not files:
         raise SystemExit("bundle has no files")
     pairs = load_map(repo)
+    written, extensions = set(), set()
     for entry in files:
         path, content = entry.get("path"), entry.get("content")
         if entry.get("encoding", "utf8") != "utf8" or not isinstance(path, str) or not isinstance(content, str):
@@ -60,13 +98,18 @@ def main():
         rel = target(pairs, path)
         if rel is None:
             continue
-        dest = os.path.realpath(os.path.join(repo, rel))
-        if not dest.startswith(repo + os.sep) or os.path.relpath(dest, repo).split(os.sep)[0] == ".git":
+        dest = inside(repo, rel)
+        if dest is None:
             raise SystemExit(f"bundle path escapes the repo: {path}")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "w", encoding="utf-8") as out:
             out.write(content)
+        written.add(dest)
+        extensions.add(os.path.splitext(dest)[1])
         print(rel)
+    extensions.discard("")
+    for rel in prune(repo, pairs, written, extensions):
+        print(f"deleted {rel}")
 
 
 if __name__ == "__main__":
