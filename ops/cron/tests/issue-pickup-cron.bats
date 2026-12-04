@@ -13,6 +13,10 @@ setup() {
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/issue-pickup-cron.sh"
 
     # Stub gh: records argv, answers list/api/view calls from fixture files.
+    # claim_ok's fresh read of an issue (state and labels, as its --jq prints
+    # them) comes from claim-<N>; absent = open with no labels; GH_CLAIM_FAIL
+    # fails it. claim_factory_park's park comments, from park-comment-<N>
+    # (created_at per line), its labeled events from events-<N>.
     # The api stubs return what `gh api --jq` would print: a count for
     # blocked_by/sub_issues (has_open_blockers only reads the length), a bare
     # timestamp for /events (when the label was last added; absent = never).
@@ -63,6 +67,9 @@ case "$*" in
   *sub_issues*repository_url*)                 [ -n "${GH_BLOCKERS_FAIL:-}" ] && exit 1
                                                api_list "child-list-$(issue_of "$*")" "$@" ;;
   *"api --method POST repos/"*dependencies/blocked_by*) exit "${GH_DEPEND_RC:-0}" ;;
+  *"api repos/"*"--jq {state, labels"*)     [ -n "${GH_CLAIM_FAIL:-}" ] && exit 1
+                                               cat "$GH_FIXTURES/claim-$(sed -E 's#^api repos/[^/]+/[^/]+/issues/([0-9]+) .*#\1#' <<<"$*")" 2>/dev/null \
+                                                 || echo '{"state":"open","labels":[]}' ;;
   *"api repos/"*"--jq .id")                    sed -E 's#^api repos/[^/]+/[^/]+/issues/([0-9]+) .*#90\1#' <<<"$*" ;;
   *"api repos/"*pull_request*)                 f="$GH_FIXTURES/ref-$(sed -E 's#^api repos/([^/]+)/([^/]+)/issues/([0-9]+) .*#\1-\2-\3#' <<<"$*")"
                                                [ -e "$f.gone" ] && { echo 'gh: Issues are disabled for this repo (HTTP 410)' >&2; exit 1; }
@@ -70,6 +77,7 @@ case "$*" in
                                                cat "$f" ;;
   *"api --paginate repos/"*/comments*startswith*) cat "$GH_FIXTURES/newest-comment-$(issue_of "$*")" 2>/dev/null || true ;;
   *"api --paginate repos/"*/comments*@json*)   cat "$GH_FIXTURES/last-comment-$(issue_of "$*")" 2>/dev/null || echo null ;;
+  *"api --paginate repos/"*/comments*"Parked as archon:skipped."*) cat "$GH_FIXTURES/park-comment-$(issue_of "$*")" 2>/dev/null || true ;;
   *"api --paginate repos/"*/comments*)         [ -n "${GH_COMMENTS_FAIL:-}" ] && exit 1
                                                cat "$GH_FIXTURES/comments-$(issue_of "$*")" 2>/dev/null || true ;;
   *"issue view "*"--json body")                cat "$GH_FIXTURES/body-$(sed -E 's/^issue view ([0-9]+).*/\1/' <<<"$*")" 2>/dev/null || echo '{"body":""}' ;;
@@ -144,6 +152,8 @@ STUB
     load_fn has_human_label
     load_fn ship_slot_busy
     load_fn fire_ship
+    load_fn claim_ok
+    load_fn claim_factory_park
     # Lachesis pickup is the owner's switch (lib/lachesis.sh); off unless a
     # test turns it on.
     LACHESIS_PICKUP_ON=0
@@ -2016,4 +2026,121 @@ issue_body() {
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 1 ]
     grep -q '^add_note .*Not recorded, tried again next tick: add_dependency #50\.' "$LACHESIS_ARGV"
+}
+
+# ── claim_ok: labels read again right before the claim ───────────────────────
+# annie #1735 (2026-12-04): archon:skipped added at 14:29:37, claimed 14:31:03.
+
+claim_fixture() {
+    jq -nc --arg s "${2:-open}" --argjson l "$3" '{state: $s, labels: $l}' > "$T/fixtures/claim-$1"
+}
+
+@test "claim: pick_and_fire passes over a queued issue the owner labelled archon:skipped since the listing" {
+    echo '[{"number":20},{"number":21}]' > "$T/fixtures/queued.json"
+    claim_fixture 20 open '["archon:queued","archon:skipped"]'
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #21" ]
+    [ "$(gh_calls 'issue edit 20 ')" -eq 0 ]
+    grep -q "#20 — not claimed: it is labelled archon:skipped" "$LOGGED"
+}
+
+@test "claim: label pickup refuses even a factory-parked archon:skipped" {
+    echo '[{"number":20}]' > "$T/fixtures/queued.json"
+    claim_fixture 20 open '["archon:queued","archon:skipped"]'
+    echo 2026-12-01T10:00:00Z > "$T/fixtures/events-20"
+    echo 2026-12-01T10:00:05Z > "$T/fixtures/park-comment-20"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls 'issue edit 20 ')" -eq 0 ]
+}
+
+@test "claim: closed, claimed, needs-author and human-owned issues are not claimed" {
+    echo '[{"number":20},{"number":21},{"number":22},{"number":23}]' > "$T/fixtures/queued.json"
+    claim_fixture 20 closed '["archon:queued"]'
+    claim_fixture 21 open '["archon:queued","archon:in-progress"]'
+    claim_fixture 22 open '["archon:queued","needs-author"]'
+    claim_fixture 23 open '["archon:queued","manual-review"]'
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    grep -q "#20 — not claimed: it is closed" "$LOGGED"
+    grep -q "#21 — not claimed: it is already archon:in-progress" "$LOGGED"
+    grep -q "#22 — not claimed: it waits on the author" "$LOGGED"
+    grep -q "#23 — not claimed: it carries the human-intent label manual-review" "$LOGGED"
+}
+
+@test "claim: an issue whose labels cannot be read again is not claimed" {
+    echo '[{"number":20}]' > "$T/fixtures/queued.json"
+    load_fn pick_and_fire
+
+    GH_CLAIM_FAIL=1 pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    grep -q "#20 — not claimed: its labels could not be read again" "$LOGGED"
+}
+
+@test "claim: lachesis_pick does not claim an issue next_issue offers that the owner labelled archon:skipped" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    echo 2026-12-04T14:29:37Z > "$T/fixtures/events-42"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$SUMMARY_NOTE" = "#42 not claimed: it is labelled archon:skipped" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+}
+
+@test "claim: lachesis_pick refuses archon:skipped re-added by the owner after a factory park" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    printf '%s\n' 2026-12-01T10:00:00Z 2026-12-04T14:29:37Z > "$T/fixtures/events-42"
+    echo 2026-12-01T10:00:05Z > "$T/fixtures/park-comment-42"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+}
+
+@test "claim: lachesis_pick still claims the factory's own park once Lachesis releases it" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    echo 2026-12-01T10:00:00Z > "$T/fixtures/events-42"
+    echo 2026-12-01T10:00:05Z > "$T/fixtures/park-comment-42"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    grep -q -- "issue edit 42 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "claim: the fresh read is the REST issue, not the lagging search listing" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    grep -q '^api repos/alexsiri7/testproj/issues/42 --jq {state, labels' "$GH_ARGV"
+    # The claim comes after the fresh read.
+    [ "$(grep -n '^api repos/alexsiri7/testproj/issues/42 --jq' "$GH_ARGV" | cut -d: -f1)" -lt \
+      "$(grep -n '^issue edit 42 ' "$GH_ARGV" | cut -d: -f1)" ]
 }
