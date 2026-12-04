@@ -87,6 +87,15 @@
 # this never applies to it; it keeps the ordinary "any gh failure parks"
 # fallback above.
 #
+# Under the same gates, another call is the factory's own too (#377): a
+# MEDIUM or LOW security finding stopped only on a trade-off a requirement
+# already made is accepted, not asked about. The issue runs again with
+# direction to record it as a documented, accepted risk and close it; a
+# Lachesis note reports the decision so the owner can reverse it. CRITICAL
+# and HIGH findings, and a verdict that says the requirement must change,
+# still go to the owner, and it is never closed on the spec it cites, which
+# would skip the record.
+#
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
 # A verdict whose reason is a placeholder (lib/ship-verdict.sh, #209) counts as
@@ -304,11 +313,13 @@ defers=0
 # fallback, not withheld.
 health_filed=1
 title="" body="" issue_labels="" view_ok=0
+security_label=0
 if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
     && body=$(jq -r '.body // ""' <<<"$view" 2>/dev/null); then
   view_ok=1
   title=$(jq -r '.title // ""' <<<"$view")
   issue_labels=$(jq -r '[.labels[]?.name] | join("\n")' <<<"$view")
+  jq -e 'any(.labels[]?; .name == "security")' <<<"$view" >/dev/null 2>&1 && security_label=1
   # shellcheck disable=SC2016  # the backticks are issue markdown, not shell
   [[ "$body" == *'Auto-filed by `pipeline-health-cron.sh`'* ]] || health_filed=0
 fi
@@ -358,6 +369,114 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
+
+# A requirement or spec the verdict says made the choice the finding questions.
+# The bare design-intent cues (by design, trade-off, ...) only count next to a
+# requirement/spec mention in the same clause — otherwise "requirement 020 is
+# silent on it" paired with an unrelated "by design" elsewhere in the verdict
+# would read as the requirement having decided something it never addressed.
+ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|decided|chose|chosen|chooses|accepts|accepted|states|specifies|rules)\b|\b(specs?|requirements?|reqs?)\b[^.;]{0,160}\b(by design|on purpose|deliberate(ly)?|intentional|trade-?offs?)\b|\b(by design|on purpose|deliberate(ly)?|intentional|trade-?offs?)\b[^.;]{0,160}\b(specs?|requirements?|reqs?)\b'
+# A verdict must also name the bound that limits the worst case (#377's "names
+# the requirement and the existing bound"), not just gesture at intent.
+ACCEPT_RISK_BOUND_RE='\b(bound|cap|limit|ceiling|threshold)\b|\bat most\b|\bno more than\b'
+# A verdict saying the fix would change that requirement, or that it does not
+# cover the case: the owner's call. Built from a requirement or spec named in
+# any form ("requirement 020", "requirements 019/020", "requirement 020's
+# decision", a cited path) and the verbs that change one.
+ACCEPT_RISK_SUBJ="\`?(specs?|requirements?|reqs?)\b([/.][^ ]*)?( [0-9]+([/,] ?[0-9]+| and [0-9]+)*)?(['’]s( [a-z]+)?)?( \([^)]*\))?"
+ACCEPT_RISK_VERB='(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif|tweak|fix|loosen|tighten|weaken|strik|rework|supersed|revers|contradict|conflict|extend|alter|violat|break|remov|narrow|broaden|abandon|redefin|revisit)'
+ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT_RISK_SUBJ"
+# Only a change still to come vetoes: a verb after a modal, "require",
+# "whether to" and the like, in the imperative, or in the present tense ("the
+# fix changes requirement 020"); a requirement the verdict says must change,
+# needs a change, is wrong, or will be once a condition holds ("until
+# requirement 020 is revised"); a fix at odds with it. Bare "the updated
+# requirements", "a change to requirement 020 in March" or "introduced by
+# changes to requirement 020" describe it and do not. An imperative after a
+# clause break may carry a leading adverb ("so first amend requirement 020",
+# "and then relax requirement 020"); ACCEPT_RISK_LEAD_ADV allows one.
+ACCEPT_RISK_LEAD_ADV='(also |first |then |next |now )?'
+ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|ing|ping|y|ying)?\b$ACCEPT_RISK_OBJ\
+|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
+|\b$ACCEPT_RISK_VERB(es|s|ies)( also| directly| effectively| necessarily)? (the |its |this |that |all )?$ACCEPT_RISK_SUBJ\
+|\b(contradict|conflict)s with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
+|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
+|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
+|$ACCEPT_RISK_SUBJ ((would|will|must|should|could|needs?|need to|ha(s|ve) to|can only|ought to) )+((also|first|itself|then) )?(be |being )?$ACCEPT_RISK_VERB\
+|\b(unless|until|once|if|when|before)\b $ACCEPT_RISK_SUBJ (is|are|gets?|has been|have been) $ACCEPT_RISK_VERB\
+|$ACCEPT_RISK_SUBJ (is|are|was|seems) (now )?(wrong|mistaken|outdated|incorrect|flawed|obsolete)\
+|[A-Za-z][^.;]{0,40} (is|are|was|were|would be|will be) (at odds|in conflict|incompatible|inconsistent) with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
+|\b(is|are|was|were) only possible (with|through|via) (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
+|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring)\b $ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b\
+|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b"
+# A negation and the rest of its clause ("no change to requirement 020 is
+# needed", "holds without changing requirement 020") say the requirement
+# stands; accept_risk_vetoed drops them before matching ACCEPT_RISK_CHANGE_RE.
+# A clause ends at punctuation or at a word that starts another, independent
+# one, so "not a bug because the fix would change requirement 020" keeps its
+# change. A subordinate/complement clause break (that/which/whether/if/when)
+# does not end it: "we don't think that the fix should change requirement
+# 020" stays negated through "that", so the change claim inside it is also
+# negated, not kept. accept_risk_vetoed splits on ACCEPT_RISK_INDEP_BREAK and
+# strips the negation before splitting on the fuller ACCEPT_RISK_CLAUSE_BREAK
+# (used to catch an imperative right after any break, "but amend requirement
+# 020"), so a subordinate break never cuts a negation short.
+ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;,:]*"
+ACCEPT_RISK_INDEP_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|though|although|other than|short of|except'
+ACCEPT_RISK_CLAUSE_BREAK="$ACCEPT_RISK_INDEP_BREAK"'|that|which|whether|if|when'
+# Read on the whole verdict, negations included: "requirement 020 does not
+# cover this"; a fix that cannot be had without changing it ("can't be done
+# without changing requirement 020", "nothing short of amending requirement
+# 020", "not possible unless we amend requirement 020", "no fix that does not
+# change requirement 020", "cannot avoid changing requirement 020").
+ACCEPT_RISK_VETO_RE="$ACCEPT_RISK_SUBJ (do(es)?n['’]t|does not|do not|never) (cover|address|decide|resolve|anticipate)\
+|(\b(cannot|can not|not|impossible|no way|only|no|nothing)\b|n['’]t\b)[^.;]{0,80}\b(without|short of|other than|unless|until|except)\b[^.;,]{0,60}\b(${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ|$ACCEPT_RISK_SUBJ\b[^.;,]{0,30}\b$ACCEPT_RISK_VERB)\
+|\b(no|nothing|not any)\b[^.;]{0,40}\b(that|which)\b[^.;,]{0,20}(n['’]t|\bnot|\bnever) ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ\
+|(\b(cannot|can not|not|no way to|impossible to|unable to)\b|n['’]t\b)[^.;,]{0,20}\bavoid(ing)? ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ\
+|$ACCEPT_RISK_SUBJ (is|are|was|were) silent on\
+|$ACCEPT_RISK_SUBJ (says|say) nothing about\
+|$ACCEPT_RISK_SUBJ (never considered|does not mention|do not mention|doesn['’]t mention)"
+
+# cited_requirements — the requirement or spec files the verdict cites that
+# exist on the default branch: a spec path (fc_spec_paths), or a requirement
+# named by number ("requirement 020", "requirements 019/020") found as
+# requirements/<number>-*.md, the layout every project's requirements use.
+cited_requirements() {
+  local found nums n name names
+  found=$(fc_spec_paths "$repo" "$verdict_block") || found=""
+  nums=$(grep -oiE '\b(requirements?|reqs?)\.? [0-9]{1,4}((,| and|,? or| ?/) ?[0-9]{1,4})*' <<<"$verdict_block" \
+    | grep -oE '[0-9]+' | awk '!seen[$0+0]++' | head -3)
+  if [ -n "$nums" ] && names=$(gh api "repos/$repo/contents/requirements" --jq '.[].name' 2>/dev/null); then
+    for n in $nums; do
+      name=$(grep -m1 -E "^0*$((10#$n))-.*\.md$" <<<"$names") || continue
+      [[ "$found" == *"requirements/$name"* ]] || found+="${found:+, }\`requirements/$name\`"
+    done
+  fi
+  [ -n "$found" ] || return 1
+  echo "$found"
+}
+
+# accept_risk_stop — true when a "Not done: blocked on" verdict stops a
+# security finding filed as MEDIUM or LOW (the security label and the
+# **Severity:** line the security audit workflow files it with) only on a
+# trade-off a requirement it cites already made (#377). Sets accept_severity
+# and accept_cites.
+accept_severity="" accept_cites=""
+accept_risk_stop() {
+  [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
+  accept_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$') || return 1
+  grep -qiE "$ACCEPT_RISK_CUE_RE" <<<"$verdict_block" && grep -qiE "$ACCEPT_RISK_BOUND_RE" <<<"$verdict_block" \
+    && ! accept_risk_vetoed && accept_cites=$(cited_requirements)
+}
+
+# accept_risk_vetoed — true when the verdict says the fix would change the
+# requirement it cites, or that the requirement does not cover the case. The
+# ACCEPT_RISK_* patterns are lowercase and read the lowercased verdict.
+accept_risk_vetoed() {
+  local v=${verdict_block,,}
+  grep -qE "$ACCEPT_RISK_VETO_RE" <<<"$v" \
+    || sed -E "s/ ($ACCEPT_RISK_INDEP_BREAK) ([a-z])/ \1. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g; s/ ($ACCEPT_RISK_CLAUSE_BREAK) ([a-z])/ \1. \2/g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
+}
 
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
@@ -431,6 +550,8 @@ owner_blocked=0
 # already declares BLOCKED, so treating it as tier 3 costs only a question.
 [[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
   && severity_owner_secret_sentence "$verdict_block" && tier=3
+accept_risk=0
+[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && accept_risk_stop && accept_risk=1
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -448,6 +569,7 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
   { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop; } && fc_judge=0
+  [ "$accept_risk" = 1 ] && fc_judge=0
 
   # self-resolved: an alert pipeline-health filed whose condition is false now
   # (the one close a health-filed issue gets, #107: its verdict's refs are
@@ -685,10 +807,39 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# settle_accept_risk — answers a MEDIUM or LOW security finding stopped only
+# on a requirement's trade-off (accept_risk_stop) with "accept and document",
+# releases the issue to run again with that as direction and exits 0 (#377).
+# Returns when the verdict is not such a stop or it was answered before, so a
+# run that comes back stopped again asks the owner. The release comes first,
+# as in settle_land_here.
+settle_accept_risk() {
+  [ "$accept_risk" = 1 ] || return 0
+  comments_carry '<!-- archon-settle-accept-risk -->' && return 0
+  if ! lachesis_release_issue "$repo" "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
+    exit 1
+  fi
+  gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
+
+**Decision (factory, $(date +%F)): accept and document.** This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this.
+Released to run again with this as direction. ${requeue_note} Run log: \`${run_log}\`
+
+<!-- archon-settle-accept-risk -->
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — released, but could not comment the accept-and-document decision"
+  lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
+      "Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue. The run's verdict: ${verdict:0:300}" \
+    && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${accept_cites}); released to run again"
+  exit 0
+}
+
 if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_split
   settle_land_here
   settle_plan_split
+  settle_accept_risk
 fi
 
 stale_note=""
