@@ -13,8 +13,9 @@ setup() {
     # Stub gh: records argv, answers sub_issues with what its --jq would print,
     # "<total>\t<open>" (absent = no sub-issues), and runs the script's own --jq
     # over the ref-<N> GitHub JSON for a single issue or PR (see ref()).
-    # `issue view` prints {title, body} from the title-<issue> and body-<issue>
-    # fixtures (default: an ordinary issue), or fails with GH_VIEW_RC. The deferral checks (#211) read state-<N>
+    # `issue view` prints {title, body, labels} from the title-<issue>, body-<issue>
+    # and labels-<issue> (one name per line) fixtures (default: an ordinary
+    # issue, no labels), or fails with GH_VIEW_RC. The deferral checks (#211) read state-<N>
     # ("issue|pr<TAB>open|closed") and pull-<N> ("<state><TAB><merged><TAB>
     # <cross><TAB><login>"); gone-<N> makes both answer 404; comments-<N>
     # is the issue's one comment body, which the script's --jq reads, and
@@ -82,7 +83,8 @@ case "$*" in
     n=$(sed -E 's/^issue view ([0-9]+).*/\1/' <<<"$*")
     jq -n --arg t "$(cat "$GH_FIXTURES/title-$n" 2>/dev/null || echo 'An ordinary issue')" \
       --arg b "$(cat "$GH_FIXTURES/body-$n" 2>/dev/null || echo 'An ordinary issue.')" \
-      '{title: $t, body: $b}' ;;
+      --arg l "$(cat "$GH_FIXTURES/labels-$n" 2>/dev/null)" \
+      '{title: $t, body: $b, labels: [$l | splits("\n") | select(length > 0) | {name: .}]}' ;;
   *"issue close"*)    exit "${GH_CLOSE_RC:-0}" ;;
   *"issue edit"*)     exit "${GH_EDIT_RC:-0}" ;;
   *"issue comment"*)  exit "${GH_COMMENT_RC:-0}" ;;
@@ -790,6 +792,130 @@ STUB
     [ "$(gh_calls 'issue edit')" -eq 0 ]
     [ "$(gh_calls 'issue comment')" -eq 0 ]
     [[ "$output" == *"could not record a question in Lachesis"* ]]
+}
+
+# ── Plain risk framing on security findings (#357) ──────────────────────────
+
+# A plan stop on a security finding, shaped like the reli#1802 question the
+# owner could not decide: design detail, no impact, likelihood or options.
+security_unframed_verdict() {
+    jq -nc '{delivered: false, summary: "Not done: blocked on two owner decisions on the rate-limit lockout. Fixing it needs the limiter to recognise the connector grant without breaking three invariants.\n- Q1: the literal ordering, HMAC-tagged refresh tokens, or another option.\nReport: /x/plan.md"}' > "$RUN_LOG"
+}
+
+asked() { sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -r "$1"; }
+
+@test "security: a question lacking impact, likelihood and options is not asked; the issue runs again once with the direction (#357)" {
+    lachesis_on
+    security_unframed_verdict
+    local case
+    for case in label title; do
+        : > "$LACHESIS_ARGV"; : > "$GH_ARGV"
+        rm -f "$T/fixtures/labels-9" "$T/fixtures/title-9"
+        case $case in
+            label) fixture labels-9 $'bug\nsecurity' ;;
+            title) fixture title-9 '[Security] SEC-002: login lockout' ;;
+        esac
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ] || { echo "case $case asked"; return 1; }
+        assert_released 9
+        grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
+        grep -q -- "Missing: impact,likelihood,options." "$GH_ARGV"
+        grep -q -- '^- `Impact:` what an attacker can actually do' "$GH_ARGV"
+        sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 9 and (.text | contains("lacked impact,likelihood,options"))'
+        [[ "$output" == *"#9 — security finding whose question lacks impact,likelihood,options: not asked"* ]]
+    done
+}
+
+@test "security: a release that fails posts no risk-reframe comment, so the retry marker never lands on an issue still in-progress" {
+    lachesis_on
+    security_unframed_verdict
+    fixture labels-9 security
+    export GH_EDIT_RC=1
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+    [[ "$output" == *"#9 — could not release to run again"* ]]
+}
+
+@test "security: an issue that is not a security finding is asked as before" {
+    lachesis_on
+    security_unframed_verdict
+    fixture labels-9 'security-review'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    [[ "$(asked .question)" == "archon-ship finished on #9 without a PR"* ]]
+}
+
+@test "security: a complete question opens with impact, likelihood and options before the run's verdict" {
+    lachesis_on
+    fixture labels-9 security
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on Owner-level product decision on the rate-limit lockout.
+- `Impact:` one anonymous caller can keep the connector refresh refused; no data is exposed.
+- `Likelihood:` low for a one-user app; the attacker must find this deploy.
+- `Options:` (a) accept the risk, no effort, the nuisance remains (recommended); (b) HMAC-tagged tokens, a day of work.
+- `Detail:` invariants 1-3 and the token-format redesign.
+Report: /x/plan.md
+LOG
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    local q
+    q=$(asked .question)
+    [[ "$q" == "#9 is a security finding. In plain words, from the run:
+
+Impact: one anonymous caller can keep the connector refresh refused; no data is exposed.
+Likelihood: low for a one-user app; the attacker must find this deploy.
+Options: (a) accept the risk, no effort, the nuisance remains (recommended); (b) HMAC-tagged tokens, a day of work.
+
+archon-ship finished on #9 without a PR"*"Close the issue"* ]]
+    [[ "$q" != *invariants* ]]
+    [[ "$(asked .context)" == "The run's verdict: Not done: blocked on Owner-level product decision"* ]]
+    asked_proceed
+}
+
+@test "security: a second question still lacking the parts asks about the factory, with no default and none of the verdict" {
+    lachesis_on
+    security_unframed_verdict
+    fixture labels-9 security
+    fixture comments-9 '<!-- archon-settle-risk-reframe -->'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 1 ]
+    [[ "$(asked .question)" == *"for the second time its question for the owner does not say in plain words"* ]]
+    [[ "$(asked .context)" == "Missing from the run's question: impact,likelihood,options (#357)."* ]]
+    [[ "$(asked .context)" != *"rate-limit lockout"* ]]
+    [[ "$(asked .question)" != *"rate-limit lockout"* ]]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") or has("options") or has("wait_days") | not'
+    [[ "$output" == *"default none (security question withheld)"* ]]
+}
+
+@test "security: an issue that cannot be read is not gated as a security finding, and keeps the ordinary unreadable-issue fallback (#357)" {
+    lachesis_on
+    security_unframed_verdict
+    export GH_VIEW_RC=1
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    [ "$(asked_default)" = "" ]
+}
+
+@test "security: with pickup off a security finding parks as before, asking nothing" {
+    export LACHESIS_CALL_CMD="$T/no-such-lachesis"
+    security_unframed_verdict
+    fixture labels-9 security
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
 }
 
 # ── Deferring to a PR that cannot merge (#211) ───────────────────────────────

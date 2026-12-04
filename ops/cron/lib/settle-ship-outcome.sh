@@ -77,6 +77,16 @@
 # commented on the issue, asks nothing, is taken once per issue, and never on
 # tier 3 or a pipeline-health issue.
 #
+# With pickup on, a question on a security finding (label `security` or a
+# `[Security]` title) is asked only when the verdict carries `Impact:` (saying
+# whether data is exposed), `Likelihood:` and `Options:` with one
+# `(recommended)` (lib/severity.sh risk_framing_missing), and it opens with
+# them (#357). Otherwise it is not asked: the issue runs again once with that
+# direction, and after that the factory asks only about itself, with no
+# default. An issue it cannot read carries no label or title to check, so
+# this never applies to it; it keeps the ordinary "any gh failure parks"
+# fallback above.
+#
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
 # A verdict whose reason is a placeholder (lib/ship-verdict.sh, #209) counts as
@@ -288,13 +298,17 @@ defers=0
 
 # Keyed on the marker every pipeline-health issue body carries. A failed
 # lookup counts as health-filed, since any gh failure parks (and releases or
-# closes nothing).
+# closes nothing); health_filed=1 also keeps the #357 gate below from firing
+# (it needs the title/labels a failed lookup never returns), so the question
+# still goes out, just without risk framing — the ordinary ask-with-no-default
+# fallback, not withheld.
 health_filed=1
-title="" body="" view_ok=0
-if view=$(gh issue view "$issue" --repo "$repo" --json title,body 2>/dev/null) \
+title="" body="" issue_labels="" view_ok=0
+if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
     && body=$(jq -r '.body // ""' <<<"$view" 2>/dev/null); then
   view_ok=1
   title=$(jq -r '.title // ""' <<<"$view")
+  issue_labels=$(jq -r '[.labels[]?.name] | join("\n")' <<<"$view")
   # shellcheck disable=SC2016  # the backticks are issue markdown, not shell
   [[ "$body" == *'Auto-filed by `pipeline-health-cron.sh`'* ]] || health_filed=0
 fi
@@ -822,14 +836,15 @@ settle_release() {
 # act comment is already on the issue: the act was taken and only its release
 # failed, so the marker must not turn it into a question. A close is no
 # resume: a close that landed leaves no open issue to settle. Exits 1 when the comments cannot be read:
-# asking then could ask about an act already taken.
+# asking then could ask about an act already taken. Leaves the comments, one
+# @json body per line, in issue_comments for the #357 gate below.
 settle_resume_act() {
-  local bodies action
-  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+  local action
+  if ! issue_comments=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a tier-1 action already taken"
     exit 1
   fi
-  action=$(this_runs_comments "$bodies" \
+  action=$(this_runs_comments "$issue_comments" \
     | grep -oE '<!-- archon-settle-act: [^ ]+ -->' | grep -v ': close-' | tail -1)
   [ -n "$action" ] || return 0
   action=${action#<!-- archon-settle-act: } action=${action% -->}
@@ -856,6 +871,59 @@ if lachesis_pickup_enabled; then
       "$SETTLE_DEFAULT_WAIT_DAYS"
       "$(default_text proceed)"
       "Answer with what the next run should do differently.")
+  fi
+fi
+
+# settle_risk_reframe — withholds the question on a security finding whose
+# verdict lacks the plain risk parts (#357): releases the issue to run again
+# with the parts it must carry as direction, and exits 0. The release comes
+# first, so one that fails posts nothing and a re-settle retries.
+settle_risk_reframe() {
+  if ! lachesis_release_issue "$repo" "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
+    exit 1
+  fi
+  gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
+
+**Question withheld (factory, $(date +%F)):** #$issue is a security finding, and the run's question for the owner does not open with the plain risk assessment the owner requires (#357). Missing: ${risk_missing}. The next run's question for the owner — its blocked reason, or each open question — must carry these parts, in plain words, before any design detail:
+- \`Impact:\` what an attacker can actually do, and what they cannot; say whether any data is exposed.
+- \`Likelihood:\` how likely that is for this app — its users, its exposure, the effort an attacker needs — not just the audit's severity.
+- \`Options:\` each option in owner terms (effort, what breaks, what remains), with one marked \`(recommended)\`.
+- \`Detail:\` the design detail (invariants, alternatives), for reference.
+A question without them is not asked. Released to run again. ${requeue_note} Run log: \`${run_log}\`
+
+<!-- archon-settle-risk-reframe -->
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — released, but could not comment the risk-reframe direction"
+  lachesis_note "$project" "$issue" \
+      "Withheld the owner question on security finding #$issue: it lacked ${risk_missing}; released to run again with the plain-risk direction (#357). The run's verdict: ${verdict:0:300}" \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — security finding whose question lacks ${risk_missing}: not asked; released to run again with the plain-risk direction (#357)"
+  exit 0
+}
+
+# A question on a security finding (lib/severity.sh security_finding) is asked
+# only when the verdict carries Impact (saying whether data is exposed),
+# Likelihood and Options with one recommended, and it opens with them, the
+# run's verdict below as detail (#357). One lacking them is not asked: the
+# issue runs again once with that direction, and if the next run still lacks
+# them the factory asks only about itself, with no default and none of the
+# run's prose, so the finding is never put to the owner as a design fork.
+# With pickup off settle asks nothing, so nothing here applies. An issue that
+# could not be read carries no labels or title (view_ok=0 above), so
+# security_finding is false for it and it falls through to the ordinary
+# fallback below — the pre-existing "any gh failure parks" promise still
+# holds for it.
+risk_gate="" risk_missing=""
+if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
+    && security_finding "$issue_labels" "$title"; then
+  risk_missing=$(risk_framing_missing "$verdict_block")
+  if [ -z "$risk_missing" ]; then
+    risk_gate=ok
+  elif ! grep -qF '<!-- archon-settle-risk-reframe -->' <<<"$issue_comments"; then
+    settle_risk_reframe
+  else
+    risk_gate=withheld
   fi
 fi
 
@@ -896,6 +964,21 @@ if [[ "$verdict" == "Not done: blocked on "* ]] \
   fi
   question="archon-ship finished on #$issue without a PR: its verdict says it waits on a secret or credential only the owner can set${secret_names:+ (${secret_names})}. Set or rotate it, then answer this question to let the factory run it again, or close the issue."
 fi
+ask_context="The run's verdict: ${verdict:0:600}"
+case "$risk_gate" in
+  ok)
+    question="#$issue is a security finding. In plain words, from the run:
+
+$(risk_framing_parts "$verdict_block")
+
+${question}" ;;
+  withheld)
+    ask_defaults=()
+    tier_log=", tier $tier, default none (security question withheld)"
+    question="archon-ship finished on #$issue, a security finding, without a PR, and for the second time its question for the owner does not say in plain words what an attacker can do, how likely that is for this app, and which option it recommends. The factory asks nothing about the finding until a run can. Look at why, then answer this question to let the factory run it again, or close the issue."
+    ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${run_log}" ;;
+esac
+
 owner_conditions="" condition_markers=""
 if [ "$health_filed" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]]; then
   owner_conditions=$(oc_pending "$repo" "$verdict_block")
@@ -906,7 +989,7 @@ if [ "$health_filed" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]]; then
 fi
 if lachesis_pickup_enabled; then
   if ! lachesis_ask "$project" "$issue" "$question" \
-      "The run's verdict: ${verdict:0:600}" "${ask_defaults[@]}"; then
+      "$ask_context" "${ask_defaults[@]}"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not record a question in Lachesis; left archon:in-progress, settled again later"
     exit 0
   fi
