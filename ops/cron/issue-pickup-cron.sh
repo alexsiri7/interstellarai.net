@@ -969,6 +969,74 @@ fire_ship() {
   log "$project: archon launched for #$issue (pid=$!, log=$logf)"
 }
 
+# claim_ok <project> <issue> — the last gate before fire_ship claims <issue>:
+# its state and labels read again, from the issue itself (the REST issue, not
+# the search-backed `gh issue list`, which lags label writes), right before the
+# claim. Every list, next_issue answer and view this tick read earlier can be
+# minutes old by now, and a label the owner adds in between must still win:
+# annie #1735 was labelled archon:skipped at 14:29:37 and claimed at 14:31:03
+# (2026-12-04) because next_issue does not know the label and lachesis_pick
+# never looked at it. Refused (return 1, with the reason logged and in
+# CLAIM_REFUSED) when the issue is closed, already archon:in-progress (another
+# run claimed it), waiting on the author (needs-author), human-owned
+# (HUMAN_LABELS) or archon:skipped, or when it cannot be read (never launch
+# blind).
+# The one archon:skipped that does not refuse is the factory's own park with
+# Lachesis pickup on: settle-ship-outcome.sh leaves archon:skipped on a parked
+# issue as its record while the question it asks holds the issue (needs-author),
+# and an answer is what releases it to next_issue again. That park is told
+# apart from the owner's label by time: the factory labels, then posts its
+# "Parked as archon:skipped." comment, so the park comment is at least as new
+# as the label's newest `labeled` event; a label the owner adds later is newer
+# than every park comment. A lookup that fails reads as the owner's label.
+CLAIM_REFUSED=""
+claim_ok() {
+  local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels l
+  CLAIM_REFUSED=""
+  if ! fresh=$(gh api "repos/$repo/issues/$issue" --jq '{state, labels: [.labels[].name]}' 2>/dev/null) \
+      || ! state=$(jq -er '.state' <<<"$fresh" 2>/dev/null) \
+      || ! labels=$(jq -ec '.labels' <<<"$fresh" 2>/dev/null); then
+    CLAIM_REFUSED="its labels could not be read again before the claim"
+  elif [ "$state" != open ]; then
+    CLAIM_REFUSED="it is $state"
+  elif jq -e 'index("archon:in-progress")' <<<"$labels" >/dev/null; then
+    CLAIM_REFUSED="it is already archon:in-progress"
+  elif jq -e 'index("needs-author")' <<<"$labels" >/dev/null; then
+    CLAIM_REFUSED="it waits on the author (needs-author)"
+  elif jq -e 'index("archon:skipped")' <<<"$labels" >/dev/null \
+      && ! claim_factory_park "$project" "$issue"; then
+    CLAIM_REFUSED="it is labelled archon:skipped"
+  else
+    for l in "${HUMAN_LABELS[@]}"; do
+      if jq -e --arg l "$l" 'index($l)' <<<"$labels" >/dev/null; then
+        CLAIM_REFUSED="it carries the human-intent label $l"
+        break
+      fi
+    done
+  fi
+  [ -z "$CLAIM_REFUSED" ] && return 0
+  log "$project: #$issue — not claimed: $CLAIM_REFUSED (labels read again right before the claim)"
+  return 1
+}
+
+# claim_factory_park <project> <issue> — true when <issue>'s archon:skipped is
+# the factory's own park under Lachesis pickup (see claim_ok). Label pickup
+# re-queues a park only by removing archon:skipped, so there it is never one.
+claim_factory_park() {
+  local project="$1" issue="$2" repo="alexsiri7/$1" labeled parked
+  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || return 1
+  labeled=$(gh api --paginate "repos/$repo/issues/$issue/events" \
+    --jq '.[] | select(.event=="labeled" and .label.name=="archon:skipped") | .created_at' 2>/dev/null \
+    | tail -n 1)
+  parked=$(gh api --paginate "repos/$repo/issues/$issue/comments" \
+    --jq '.[] | select((.body // "") | contains("\n\nParked as archon:skipped.")) | .created_at' 2>/dev/null \
+    | tail -n 1)
+  # A lookup that failed prints nothing, so it reads as the owner's label.
+  [ -n "$labeled" ] && [ -n "$parked" ] || return 1
+  # ISO-8601 UTC timestamps compare as strings.
+  [[ ! "$parked" < "$labeled" ]]
+}
+
 # --- Phase 2: pick up oldest queued issue per repo and fire archon ---
 pick_and_fire() {
   local project="$1"
@@ -1047,6 +1115,8 @@ pick_and_fire() {
       log "$project: #$cand — could not read its run history from the archon DB ($(ship_breaker_db)); not launching blind"
       continue
     fi
+    # Last: the labels as they are now, not as the queued listing saw them.
+    claim_ok "$project" "$cand" || continue
     issue="$cand"
     break
   done
@@ -1229,6 +1299,15 @@ lachesis_pick() {
     return
   fi
 
+  # Last: next_issue passes over archon:in-progress and needs-author only, so
+  # the owner's archon:skipped (and every label added since the view above)
+  # is checked here. next_issue offers a repo one issue, so a skipped issue it
+  # keeps offering holds this repo's pickup until it is closed or unlabelled;
+  # the note says so in the tick summary.
+  if ! claim_ok "$project" "$issue"; then
+    SUMMARY_NOTE="#$issue not claimed: $CLAIM_REFUSED"
+    return
+  fi
   fire_ship "$project" "$issue"
 }
 
