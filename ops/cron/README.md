@@ -420,6 +420,7 @@ everything, one section.
 | `lib/archon-projects.sh` | sourced by others | loads project list from `archon-projects.txt` |
 | `lib/releases.sh` | sourced by `daily-release-cron.sh`, `pipeline-health-cron.sh`, `ops/bin/pipeline-status` | which projects the daily release covers and how |
 | `lib/claude-auth.sh` | sourced by `sweep-audits.sh`, `pipeline-health-cron.sh` | checks a Claude account with a real request |
+| `lib/usage-limit.sh` | sourced by `lib/claude-auth.sh`, `lib/ship-breaker.sh`, `lib/quota-pause.sh` | the Claude usage-limit wording, declared once for every reader to match |
 | `lib/archon_run_tokens.py` | run by `sweep-audits.sh` | the tokens of a workflow's last finished run |
 | `lib/gh-factory.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `sweep-audits.sh`, `ops/bin/pipeline-status` | can the factory's GitHub identity open PRs? |
 | `lib/heartbeat.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | notices a cron that stopped ticking |
@@ -930,7 +931,17 @@ else runs on push to main, else wants a `workflow_dispatch` run, else neither) a
 failing account gets one ntfy per day and one open `human-needed` issue on
 interstellarai.net (`Claude account auth failing: <dir>`, with the `claude auth login`
 command), commented on once a day while it keeps failing and closed by the first passing
-probe. State in `~/.archon/pipeline-health-state/claude-auth/` (`CLAUDE_AUTH_STATE_DIR`)
+probe. A probe refused for a usage limit (`lib/usage-limit.sh`) is logged and counts as
+unusable, with no ntfy and no issue: logging in again cannot lift it. State in
+`~/.archon/pipeline-health-state/claude-auth/` (`CLAUDE_AUTH_STATE_DIR`)
+
+### `lib/usage-limit.sh`
+
+`USAGE_LIMIT_LIKE`, the wording of a Claude usage limit (`hit your … limit`) as a SQL
+LIKE pattern, and `usage_limited <text>`; the one declaration the run-DB queries in
+`lib/ship-breaker.sh` and `lib/quota-pause.sh`, the claude-auth probe above and
+pipeline-health's `token_limit_error` all match, so a wording change reaches every
+reader at once
 
 ### `lib/archon_run_tokens.py`
 

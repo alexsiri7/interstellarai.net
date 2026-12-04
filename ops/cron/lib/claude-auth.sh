@@ -28,6 +28,8 @@ _ARCHON_CLAUDE_AUTH_SH=1
 
 # shellcheck source=lib/human-labels.sh
 source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
+# shellcheck source=lib/usage-limit.sh
+source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
 
 # Colon-separated config dirs; Doppler may override (secrets_load runs later).
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
@@ -150,17 +152,13 @@ claude_auth_recovered() {
   log "claude-auth: $dir recovered${issue:+ — closed #$issue}"
 }
 
-# The wording lib/quota-pause.sh keys its hold off:
-#   You've hit your weekly limit · resets 2pm (Europe/London)
-claude_auth_usage_limited() { grep -qi 'hit your.*limit' <<<"$1"; }
-
 claude_auth_check() {
   local dir="$1" detail
   if detail=$(claude_auth_probe "$dir"); then
     claude_auth_recovered "$dir"
     return 0
   fi
-  if claude_auth_usage_limited "$detail"; then
+  if usage_limited "$detail"; then
     log "claude-auth: $dir is at its usage limit, not an auth failure: $detail"
     return 1
   fi

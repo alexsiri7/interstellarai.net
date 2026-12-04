@@ -2309,7 +2309,7 @@ ensure_cargo_tmp_build_link() {
 # rate-limit, quota or overload error. A 429 counts only beside a word that
 # makes it a status code, so a "PR #429" is not one.
 token_limit_error() {
-  grep -sqiE 'rate.?limit|hit your.*limit|(http(/[0-9.]+)?|status|error|code)[ _:]*429\b|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' "$@"
+  grep -sqiE "rate.?limit|${USAGE_LIMIT_LIKE//%/.*}|"'(http(/[0-9.]+)?|status|error|code)[ _:]*429\b|quota.?exceed|overloaded|usage.?limit|credit.?exhaust' "$@"
 }
 
 # ----------------------------------------------------------------------------

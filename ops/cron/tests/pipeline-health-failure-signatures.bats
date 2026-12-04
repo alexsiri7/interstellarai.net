@@ -43,6 +43,8 @@ setup() {
     }
 
     D="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+    # shellcheck source=../lib/usage-limit.sh
+    source "$D/lib/usage-limit.sh"
     # shellcheck disable=SC1090
     source <(awk '/^(SHIP_BREAKER_RATE_LIMITED=|ship_breaker_(redact|rate_limited)\(\))/{p=1} p{print}
                   p && /(^}|")$/{p=0}' "$D/lib/ship-breaker.sh")
