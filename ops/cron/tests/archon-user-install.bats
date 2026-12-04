@@ -337,3 +337,118 @@ STUB
     install_default="$owner_home/.archon/state/gh-factory-switch.lock"
     [ "$gh_factory_default" = "$install_default" ]
 }
+
+# install.sh's step-5 install_shipped_workflows with its helpers: the step only
+# runs as root, so the function is loaded on its own with `install` stubbed.
+shipped_workflows() {
+    mkdir -p "$T/src" "$T/wf"
+    [ -f "$T/src/x.yaml" ] || echo 'name: x' > "$T/src/x.yaml"
+    bash -c '
+        DRY=0 OWNER=$(id -un) ARCHON_USER=$(id -gn) FAILED=()
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^install_shipped_workflows() {/,/^}/p" "$1")"
+        install_shipped_workflows "$2/src" "$2/wf"
+        echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$T"
+}
+
+@test "step 5: a shipped workflow that cannot be installed is a failed home step" {
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/install"; chmod +x "$T/bin/install"
+    PATH="$T/bin:$PATH" run shipped_workflows
+    [[ "$output" == *"ERROR: could not install workflow x.yaml"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+}
+
+@test "step 5: a shipped workflow is installed, then already done" {
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    [[ "$output" == *"FAILED=" ]]
+    cmp -s "$T/src/x.yaml" "$T/wf/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"$T/wf/x.yaml already done"* ]]
+}
+
+@test "step 5: a shipped workflow whose source changed is reinstalled, not skipped" {
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    echo 'name: x changed' > "$T/src/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"installed workflow x.yaml"* ]]
+    [[ "$output" != *"already done"* ]]
+    cmp -s "$T/src/x.yaml" "$T/wf/x.yaml"
+}
+
+@test "step 5: a shipped workflow is never written through a symlink" {
+    mkdir -p "$T/wf"
+    echo 'name: outside' > "$T/outside"
+    ln -s "$T/outside" "$T/wf/x.yaml"
+    run shipped_workflows
+    [[ "$output" == *"$T/wf/x.yaml is a symlink — not writing through it as root"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+    [ "$(cat "$T/outside")" = 'name: outside' ]
+}
+
+# architect_drift_check (#352/R1): the only place the real comparison between
+# the owner's live archon-architect.yaml override and the checked-in baseline
+# can run, since CI never has the live file. Load it on its own, same as
+# shipped_workflows above, against a real ops/cron/lib/archon-architect-nodes.sh.
+architect_drift() {
+    bash -c '
+        DRY=0 OWNER=$(id -un) ARCHON_USER=$(id -gn) FAILED=()
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^architect_drift_check() {/,/^}/p" "$1")"
+        architect_drift_check "$2" "$3" "$4"
+        echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$1" "$2" "$D/../../.."
+}
+
+@test "architect drift check: no live override installed is a no-op" {
+    run architect_drift "$T/missing.yaml" "$T/baseline.yaml"
+    [ "$status" -eq 0 ]
+    [ "$output" = "FAILED=" ]
+}
+
+@test "architect drift check: missing baseline fixture is a failed home step" {
+    echo 'name: x' > "$T/live.yaml"
+    run architect_drift "$T/live.yaml" "$T/no-baseline.yaml"
+    [[ "$output" == *"ERROR: missing $T/no-baseline.yaml"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+}
+
+@test "architect drift check: live override matching the baseline passes" {
+    cat > "$T/live.yaml" <<'EOF'
+nodes:
+  - id: alpha
+    bash: |
+      echo hi
+  - id: validate
+    bash: |
+      echo validate
+EOF
+    cp "$T/live.yaml" "$T/baseline.yaml"
+    run architect_drift "$T/live.yaml" "$T/baseline.yaml"
+    [[ "$output" == *"$T/live.yaml's shared nodes match the checked-in $T/baseline.yaml"* ]]
+    [[ "$output" != *"FAILED=home"* ]]
+}
+
+@test "architect drift check: a drifted live override is a failed home step with the diff" {
+    cat > "$T/live.yaml" <<'EOF'
+nodes:
+  - id: alpha
+    bash: |
+      echo hi
+  - id: validate
+    bash: |
+      echo validate
+EOF
+    cat > "$T/baseline.yaml" <<'EOF'
+nodes:
+  - id: alpha
+    bash: |
+      echo bye
+  - id: validate
+    bash: |
+      echo validate
+EOF
+    run architect_drift "$T/live.yaml" "$T/baseline.yaml"
+    [[ "$output" == *"ERROR: $T/live.yaml's shared nodes differ from the checked-in $T/baseline.yaml"* ]]
+    [[ "$output" == *"echo hi"* ]]
+    [[ "$output" == *"echo bye"* ]]
+    [[ "$output" == *"FAILED=home"* ]]
+}
