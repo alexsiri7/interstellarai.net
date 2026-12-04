@@ -106,6 +106,28 @@ STUB
     [ "$status" -ne 0 ]
 }
 
+@test "lachesis_registered is true only for a repo list_repos lists, in either list shape (#370)" {
+    cat > "$T/bin/lachesis" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s\n' "$1" "${2:-}" >> "$LACHESIS_ARGV"
+cat "$T/repos"
+exit "${LACHESIS_RC:-0}"
+STUB
+    export LACHESIS_CALL_CMD="$T/bin/lachesis"
+    echo '[{"repo_name":"alexsiri7/Lachesis","id":1},{"repo_name":"alexsiri7/interstellarai.net"}]' > "$T/repos"
+    lachesis_registered alexsiri7/lachesis
+    lachesis_registered alexsiri7/interstellarai.net
+    grep -qx 'list_repos {}' "$LACHESIS_ARGV"
+    run ! lachesis_registered alexsiri7/archon
+    printf '%s' '{"repo_name":"alexsiri7/lachesis"}{"repo_name":"alexsiri7/reli"}' > "$T/repos"
+    lachesis_registered alexsiri7/reli
+    run ! lachesis_registered alexsiri7/archon
+    : > "$T/repos"
+    run ! lachesis_registered alexsiri7/lachesis
+    echo '[{"repo_name":"alexsiri7/lachesis"}]' > "$T/repos"
+    LACHESIS_RC=2 run ! lachesis_registered alexsiri7/lachesis
+}
+
 @test "lachesis_wait_on asks a question waiting on other repos' issues, with no default (#306)" {
     export LACHESIS_CALL_CMD="$T/bin/lachesis"
     lachesis_wait_on testproj 12 'q' 'ctx' alexsiri7/other#5 alexsiri7/other#6
