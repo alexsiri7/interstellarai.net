@@ -16,6 +16,11 @@
 # issue back into archon. Per-account state lives in
 # CLAUDE_AUTH_STATE_DIR, shared by every caller so they do not alert twice.
 #
+# A probe refused for the account's weekly or 5-hour usage limit is not an
+# auth failure: logging in again cannot lift it, and lib/quota-pause.sh
+# already holds launches until the reset. It is logged and the account counts
+# as unusable, with no ntfy and no issue.
+#
 # Callers provide log() and notify().
 
 [ -n "${_ARCHON_CLAUDE_AUTH_SH:-}" ] && return 0
@@ -23,6 +28,8 @@ _ARCHON_CLAUDE_AUTH_SH=1
 
 # shellcheck source=lib/human-labels.sh
 source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
+# shellcheck source=lib/usage-limit.sh
+source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
 
 # Colon-separated config dirs; Doppler may override (secrets_load runs later).
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
@@ -150,6 +157,10 @@ claude_auth_check() {
   if detail=$(claude_auth_probe "$dir"); then
     claude_auth_recovered "$dir"
     return 0
+  fi
+  if usage_limited "$detail"; then
+    log "claude-auth: $dir is at its usage limit, not an auth failure: $detail"
+    return 1
   fi
   claude_auth_failed "$dir" "$detail"
   return 1
