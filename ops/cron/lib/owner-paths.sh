@@ -17,7 +17,7 @@ _OWNER_PATHS_SH=1
 
 owner_only_path() {
   local path="$1" lower base
-  local re_trust='^ops/cron/lib/(trust|screen|claude-auth)\.sh$'
+  local re_trust='^ops/cron/lib/(trust|screen|claude-auth|usage-limit)\.sh$'
   local re_sandbox='^ops/cron/lib/run-as\.sh$|^ops/cron/lib/archon-shim/|^ops/cron/archon-projects\.txt$'
   local re_gates='^ops/cron/(pr-maintenance-cron|ops-pr-review|held-pr-review|ops-self-update)\.sh$|^ops/cron/lib/(held-review|owner-digest|owner-paths)\.sh$|^\.github/unsafe-change\.yml$'
   lower="${path,,}"
