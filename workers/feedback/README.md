@@ -27,6 +27,12 @@ Content-Type: application/json
 }
 ```
 
+The message is filed inside a fenced code block and the context fields as code
+spans (each capped at 100 characters), so mentions, images, links, HTML and
+closing keywords in player text never take effect. The title is the message's
+first line with mentions neutralised and Markdown, HTML and closing keywords
+stripped, at most 80 characters. See `src/issue.ts`; `npm test` covers it.
+
 Response on success: `201 { success: true, issueUrl, issueNumber }`.
 Errors: `400` invalid body, `403` repo not allowlisted, `502` GitHub API
 failure, `503` worker missing secret.

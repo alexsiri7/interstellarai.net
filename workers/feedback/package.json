@@ -2,13 +2,16 @@
   "name": "feedback-worker",
   "private": true,
   "version": "0.1.0",
+  "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250321.0",
+    "@types/node": "^22.20.7",
     "typescript": "^5.4.0",
     "wrangler": "^3.114.0"
   }
