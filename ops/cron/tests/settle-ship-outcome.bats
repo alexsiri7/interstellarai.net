@@ -2819,6 +2819,9 @@ assert_landed_here() {
 accept_risk_issue() {
     cat > "$RUN_LOG" <<'LOG'
 Not done: blocked on An owner-level product decision is required: whether to accept the current registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding) or start binding registration to device/install identity, accepting the custom-ROM/rooted-device lockout cost requirement 020 explicitly chose to avoid. No human has made this call in the issue thread — all six comments are automated settle narration, not an owner's own judgment, so the project policy's 'owner already decided in the thread' closing path does not apply.. Issue #506 (alexsiri7/un-reminder) restates a registration-abuse scenario that code and requirements 019/020 confirm is an intentional design trade-off (req 020: "a Play-verified install can always register again... this requirement does not try to prevent that"), not a bug. Routed BLOCKED again, pending that owner call; full evidence in triage.md.
+- `Impact:` an abuser can create many identities to dodge the per-user spend rule; no account data is exposed.
+- `Likelihood:` low — it takes a willing abuser working the install flow by hand, not a remote exploit.
+- `Options:` (a) accept the current registration behavior, no engineering effort, abuse remains possible (recommended); (b) tie registration to device/install identity, a day of work, excludes rooted/custom-ROM owners.
 Report: /x/triage.md
 LOG
     fixture title-506 '[Security] SEC-M2: Multiple identities per install bypass per-user spend caps'
