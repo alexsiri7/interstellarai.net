@@ -58,6 +58,7 @@ BIBLE = {
          "region": None, "text": "The hall should be shorter.", "storyObjectId": None, "build": None,
          "snapshotSha256": None, "createdAt": "2026-11-14T10:00:00"},
         {"id": "a1", "locationId": "hall", "kind": "note", "thingKey": "lamp-1", "thingName": "Lamp",
+         "thingKind": "object",
          "region": {"type": "rect", "x": 10, "y": 20, "w": 30.5, "h": 40}, "text": "Too bright.",
          "storyObjectId": "cat", "build": "v1.2", "snapshotSha256": "abc123", "createdAt": "2026-11-13T10:00:00"},
     ],
@@ -110,7 +111,7 @@ class ExportTest(unittest.TestCase):
         out = self.export(BIBLE)
         review = (out / "location/the-hall.review.md").read_text()
         self.assertLess(review.index("Too bright."), review.index("The hall should be shorter."))
-        self.assertIn("- **Thing:** `lamp-1` (Lamp)\n", review)
+        self.assertIn("- **Thing:** `lamp-1` (Lamp, object)\n", review)
         self.assertIn("- **Region:** rect at (10, 20), 30.5 × 40 (screenshot pixels)\n", review)
         self.assertIn("- **About:** The Cat (`character/the-cat`)\n", review)
         self.assertIn("- **Snapshot:** build `v1.2`, sha256 `abc123`\n", review)

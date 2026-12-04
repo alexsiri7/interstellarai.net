@@ -1171,7 +1171,8 @@ JSON
  {"number":106,"title":"New scraper: Horniman Museum","labels":[{"name":"new-scraper"},{"name":"enhancement"}],"createdAt":"2026-01-01T00:00:00Z","body":"Filed from the source survey"},
  {"number":107,"title":"Bug: screened","labels":[{"name":"bug"},{"name":"archon:auto-approved"}],"createdAt":"2026-01-01T00:00:00Z","body":"x"},
  {"number":108,"title":"Bug: screened then held","labels":[{"name":"bug"},{"name":"archon:auto-approved"},{"name":"needs-owner-review"}],"createdAt":"2026-01-01T00:00:00Z","body":"x"},
- {"number":109,"title":"Bug: held then approved","labels":[{"name":"bug"},{"name":"needs-owner-review"},{"name":"archon:approved"}],"createdAt":"2026-01-01T00:00:00Z","body":"x"}]
+ {"number":109,"title":"Bug: held then approved","labels":[{"name":"bug"},{"name":"needs-owner-review"},{"name":"archon:approved"}],"createdAt":"2026-01-01T00:00:00Z","body":"x"},
+ {"number":110,"title":"Room flat: remove this","labels":[{"name":"enhancement"}],"createdAt":"2026-01-01T00:00:00Z","body":"<!-- annie-annotation:cm1 -->\nA note left in Annie"}]
 JSON
     load_fn auto_queue
 
