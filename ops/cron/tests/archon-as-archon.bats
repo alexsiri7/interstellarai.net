@@ -333,6 +333,59 @@ STUB
     [ "$status" -eq 1 ]
 }
 
+# A factory repo that moved off alexsiri7 (filmduel -> Alex-Siri-ltd): the
+# fine-grained PAT gets 404 on the old path, the App's org installation 422.
+stub_moved_repo() {  # PAT: filmduel 404; App: minter + curl stubs; App mode off
+    stub_gh github_pat_abc 404
+    sed -i 's#^  \*"/git/refs"\*)#  *"repos/alexsiri7/filmduel/git/refs"*) echo "HTTP/2.0 404 Not Found"; exit 1 ;;\n&#' "$T/home/.local/bin/gh"
+    cat > "$T/minter" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  --installations) printf '1\talexsiri7\n2\tAlex-Siri-ltd\n' ;;
+  "--owner Alex-Siri-ltd") echo ghs_apptoken ;;
+  *) exit 1 ;;
+esac
+STUB
+    cat > "$T/home/.local/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# The App token must arrive on stdin, never on argv.
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+grep -q '^Authorization: Bearer ghs_apptoken$' || { printf 401; exit 0; }
+if [[ "$*" == *"/repos/Alex-Siri-ltd/filmduel/git/refs"* ]]; then printf 422; else printf 404; fi
+STUB
+    chmod +x "$T/minter" "$T/home/.local/bin/curl"
+    export ARCHON_AS_APP_MINTER="$T/minter" ARCHON_AS_GITHUB_API=https://api.invalid
+    d="$T/home/.config/factory-gh-app"; mkdir -p "$d"; : > "$d/key.pem"
+    printf 'FACTORY_APP_ID=1\nFACTORY_APP_SLUG=f\nFACTORY_APP_BOT_ID=2\n' > "$d/app.env"
+}
+
+@test "gh-probe: a repo that moved to another owner passes through the GitHub App when App mode is on" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    run "$W" gh-probe
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PASS gh: token can write alexsiri7/reli"* ]]
+    [[ "$output" == *"PASS gh: Alex-Siri-ltd/filmduel is writable through the factory GitHub App"* ]]
+    [[ "$output" != *ghs_apptoken* ]]
+}
+
+@test "gh-probe: a moved repo still fails with App mode off, naming the App as the way in" {
+    stub_moved_repo
+    run "$W" gh-probe
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL gh: token cannot write alexsiri7/filmduel (write probe answered 404; want 422) — if it moved to another owner, only the factory GitHub App can reach it"* ]]
+}
+
+@test "gh-probe: App mode on but no installation can write the repo still fails" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    printf '#!/usr/bin/env bash\nprintf 403\n' > "$T/home/.local/bin/curl"
+    run "$W" gh-probe
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL gh: token cannot write alexsiri7/filmduel (write probe answered 404; want 422)"* ]]
+    [[ "$output" != *"factory-gh-app/setup --enable"* ]]
+}
+
 @test "selftest's PATH-check line passes when the gh-shim wrapper is first on PATH, fails otherwise" {
     mkdir -p "$T/ghshim"
     cat > "$T/ghshim/gh" <<'STUB'
