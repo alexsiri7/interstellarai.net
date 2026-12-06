@@ -80,6 +80,10 @@ FUEL_PROBE=/usr/local/lib/archon-user/fuel_probe.py
 # The one app.env parsing grammar, shared with setup and gh-factory.sh
 # (interstellarai.net#362 review R5).
 APP_ENV_LIB=/usr/local/lib/archon-user/factory-gh-app/app-env.sh
+# The App's installation-token minter (installed by install.sh step 7); gh-probe
+# uses it for factory repos that moved off $GH_OWNER.
+APP_MINTER=/usr/local/lib/archon-user/factory-gh-app/factory-gh-token
+GITHUB_API=https://api.github.com
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
 GH_SHIM_DIR=/usr/local/lib/archon-user/gh-shim
 GH_OWNER=alexsiri7
@@ -100,6 +104,8 @@ if [ "${ARCHON_AS_TEST:-}" = 1 ] && [ -z "${SUDO_USER:-}" ]; then
     ARCHON_BIN="${ARCHON_AS_ARCHON_BIN:-$ARCHON_BIN}"
     FUEL_PROBE="${ARCHON_AS_FUEL_PROBE:-$FUEL_PROBE}"
     APP_ENV_LIB="${ARCHON_AS_APP_ENV_LIB:-$APP_ENV_LIB}"
+    APP_MINTER="${ARCHON_AS_APP_MINTER:-$APP_MINTER}"
+    GITHUB_API="${ARCHON_AS_GITHUB_API:-$GITHUB_API}"
     GH_SHIM_DIR="${ARCHON_AS_GH_SHIM_DIR:-$GH_SHIM_DIR}"
     SYSTEM_PATH_TAIL="${ARCHON_AS_SYSTEM_PATH_TAIL:-$SYSTEM_PATH_TAIL}"
     DRY_EXEC="${ARCHON_AS_DRY_EXEC:-0}"
@@ -421,9 +427,44 @@ write_status() {
         | sed -nE '1s#^HTTP/[0-9.]+ ([0-9]{3}).*#\1#p'
 }
 
+# app_mode_on — true when App mode is switched on (the same test factory_app_env uses).
+app_mode_on() {
+    local f="$FACTORY_APP_DIR/app.env"
+    [ -r "$f" ] && [ -r "$FACTORY_APP_DIR/key.pem" ] && [ -r "$APP_ENV_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    source "$APP_ENV_LIB" || return 1
+    [ "$(factory_app_env_get FACTORY_APP_ENABLED <"$f")" = 1 ]
+}
+
+# app_write_owner <project> — a factory repo that moved off $GH_OWNER (filmduel
+# to the Alex-Siri-ltd org) can never be reached by archon's fine-grained PAT:
+# a PAT has a single resource owner, and GitHub answers it 404 on the old path
+# rather than redirecting. With App mode on, runs reach such a repo through the
+# App, so probe exactly that path: for every other owner the App is installed
+# on, mint that installation's token (the minter enforces FACTORY_APP_OWNERS)
+# and run the same never-completing write. Prints the owner on a 422. The token
+# reaches curl on stdin (-H @-), never on argv.
+app_write_owner() {
+    local p="$1" o tok st
+    app_mode_on || return 1
+    [ -x "$APP_MINTER" ] || return 1
+    while IFS=$'\t' read -r _ o; do
+        if [ -z "$o" ] || [ "$o" = "$GH_OWNER" ]; then continue; fi
+        tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$o" 2>/dev/null) || tok=""
+        if [ -z "$tok" ]; then continue; fi
+        st=$(printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -sS -o /dev/null -w '%{http_code}' \
+            -X POST -H @- -H 'Accept: application/vnd.github+json' \
+            --data '{"ref":"refs/heads/archon-write-probe","sha":"0000000000000000000000000000000000000000"}' \
+            "$GITHUB_API/repos/$o/$p/git/refs" 2>/dev/null || true)
+        unset tok
+        [ "$st" = 422 ] && { printf '%s' "$o"; return 0; }
+    done < <(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --installations 2>/dev/null || true)
+    return 1
+}
+
 verb_gh_probe() {
     [ "$#" -eq 0 ] || refuse "gh-probe takes no arguments"
-    local rc=0 p st tok
+    local rc=0 p st tok via
     if sub_in "$ARCHON_HOME_DIR" gh auth status >/dev/null 2>&1; then
         echo "PASS gh: authenticated as $(sub_in "$ARCHON_HOME_DIR" gh api user --jq .login 2>/dev/null || echo '?')"
     else
@@ -447,7 +488,11 @@ verb_gh_probe() {
     for p in "${PROJECTS[@]}"; do
         st=$(write_status "$GH_OWNER/$p")
         if [ "$st" = 422 ]; then echo "PASS gh: token can write $GH_OWNER/$p"
-        else echo "FAIL gh: token cannot write $GH_OWNER/$p (write probe answered ${st:-nothing}; want 422)"; rc=1; fi
+        elif via=$(app_write_owner "$p"); then
+            echo "PASS gh: $via/$p is writable through the factory GitHub App (it moved off $GH_OWNER, which the fine-grained PAT cannot reach; runs use the App)"
+        else
+            echo "FAIL gh: token cannot write $GH_OWNER/$p (write probe answered ${st:-nothing}; want 422)$(app_mode_on || echo ' — if it moved to another owner, only the factory GitHub App can reach it: ops/host/factory-gh-app/setup --enable')"; rc=1
+        fi
     done
     # Repos outside the factory should stay out of the token (Archon: the fork
     # archon-update.sh pushes its upstream-sync branches to). The owner may opt
