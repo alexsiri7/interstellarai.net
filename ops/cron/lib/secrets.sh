@@ -49,22 +49,29 @@ _secrets_doppler_bin() {
 # token file, empty token, no CLI), 2 when it rejected the token, could not be
 # reached or answered nonsense. The reason goes to stderr, never a value.
 secrets_doppler_json() {
-  local file token bin err json rc=0
+  local file token bin cfg err json rc=0
   file=$(secrets_doppler_token_file)
   [ -n "$file" ] || { echo "no Doppler token configured" >&2; return 1; }
   [ -r "$file" ] || { echo "token file $file missing or unreadable" >&2; return 1; }
   token=$(tr -d '[:space:]' < "$file")
   [ -n "$token" ] || { echo "token file $file is empty" >&2; return 1; }
   bin=$(_secrets_doppler_bin) || { echo "doppler CLI not found" >&2; return 1; }
-  err=$(mktemp) || return 2
+  # --configuration points the CLI at an empty, throwaway config: without it
+  # doppler also loads ~/.doppler/.doppler.yaml, whose scoped login token
+  # lives in the desktop keyring, and fails with "failed to unlock correct
+  # collection" whenever that keyring is locked (an auto-login or SSH-only
+  # boot), even though DOPPLER_TOKEN is all this call needs.
+  cfg=$(mktemp -d) || return 2
+  err="$cfg/err"
   json=$(DOPPLER_TOKEN="$token" timeout "$SECRETS_DOPPLER_TIMEOUT" \
-    "$bin" secrets download --no-file --format json 2>"$err") || rc=$?
+    "$bin" --configuration "$cfg/doppler.yaml" \
+    secrets download --no-file --format json 2>"$err") || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "doppler rejected the token or is unreachable (exit $rc): $(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-200)" >&2
-    rm -f "$err"
+    rm -rf "$cfg"
     return 2
   fi
-  rm -f "$err"
+  rm -rf "$cfg"
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$json" \
     || { echo "doppler answered without a JSON object" >&2; return 2; }
   printf '%s\n' "$json"
