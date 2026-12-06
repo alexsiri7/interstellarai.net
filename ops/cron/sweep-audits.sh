@@ -18,6 +18,11 @@
 # unrunnable kind never stalls it. An audit Lachesis names a non-Claude model
 # for is not run: every audit workflow's nodes are pinned to Claude.
 #
+# An audit whose workflow fails at the same node in two consecutive runs is
+# held in $STATE_DIR/held/<repo>-<kind>[-<capability>] (one ntfy says so). The
+# sweep passes over it as it does over a kind no workflow runs, and runs it
+# again once that file is removed (#352).
+#
 # Before the workflow runs, a Claude account (CLAUDE_ACCOUNTS, alternating by
 # day) is probed with a real request; a failing account is reported through
 # lib/claude-auth.sh and the next one is tried. Every sweep that gets as far as
@@ -69,7 +74,8 @@ LOG_PREFIX="[sweep-audits]"
 
 export ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1
 
-mkdir -p "$STATE_DIR" "$LOG_DIR"
+HOLD_DIR="$STATE_DIR/held" STREAK_DIR="$STATE_DIR/failures"
+mkdir -p "$STATE_DIR" "$LOG_DIR" "$HOLD_DIR" "$STREAK_DIR"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
@@ -93,7 +99,7 @@ record_sweep() {
 audit_spec() {
   case "$1" in
     architecture)
-      workflow=archon-architect issue_label=""
+      workflow=archon-architect-sweep issue_label=""
       prompt="Analyze the codebase architecture — identify complexity hotspots, unnecessary abstractions, and opportunities for simplification" ;;
     security)
       workflow=archon-security-audit issue_label=$SECURITY_FINDING_LABEL
@@ -109,6 +115,37 @@ audit_spec() {
       prompt="Audit requirements-to-code traceability — verify each requirement in requirements/requirements.yaml is implemented and tested, regenerate requirements/coverage.yaml, and file requirements-gap issues for uncovered or stale requirements and orphaned behavior" ;;
     *) return 1 ;;
   esac
+}
+
+# audit_key <repo> <kind> <capability> — the audit's file name in $HOLD_DIR and
+# $STREAK_DIR.
+audit_key() { echo "${1//\//_}-$2${3:+-${3//\//_}}"; }
+audit_held() { [ -f "$HOLD_DIR/$(audit_key "$@")" ]; }
+
+# record_failure — after a failed workflow run: the second consecutive failure
+# of this audit at the same node holds it (and ends the streak, so a released
+# audit gets two runs again); any other failure starts its streak. A failure
+# that names no node (the CLI failed before any node ran) ends the streak: its
+# cause cannot be compared.
+record_failure() {
+  local key sig
+  key=$(audit_key "$repo" "$kind" "$capability")
+  sig=$(grep -m1 -oE '\[[A-Za-z0-9_-]+\] Failed:' "$logfile" | sed -E 's/^\[(.*)\] Failed:$/\1/')
+  if [ -z "$sig" ]; then
+    rm -f "$STREAK_DIR/$key"
+  elif [ "$(cat "$STREAK_DIR/$key" 2>/dev/null)" != "$sig" ]; then
+    if ! echo "$sig" > "$STREAK_DIR/$key"; then
+      log "ERROR: could not record $sweep_name's failure streak in $STREAK_DIR/$key — it cannot be held"
+      notify "Sweep streak failed: $repo_name" "$sweep_name failed at $sig, but $STREAK_DIR/$key could not be written, so it will not be held however often it fails" high warning
+    fi
+  elif printf 'signature=%s\nheld_at=%s\nlog=%s\n' "$sig" "$(date -Is)" "$logfile" > "$HOLD_DIR/$key"; then
+    rm -f "$STREAK_DIR/$key"
+    log "$sweep_name on $repo_name failed at $sig twice running — held ($HOLD_DIR/$key)"
+    notify "Sweep held: $repo_name" "$sweep_name failed at $sig twice running; it is not run again until the cause is fixed and $HOLD_DIR/$key is removed" high x
+  else
+    log "ERROR: $sweep_name on $repo_name failed at $sig twice running, but $HOLD_DIR/$key could not be written — not held"
+    notify "Sweep hold failed: $repo_name" "$sweep_name failed at $sig twice running, but $HOLD_DIR/$key could not be written, so it will run again" high warning
+  fi
 }
 
 # choose_audit — the audit to run as one JSON object {repo, kind, capability,
@@ -130,11 +167,18 @@ choose_audit() {
     log "nothing offered ($(jq -r '.reason // "no audit in the offer"' <<<"$offer"))" >&2
     return 3
   fi
-  if audit_spec "$(jq -r '.audit.kind // ""' <<<"$offer")"; then
+  local repo kind capability
+  repo=$(jq -r '.audit.repo' <<<"$offer")
+  kind=$(jq -r '.audit.kind // ""' <<<"$offer")
+  capability=$(jq -r '.audit.capability // ""' <<<"$offer")
+  if ! audit_spec "$kind"; then
+    log "Lachesis offers a $kind audit, which no workflow here runs — falling back to the oldest due one that does" >&2
+  elif audit_held "$repo" "$kind" "$capability"; then
+    log "Lachesis offers the $kind audit of $repo, held after failing the same way twice ($HOLD_DIR/$(audit_key "$repo" "$kind" "$capability"); remove it once the cause is fixed) — falling back to the oldest due one that is not held" >&2
+  else
     jq -c '.audit | {repo, kind, capability, model, source: "offered"}' <<<"$offer"
     return 0
   fi
-  log "Lachesis offers a $(jq -r .audit.kind <<<"$offer") audit, which no workflow here runs — falling back to the oldest due one that does" >&2
   if ! history=$(lachesis_call read_audit_history '{}'); then
     log "Lachesis read_audit_history could not be read" >&2
     return 2
@@ -151,12 +195,14 @@ choose_audit() {
     return 2
   fi
   while IFS= read -r candidate; do
-    if [ -n "$candidate" ] && audit_spec "$(jq -r .kind <<<"$candidate")"; then
+    if [ -n "$candidate" ] && audit_spec "$(jq -r .kind <<<"$candidate")" \
+        && ! audit_held "$(jq -r .repo <<<"$candidate")" "$(jq -r .kind <<<"$candidate")" \
+          "$(jq -r '.capability // ""' <<<"$candidate")"; then
       echo "$candidate"
       return 0
     fi
   done <<<"$candidates"
-  log "no due audit has a workflow here — nothing to run" >&2
+  log "no due audit has a workflow here and is not held — nothing to run" >&2
   return 3
 }
 
@@ -311,11 +357,14 @@ sweep_once() {
   since_epoch=$(date +%s)
   if CLAUDECODE=0 archon workflow run "$workflow" "$prompt" > "$logfile" 2>&1; then
     report_audit ok
+    # A run whose findings GitHub would not show neither breaks nor extends a streak.
+    [ "$outcome" = failed ] || rm -f "$STREAK_DIR/$(audit_key "$repo" "$kind" "$capability")"
     log "$repo_name: $sweep_name sweep complete"
     notify "Sweep done: $repo_name" "$sweep_name complete — $outcome${issue_list:+, issues $issue_list}" default mag
     record_sweep ok "" "$account_dir"
   else
     report_audit failed
+    record_failure
     log "$repo_name: $sweep_name sweep failed (see $logfile)"
     notify "Sweep failed: $repo_name" "$sweep_name failed — check $logfile" high x
     record_sweep failed workflow "$account_dir"

@@ -251,7 +251,7 @@ Removing it entirely:
 ## Living with it
 
 - **Running archon by hand.** `archon workflow …` as asiri goes through the shim to the factory user; the wrapper refuses anything outside the verbs in its header. Anything else: `sudo -n -u archon -H bash -c '…'`, no password since `--install-sudo-ops` (for instance `sudo -n -u archon -H bash -c 'cd ~/repos/reli && ~/.bun/bin/archon workflow list'`). That shell gets sudo's reset environment, not the wrapper's allowlist, so do not start factory runs that way; use `archon workflow run …` (the shim) for those. Do not use the `CLAUDECODE=0 bun /mnt/ext-fast/archon/packages/cli/src/cli.ts workflow run …` form from `archon-playground/AGENTS.md` after the cutover. It runs the agent as asiri, with every secret in reach, against the old DB.
-- **Global workflow overrides** live in `/mnt/ext-fast/archon-home/.archon/workflows/`. They are owned by asiri, readable by archon and not writable by it. `~/.archon/workflows` is no longer read.
+- **Global workflow overrides** live in `/mnt/ext-fast/archon-home/.archon/workflows/`. They are owned by asiri, readable by archon and not writable by it. `~/.archon/workflows` is no longer read. The workflows this repository ships in `ops/host/archon-user/workflows/` (`archon-architect-sweep`, the one `sweep-audits.sh` runs for architecture audits) are installed there and kept in step with the checkout by `install.sh` on every run, so edit them in the repo, not in place; the owner's own overrides are still only copied when missing. `install.sh` also drift-checks the live `archon-architect.yaml` override (whether it got there by that copy or the owner wrote it directly): every node but `validate` must still match `ops/cron/tests/fixtures/archon-architect.yaml`, since `archon-architect-sweep.yaml` hand-copies those nodes from it (see `ops/cron/README.md`'s "Script index" entry for `sweep-audits.sh`). Editing any of those nodes for manual-run purposes fails the next `install.sh` at the `home` step until the fixture (and the shipped sweep workflow) are updated to match.
 - **Adding a project.**
   1. Add it to `ops/cron/archon-projects.txt`. This also enrolls it in `daily-release-cron.sh`'s
      daily auto-release (tag, workflow dispatch, or dated GitHub release, per its own
@@ -393,7 +393,7 @@ gate in ops-self-update only holds `ops/**` changes under archon.
 
   A compromised asiri could swap these, but it can already promote.
 - **`/mnt/ext-fast/archon` (the engine) and `/mnt/ext-fast/.tmp-root`.** Root only links to the engine (`/usr/local/lib/archon-user/bin/archon`, archon's `~/.bun/bin/archon`) and never executes it. Factory runs execute it as archon, and the cutover's drain check runs it as asiri. Root creates and chmods `.tmp-root` in asiri-owned `/mnt/ext-fast`.
-- **Archon's home.** Every write there (steps 5 and 6, `--set-claude-token`) is done *as archon*. Root only reads and stats there, and compares toolchain copies after checking they are regular files, not symlinks. The one exception is `~/.archon/workflows`, which is asiri-owned by design. Root creates that directory and copies an owner's override into it only when the target does not exist yet, and refuses when it sees a symlink on the way. A race between that check and the write remains. That directory was only nominally protected anyway, since archon owns its parent and can rename it.
+- **Archon's home.** Every write there (steps 5 and 6, `--set-claude-token`) is done *as archon*. Root only reads and stats there, and compares toolchain copies after checking they are regular files, not symlinks. The one exception is `~/.archon/workflows`, which is asiri-owned by design. Root creates that directory and copies an owner's override into it only when the target does not exist yet, and refuses when it sees a symlink on the way. A race between that check and the write remains. That directory was only nominally protected anyway, since archon owns its parent and can rename it. It also installs or overwrites the workflows this repository ships in `ops/host/archon-user/workflows/` there on every run, regardless of what is already present (see "Global workflow overrides" above).
 - **Output of commands run as archon** (gh-probe, `workflow runs --json`, the smoke run). Root only greps it or parses it as JSON with `python3 -c`, always from `/`, so the cwd cannot plant a module.
 - **The root-owned wrapper and `safe-reboot`.** They run as root (`safe-reboot status`) or as archon via `runuser`, as before.
 
@@ -403,6 +403,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
 - `/mnt/ext-fast/archon/.archon/{workflows,commands}` (sdlc pack, defaults, legacy)
 - `~/.archon/workflows` (`archon-architect`, `archon-pr-maintenance`, `archon-triage-issue`)
+- `ops/host/archon-user/workflows/archon-architect-sweep.yaml` (a copy of `archon-architect` with a bounded `validate`; it reads no secrets either)
 - each project's `.archon/`
 
 | Where | What | Decision |

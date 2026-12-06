@@ -258,7 +258,7 @@ EOF
         {"kind":"architecture","due":true,"capability":null,"last_run":null}]}]}' > "$TEST_TMP/history.json"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    grep -q ' workflow run archon-architect ' "$HOME/archon-calls"
+    grep -q ' workflow run archon-architect-sweep ' "$HOME/archon-calls"
     [ "$(report | jq -c '[.repo, .kind]')" = '["alexsiri7/reli","architecture"]' ]
 }
 
@@ -398,4 +398,134 @@ pulls_fixture() {
     chmod +x "$HOME/.local/bin/archon"
     run "$SCRIPT"
     [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 1 ]
+}
+
+@test "an architecture offer runs archon-architect-sweep" {
+    offer '{"repo":"alexsiri7/cosmic-match","kind":"architecture","capability":null,"model":"claude"}'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q ' workflow run archon-architect-sweep Analyze the codebase' "$HOME/archon-calls"
+    [ "$(summary sweep)" = architect-sweep ]
+}
+
+# archon_outcome fail <node> | ok — the archon stub fails at <node> as the CLI
+# reports it, or succeeds.
+archon_outcome() {
+    if [ "$1" = fail ]; then
+        cat > "$HOME/.local/bin/archon" <<EOF
+#!/usr/bin/env bash
+echo "\$CLAUDE_CONFIG_DIR \$*" >> "\$HOME/archon-calls"
+echo "[$2] Failed: Node '$2' failed: Prompt is too long"
+exit 1
+EOF
+    else
+        printf '#!/usr/bin/env bash\necho "$CLAUDE_CONFIG_DIR $*" >> "$HOME/archon-calls"\n' > "$HOME/.local/bin/archon"
+    fi
+    chmod +x "$HOME/.local/bin/archon"
+}
+
+@test "two failures at the same node hold the audit; the next night falls back past it" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    [ ! -e "$held" ]
+    run "$SCRIPT"
+    [ -f "$held" ]
+    grep -qx 'signature=fix-failures' "$held"
+    grep -q '^Sweep held: reli' "$HOME/ntfy"
+
+    archon_outcome ok
+    history_fixture
+    rm -f "$HOME/archon-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"held after failing the same way twice ($held;"* ]]
+    [ "$(wc -l < "$HOME/archon-calls")" -eq 1 ]
+    [ "$(summary repo)" = filmduel ]
+
+    # Removing the hold file releases it, and it gets two runs again.
+    rm -f "$held"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    [ "$(summary repo)" = reli ]
+    [ ! -e "$held" ]
+    run "$SCRIPT"
+    [ -f "$held" ]
+}
+
+@test "a capability with a slash keeps the hold inside the held directory" {
+    offer '{"repo":"alexsiri7/reli","kind":"tests","capability":"../../x","model":"claude"}'
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    run "$SCRIPT"
+    [ -f "$HOME/.archon/sweep-state/held/alexsiri7_reli-tests-.._.._x" ]
+}
+
+@test "a hold that cannot be written is reported, not claimed" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    mkdir -p "$held"
+    run "$SCRIPT"
+    [[ "$output" == *"could not be written — not held"* ]]
+    grep -q '^Sweep hold failed: reli' "$HOME/ntfy"
+    ! grep -q '^Sweep held' "$HOME/ntfy" || false
+}
+
+@test "a failure streak that cannot be written is reported" {
+    archon_outcome fail fix-failures
+    mkdir -p "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security"
+    run "$SCRIPT"
+    [[ "$output" == *"could not record"*"it cannot be held"* ]]
+    grep -q '^Sweep streak failed: reli' "$HOME/ntfy"
+}
+
+@test "failures that name no node never hold" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    printf '#!/usr/bin/env bash\necho "Error: worktree creation failed"\nexit 1\n' > "$HOME/.local/bin/archon"
+    run "$SCRIPT"
+    run "$SCRIPT"
+    [ ! -e "$held" ]
+    [ ! -e "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security" ]
+}
+
+@test "a held audit is skipped by the fallback too" {
+    offer '{"repo":"alexsiri7/reli","kind":"north-star","capability":null,"model":"claude"}'
+    history_fixture
+    mkdir -p "$HOME/.archon/sweep-state/held"
+    touch "$HOME/.archon/sweep-state/held/alexsiri7_filmduel-security"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q ' workflow run archon-test-audit ' "$HOME/archon-calls"
+    [ "$(summary repo)" = reli ]
+}
+
+@test "failures at different nodes, or a success between them, never hold" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    archon_outcome fail create-pr
+    run "$SCRIPT"
+    [ ! -e "$held" ]
+
+    archon_outcome ok
+    run "$SCRIPT"
+    archon_outcome fail create-pr
+    run "$SCRIPT"
+    [ ! -e "$held" ]
+    ! grep -q '^Sweep held' "$HOME/ntfy" || false
+}
+
+@test "a run GitHub would not show between two same-node failures still holds" {
+    local held="$HOME/.archon/sweep-state/held/alexsiri7_reli-security"
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    archon_outcome ok
+    rm -f "$HOME/lachesis-calls"
+    GH_FAIL=1 run "$SCRIPT"
+    [ "$(report | jq -r .outcome)" = failed ]
+    [ "$(cat "$HOME/.archon/sweep-state/failures/alexsiri7_reli-security")" = fix-failures ]
+    archon_outcome fail fix-failures
+    run "$SCRIPT"
+    [ -f "$held" ]
 }

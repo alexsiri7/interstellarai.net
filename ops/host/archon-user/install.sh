@@ -748,25 +748,72 @@ for n in pgrep pidwait; do
 " || fail no-self-match "could not write the $n shim in $AH/.local/bin"
 done
 
+# install_shipped_workflows <src dir> <workflows dir> — every <src>/*.yaml kept
+# identical in <workflows dir>; a copy that fails is a failed home step.
+install_shipped_workflows() {
+    local w dst
+    for w in "$1"/*.yaml; do
+        [ -f "$w" ] || continue
+        dst="$2/$(basename "$w")"
+        if [ -L "$dst" ]; then fail home "$dst is a symlink — not writing through it as root"
+        elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
+        elif run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst"; then done_ "installed workflow $(basename "$w")"
+        else fail home "could not install workflow $(basename "$w") to $dst"; fi
+    done
+}
+
+# architect_drift_check <live file> <baseline file> <repo dir> — the sweep
+# workflow (ops/host/archon-user/workflows/archon-architect-sweep.yaml)
+# hand-copies its six non-validate nodes from the engine's live
+# archon-architect.yaml override at $AH/.archon/workflows (not the owner's
+# home copy, which is only consulted once, before this ever runs — see the
+# "Global workflow overrides" block below). CI never has that live file, so
+# this is the only place the real comparison against it can run; a mismatch
+# is a failed home step, not a skip (#352/R1).
+architect_drift_check() {
+    local live="$1" baseline="$2" repo="$3" drift
+    [ -f "$live" ] || return 0
+    if [ ! -f "$baseline" ]; then
+        fail home "missing $baseline — cannot check $live for drift from the shipped archon-architect-sweep workflow"
+        return 0
+    fi
+    # shellcheck source=../../cron/lib/archon-architect-nodes.sh
+    if ! source "$repo/ops/cron/lib/archon-architect-nodes.sh"; then
+        fail home "could not load $repo/ops/cron/lib/archon-architect-nodes.sh — cannot check $live for drift"
+        return 0
+    fi
+    if drift=$(diff <(nodes "$live") <(nodes "$baseline")); then
+        done_ "$live's shared nodes match the checked-in $baseline"
+    else
+        fail home "$live's shared nodes differ from the checked-in $baseline — sync the fixture (and ops/host/archon-user/workflows/archon-architect-sweep.yaml) to the live override before this install can proceed:
+$drift"
+    fi
+}
+
 # Global workflow overrides: owned by the owner (who edits them without sudo),
 # readable by archon, not writable by it. (Nominally: archon owns the parent
 # ~/.archon, so it can rename the directory away and make its own.) The only
-# step that writes into archon's home as root: it creates the directory and
-# copies files that do not exist yet, never through a symlink it can see.
-# A race with archon swapping a component between the check and the write
-# remains; it only matters on a first install or for a newly added override.
+# step that writes into archon's home as root: it creates the directory, keeps
+# the workflows this repository ships (ops/host/archon-user/workflows/) in step
+# with the checkout on every install, and copies the owner's files only when
+# they do not exist yet, never through a symlink it can see. A race with archon
+# swapping a component between the check and the write remains; it only
+# matters on a first install, a newly added override or a changed shipped one.
 wf="$AH/.archon/workflows"
 if [ -L "$AH/.archon" ] || [ -L "$wf" ] || { [ -e "$wf" ] && [ ! -d "$wf" ]; }; then
     fail home "$AH/.archon or $wf is a symlink or not a directory — not writing there as root; look at it (archon made it)"
 else
     if [ -d "$wf" ]; then done_ "$wf already there"
     else run install -d -m 0755 -o "$OWNER" -g "$ARCHON_USER" "$wf"; fi
+    install_shipped_workflows "$SCRIPT_DIR/workflows" "$wf"
     for w in "$OWNER_HOME"/.archon/workflows/*.yaml; do
         [ -f "$w" ] || continue
         dst="$wf/$(basename "$w")"
         if [ -e "$dst" ] || [ -L "$dst" ]; then done_ "$dst exists — kept (edit it there; the owner's copy is no longer read)"
         else run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst" && done_ "copied workflow $(basename "$w")"; fi
     done
+    architect_drift_check "$wf/archon-architect.yaml" \
+        "$REPO_DIR/ops/cron/tests/fixtures/archon-architect.yaml" "$REPO_DIR"
 fi
 owner_git() { if [ "$(id -u)" = "$OWNER_UID" ]; then git config --global "$1"; else runuser -u "$OWNER" -- git config --global "$1"; fi; }
 gname=$(owner_git user.name 2>/dev/null || echo "Archon factory")
