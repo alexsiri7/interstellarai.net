@@ -10,6 +10,17 @@
 #                                   real request (`agy models`), alerting like
 #                                   claude-auth.sh: one ntfy a day and one
 #                                   human-needed issue, closed on recovery.
+#   antigravity_quota_report        every ANTIGRAVITY_QUOTA_INTERVAL (4 h) from
+#                                   pipeline-health: read the plan's quota with
+#                                   `agy -p /usage --output-format json` (no
+#                                   model call, 0 tokens) and report each model
+#                                   group's weekly and five-hour limits to
+#                                   Lachesis (report_antigravity_fuel), which
+#                                   stops routing a group near its floor. The
+#                                   owner chose this scripted read on 2026-12-06,
+#                                   knowing Google's forum staff call headless
+#                                   /usage unsupported on consumer plans; agy's
+#                                   OAuth token is never read.
 #   antigravity_model_args <json>   from a Lachesis route_run answer: the
 #                                   `archon workflow run` flags that put the run's
 #                                   small/medium/large tiers on Antigravity, when
@@ -213,6 +224,59 @@ antigravity_daily() {
     antigravity_failed "${detail:-probe failed}"
   fi
   echo "$today" > "$stamp"
+  return 0
+}
+
+ANTIGRAVITY_QUOTA_INTERVAL="${ANTIGRAVITY_QUOTA_INTERVAL:-14400}"
+
+# antigravity_quota_buckets — read /usage as the factory user and print the
+# report_antigravity_fuel arguments ({"buckets": [...]}); non-zero with the
+# reason on stdout when agy fails or its answer has no buckets.
+antigravity_quota_buckets() {
+  local out rc args
+  out=$(antigravity_as_factory timeout "$ANTIGRAVITY_PROBE_TIMEOUT" \
+    agy -p /usage --output-format json </dev/null 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    [ "$rc" -eq 124 ] && out="timed out after ${ANTIGRAVITY_PROBE_TIMEOUT}s"
+    printf '%s\n' "$out" | tail -1
+    return 1
+  fi
+  args=$(jq -c '{buckets: [.command.data.groups[]? as $g | $g.buckets[]?
+      | select(.window == "weekly" or .window == "5h")
+      | select((.remaining_fraction | type) == "number" and (.reset_time | type) == "string")
+      | {group: $g.name, window, resets_at: .reset_time,
+         remaining_percent: ((.remaining_fraction * 1000 | round) / 10)}]}' \
+    <<<"$out" 2>/dev/null)
+  if [ -z "$args" ] || [ "$(jq '.buckets | length' <<<"$args")" -eq 0 ]; then
+    echo "agy /usage gave no quota buckets"
+    return 1
+  fi
+  printf '%s\n' "$args"
+}
+
+# antigravity_quota_report — at most every ANTIGRAVITY_QUOTA_INTERVAL seconds
+# (stamp file), only with the switch on; never fails the caller. A failure is
+# logged and retried next interval: the daily login probe owns alerting.
+antigravity_quota_report() {
+  local stamp="$ANTIGRAVITY_STATE_DIR/quota-reported" now last args out
+  antigravity_enabled || return 0
+  now=$(date +%s)
+  last=$(cat "$stamp" 2>/dev/null || true)
+  if [[ "$last" =~ ^[0-9]+$ ]] && [ $((now - last)) -lt "$ANTIGRAVITY_QUOTA_INTERVAL" ]; then
+    return 0
+  fi
+  mkdir -p "$ANTIGRAVITY_STATE_DIR"
+  echo "$now" > "$stamp"
+  if ! args=$(antigravity_quota_buckets); then
+    log "antigravity: quota read failed: ${args:-unknown}"
+    return 0
+  fi
+  if out=$(lachesis_call report_antigravity_fuel "$args" 2>&1); then
+    log "antigravity: quota reported: $(jq -r '[.buckets[] | "\(.group) \(.window) \(.remaining_percent)%"] | join(", ")' <<<"$args")"
+  else
+    log "antigravity: report_antigravity_fuel failed: $(printf '%s' "$out" | tail -1)"
+  fi
   return 0
 }
 

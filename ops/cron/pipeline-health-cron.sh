@@ -3965,6 +3965,7 @@ check_restore_test
 check_cron_heartbeats
 check_claude_auth
 antigravity_daily
+antigravity_quota_report
 check_gh_factory
 check_lachesis_next_issue
 check_doppler_token

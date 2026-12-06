@@ -18,12 +18,19 @@ setup() {
     export NTFY_SENTINEL="$TEST_TMP/ntfy"
     export ARCHON_CALLS="$TEST_TMP/archon-calls"
     export ARCHON_DB="$TEST_TMP/missing.db"
+    export AGY_USAGE_FIXTURE="$BATS_TEST_DIRNAME/fixtures/agy-usage.json"
+    export LACHESIS_CALLS="$TEST_TMP/lachesis-calls"
+    export LACHESIS_CALL_CMD="$TEST_TMP/bin/lachesis-call"
     echo '[]' > "$GH_ISSUES"
     mkdir -p "$TEST_TMP/bin"
 
     # agy: `models` fails while $TEST_TMP/agy-broken exists.
     cat > "$TEST_TMP/bin/agy" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1 $2" = "-p /usage" ]; then
+  [ -e "$(dirname "$0")/../usage-broken" ] && { echo "error: quota unavailable"; exit 1; }
+  cat "$AGY_USAGE_FIXTURE"; exit 0
+fi
 if [ -e "$(dirname "$0")/../agy-broken" ]; then
   echo "error: not authenticated: run agy to sign in"
   exit 1
@@ -49,6 +56,11 @@ case "$1 $2" in
   "issue create") echo "https://github.com/alexsiri7/interstellarai.net/issues/9" ;;
 esac
 exit 0
+EOF
+    cat > "$TEST_TMP/bin/lachesis-call" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "$1" "$2" >> "$LACHESIS_CALLS"
+echo '{}'
 EOF
     chmod +x "$TEST_TMP/bin/"*
     export PATH="$TEST_TMP/bin:$PATH"
@@ -228,4 +240,47 @@ EOF
     run quota_route_account issue-pickup
     [ "$status" -eq 1 ]
     [[ "$output" == *"off here"* ]]
+}
+
+@test "quota: switch off reports nothing" {
+    antigravity_quota_report
+    [ ! -e "$LACHESIS_CALLS" ]
+}
+
+@test "quota: reads /usage and reports every group's weekly and five-hour limits" {
+    switch_on
+    run antigravity_quota_report
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"quota reported: Gemini Models weekly 80.5%, Gemini Models 5h 68.4%"* ]]
+    args=$(sed -n 's/^report_antigravity_fuel //p' "$LACHESIS_CALLS")
+    [ "$(jq '.buckets | length' <<<"$args")" -eq 4 ]
+    [ "$(jq -c '.buckets[0]' <<<"$args")" = '{"group":"Gemini Models","window":"weekly","resets_at":"2026-12-13T07:39:29Z","remaining_percent":80.5}' ]
+    [ "$(jq '.buckets[2].remaining_percent' <<<"$args")" = 100 ]
+}
+
+@test "quota: reports at most once per interval" {
+    switch_on
+    antigravity_quota_report
+    antigravity_quota_report
+    [ "$(wc -l < "$LACHESIS_CALLS")" -eq 1 ]
+    echo $(( $(date +%s) - 14401 )) > "$ANTIGRAVITY_STATE_DIR/quota-reported"
+    antigravity_quota_report
+    [ "$(wc -l < "$LACHESIS_CALLS")" -eq 2 ]
+}
+
+@test "quota: a failing /usage is logged, reports nothing, and does not fail the caller" {
+    switch_on
+    touch "$TEST_TMP/usage-broken"
+    run antigravity_quota_report
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"quota read failed: error: quota unavailable"* ]]
+    [ ! -e "$LACHESIS_CALLS" ]
+}
+
+@test "quota: an answer without buckets reports nothing" {
+    switch_on
+    echo '{"status":"SUCCESS","response":"usage"}' > "$TEST_TMP/empty.json"
+    AGY_USAGE_FIXTURE="$TEST_TMP/empty.json" run antigravity_quota_report
+    [[ "$output" == *"gave no quota buckets"* ]]
+    [ ! -e "$LACHESIS_CALLS" ]
 }
