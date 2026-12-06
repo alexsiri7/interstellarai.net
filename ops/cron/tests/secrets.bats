@@ -34,7 +34,9 @@ teardown() { rm -rf "$T"; }
     [ -z "$(bash -c 'printf %s "${NTFY_TOPIC-}${RELI_DB_URL-}"')" ]
     [ -z "${DOPPLER_TOKEN+x}" ]
     [ "$(cat "$T/token-seen")" = dp.st.fake ]
-    [ "$(cat "$T/argv")" = "secrets download --no-file --format json" ]
+    [[ "$(cat "$T/argv")" =~ ^--configuration\ (/[^ ]+)/doppler\.yaml\ secrets\ download\ --no-file\ --format\ json$ ]]
+    # the throwaway config dir is gone afterwards
+    [ ! -e "${BASH_REMATCH[1]}" ]
 }
 
 @test "secrets_load: one Doppler call for many names, and only the names asked for" {
