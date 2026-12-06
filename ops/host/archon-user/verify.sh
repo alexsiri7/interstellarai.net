@@ -149,8 +149,11 @@ else
 fi
 first=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' /etc/archon-user/projects 2>/dev/null | head -n 1)
 if [ -n "$first" ]; then
+    # Archon >= 0.11 prints "Simulation outcome: completed" (then "Authored
+    # outcome: ..."); older engines printed "Outcome: completed". Accept both,
+    # anchored at line start so "Authored outcome" never counts.
     if out=$(wr workflow run archon-assist --dry-run --default-stubs --cwd "$BASE/$first" "verify.sh dry run" 2>&1) \
-            && grep -q 'Outcome: completed' <<<"$out"; then
+            && grep -qE '^(Simulation outcome|Outcome): completed' <<<"$out"; then
         pass "dry run of archon-assist as archon in $first (no provider call)"
     else
         fail "dry run of archon-assist as archon in $first: $(tail -n 3 <<<"$out" | tr '\n' ' ' | cut -c1-200)"
