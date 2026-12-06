@@ -417,7 +417,7 @@ room_annotations_json() {
     grep -qx '> Remove this.' "$HOME/issue-bodies"
     grep -qx '> It blocks the window.' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Thing:\*\* `lamp` — Desk lamp (object)' "$HOME/issue-bodies"
-    grep -qx -- '- \*\*Snapshot:\*\* build `b7`' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Snapshot:\*\* build `b7`, sha256 `ff`' "$HOME/issue-bodies"
     grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/the-attic' "$HOME/issue-bodies"
     grep -q "Annie's room editor" "$HOME/issue-bodies"
     grep -q 'art/blender/the-attic.py' "$HOME/issue-bodies"
@@ -460,7 +460,7 @@ room_annotations_json() {
     export GH_ISSUES_JSON='[{"body":"<!-- annie-annotation:a1 -->\r\nA note left in Annie"},{"body":"<!-- annie-annotation:a3 -->"}]'
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    ! grep -q '^issue create' "$HOME/gh-calls"
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 0 ]
     grep -q '^issue list --repo alexsiri7/game --state all --search a1 in:body' "$HOME/gh-calls"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
 }

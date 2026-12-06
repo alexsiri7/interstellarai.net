@@ -784,7 +784,7 @@ Instead of being handed to an LLM, each open annotation becomes one GitHub issue
 repo before it is marked `sent`: titled `Room <room>: <the note's first 60 characters>`,
 its body names the room (the slug of the Annie location's name, the same id the game and
 Annie's room editor use), the thing the note is on
-(key, name, kind), the region, the snapshot build and a link to the room in Annie, quotes
+(key, name, kind), the region, the snapshot build and sha256 and a link to the room in Annie, quotes
 the note verbatim, and says a game-data change belongs in Annie's room editor and a look
 or clickability change in `art/blender/<room>.py`. Its first line is the hidden marker
 `<!-- annie-annotation:<id> -->`, which is searched for before filing, so an annotation

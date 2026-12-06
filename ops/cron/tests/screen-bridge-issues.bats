@@ -158,6 +158,13 @@ MM_HEALTH=$'Title: Scraper broken: example-venue\n\n**Source:** https://www.exam
     [ "${lines[0]}" = "restate feature NO-ACTION-REFUSED" ]
 }
 
+@test "classify: an Annie note with an out-of-domain type is coerced to feature" {
+    note=$'Title: Room flat: remove this\n\n<!-- annie-annotation:cm1 -->\n> remove this'
+    CLASSIFIER="$(reply safe false new_scraper)"
+    run screen_issue_text punland annie-annotation "$note"
+    [ "${lines[0]}" = "restate feature TYPE-COERCED" ]
+}
+
 @test "source: an Annie note's marker only counts as the body's first line" {
     run jq -r "$_TRUST_SOURCE_JQ"' .[] | bridge_source' <<'JSON'
 [{"title":"Room flat: remove this","body":"<!-- annie-annotation:cm1 -->\nA note left in Annie"},
