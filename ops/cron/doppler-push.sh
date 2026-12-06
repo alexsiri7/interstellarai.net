@@ -69,7 +69,9 @@ doppler_download() {
   local token=""
   [ -n "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ] && token=$(tr -d '[:space:]' < "$TOKEN_FILE")
   if [ -n "$token" ]; then
-    DOPPLER_TOKEN="$token" doppler secrets download --no-file --format json --project "$PROJECT" --config "$CONFIG"
+    # An empty config, so the owner's keyring-held CLI login is never touched
+    # (see secrets_doppler_json in lib/secrets.sh).
+    DOPPLER_TOKEN="$token" doppler --configuration "$TMP/doppler.yaml" secrets download --no-file --format json --project "$PROJECT" --config "$CONFIG"
   else
     doppler secrets download --no-file --format json --project "$PROJECT" --config "$CONFIG"
   fi
