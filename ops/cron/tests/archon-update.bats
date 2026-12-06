@@ -891,6 +891,41 @@ LOG
     [ "$(live_branch)" = "upstream-sync-0.10" ]
 }
 
+@test "the fork's own added test files are the one group-count difference excused" {
+    publish_release 0.11.0
+    (
+        cd "$T/live"
+        printf '{ "name": "@archon/cli" }\n' > packages/cli/package.json
+        echo "// fork test" > packages/cli/src/fork-only.test.ts
+        git add -A && git commit -q -m "fork: a test of its own"
+        git push -q origin upstream-sync-0.10 2>/dev/null
+    )
+    export STUB_TEST_FAIL="trigger CLI durable execution > replays on both hosts"
+    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
+    export STUB_TEST_GROUPS=3
+    export STUB_TEST_GROUPS_PRISTINE=2
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q 'not every test group ran on both sides' "$GH_ARGV" 2>/dev/null
+    grep -q 'every failure also fails on pristine v0.11.0' "$T/log" 2>/dev/null || printf '%s\n' "$output" | grep -q 'every failure also fails on pristine v0.11.0'
+    [ "$(live_branch)" = "upstream-sync-0.11.0" ]
+}
+
+@test "fork_test_delta counts added minus removed test files per package, by package name" {
+    load_fn fork_test_delta
+    git init -q "$T/fd" && cd "$T/fd"
+    mkdir -p packages/core/src packages/cli/src
+    printf '{ "name": "@archon/core" }\n' > packages/core/package.json
+    printf '{ "name": "@archon/cli" }\n' > packages/cli/package.json
+    echo a > packages/cli/src/gone.test.ts; echo a > packages/cli/src/kept.ts
+    git add -A && git commit -q -m base && git tag vX
+    echo b > packages/core/src/a.test.ts; echo b > packages/core/src/b.spec.tsx
+    echo b > packages/core/src/helper.ts; git rm -q packages/cli/src/gone.test.ts
+    git add -A && git commit -q -m fork
+    run fork_test_delta "$T/fd" vX
+    [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' '@archon/cli test -1' '@archon/core test 2')" ]
+}
+
 @test "pristine could not be built: every current failure shown, not excused, worktree is gone" {
     publish_release 0.11.0
     export STUB_TEST_FAIL="workflowRunCommand > applies the config"

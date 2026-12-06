@@ -458,6 +458,41 @@ crash_group_regressions() {
     ' <(crash_group_counts "$1") <(crash_group_counts "$2") | sort
 }
 
+# fork_test_delta <worktree> <tag>: per package, the test files the fork's own
+# commits add minus those they remove relative to <tag>, as "<pkg> test <n>"
+# lines in group_counts' key form (the package's package.json name, then the
+# script name). A fork that carries its own tests (credential-endpoint.test.ts
+# in @archon/core, v0.18.0) runs that many more groups than pristine; this is
+# the only difference expected_group_counts excuses.
+fork_test_delta() {
+    local wt="$1" tag="$2" dir n name
+    git -C "$wt" diff --no-renames --name-status "$tag" HEAD -- packages 2>/dev/null \
+        | awk -F'\t' '($1 == "A" || $1 == "D") && $2 ~ /^packages\/[^\/]+\/.*([._])(test|spec)[._][^\/]*$/ {
+            split($2, a, "/"); d[a[2]] += ($1 == "A") ? 1 : -1
+          }
+          END { for (k in d) if (d[k] != 0) print k, d[k] }' \
+        | while read -r dir n; do
+            name=$(jq -r '.name // empty' "$wt/packages/$dir/package.json" 2>/dev/null)
+            [ -n "$name" ] && echo "$name test $n"
+        done
+}
+
+# expected_group_counts <pristine_log> <worktree> <tag>: group_counts of the
+# pristine run, each package moved by fork_test_delta — what the merge must
+# match. Sorted like group_counts.
+expected_group_counts() {
+    {
+        group_counts "$1" | sed 's/^/G /'
+        fork_test_delta "$2" "$3" | sed 's/^/D /'
+    } | awk '
+        { key = $2 " " $3; if ($1 == "G") g[key] = $4; else d[key] += $4 }
+        END {
+            for (k in g) print k, g[k] + d[k]
+            for (k in d) if (!(k in g) && d[k] > 0) print k, d[k]
+        }
+    ' | sort
+}
+
 # group_counts <log>: how many test groups each package in a `--filter '*'
 # test` log ran to completion, one "<count> <package>" line per package,
 # sorted by package. Upstream's own per-package runner (package-tests.ts)
@@ -534,7 +569,7 @@ baseline_tests() {
     if [ -n "$new_crashed_pkgs" ]; then
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_crashed_pkgs" | tr '\n' ' ') — see $merged_log>"
     fi
-    if [ "$(group_counts "$merged_log")" != "$(group_counts "$pristine_log")" ]; then
+    if [ "$(group_counts "$merged_log")" != "$(expected_group_counts "$pristine_log" "$WORKTREE" "$TAG")" ]; then
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<not every test group ran on both sides — merge $merged_log vs pristine $pristine_log>"
     fi
     if [ "$step" = "test-scripts" ] && scripts_log_truncated "$merged_log"; then
