@@ -394,10 +394,15 @@ ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT
 # requirements", "a change to requirement 020 in March" or "introduced by
 # changes to requirement 020" describe it and do not. An imperative after a
 # clause break may carry a leading adverb ("so first amend requirement 020",
-# "and then relax requirement 020"); ACCEPT_RISK_LEAD_ADV allows one.
-ACCEPT_RISK_LEAD_ADV='(also |first |then |next |now )?'
+# "and then relax requirement 020", "but just amend requirement 020");
+# ACCEPT_RISK_LEAD_ADV allows one. The clause may instead open on a first- or
+# second-person subject in the present tense ("so we amend requirement 020"),
+# the same bare verb form as the imperative; ACCEPT_RISK_LEAD_SUBJ allows one,
+# after any leading adverb.
+ACCEPT_RISK_LEAD_ADV='(also |first |then |next |now |just )?'
+ACCEPT_RISK_LEAD_SUBJ='(we |you |they |i )?'
 ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|ing|ping|y|ying)?\b$ACCEPT_RISK_OBJ\
-|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
+|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_LEAD_SUBJ$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
 |\b$ACCEPT_RISK_VERB(es|s|ies)( also| directly| effectively| necessarily)? (the |its |this |that |all )?$ACCEPT_RISK_SUBJ\
 |\b(contradict|conflict)s with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
 |\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
@@ -413,15 +418,19 @@ ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|v
 # needed", "holds without changing requirement 020") say the requirement
 # stands; accept_risk_vetoed drops them before matching ACCEPT_RISK_CHANGE_RE.
 # A clause ends at punctuation or at a word that starts another, independent
-# one, so "not a bug because the fix would change requirement 020" keeps its
-# change. A subordinate/complement clause break (that/which/whether/if/when)
-# does not end it: "we don't think that the fix should change requirement
-# 020" stays negated through "that", so the change claim inside it is also
-# negated, not kept. accept_risk_vetoed splits on ACCEPT_RISK_INDEP_BREAK and
-# strips the negation before splitting on the fuller ACCEPT_RISK_CLAUSE_BREAK
-# (used to catch an imperative right after any break, "but amend requirement
-# 020"), so a subordinate break never cuts a negation short.
-ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;,:]*"
+# one (already turned into its own sentence by the INDEP_BREAK split that
+# runs first), so "not a bug because the fix would change requirement 020"
+# keeps its change. A subordinate/complement clause break (that/which/
+# whether/if/when) does not end it, and neither does a comma short of one: "we
+# don't think that the fix should change requirement 020" stays negated
+# through "that", and so does "we don't think, on reflection, that the fix
+# should change requirement 020" through its parenthetical comma, so the
+# change claim inside either is also negated, not kept. accept_risk_vetoed
+# splits on ACCEPT_RISK_INDEP_BREAK and strips the negation before splitting
+# on the fuller ACCEPT_RISK_CLAUSE_BREAK (used to catch an imperative right
+# after any break, "but amend requirement 020"), so a subordinate break never
+# cuts a negation short, nor does a comma that precedes one.
+ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;:]*"
 ACCEPT_RISK_INDEP_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|though|although|other than|short of|except'
 ACCEPT_RISK_CLAUSE_BREAK="$ACCEPT_RISK_INDEP_BREAK"'|that|which|whether|if|when'
 # Read on the whole verdict, negations included: "requirement 020 does not

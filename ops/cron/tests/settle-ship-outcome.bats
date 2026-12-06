@@ -2890,7 +2890,7 @@ LOG
     [ "$(grep -o 'requirements/020-play-integrity-registration.md' <<<"$decision" | wc -l)" -eq 1 ]
 }
 
-@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement (however reachably phrased), a requirement the verdict names but never bounds, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement (however reachably phrased, including a subject or an adverb between a clause break and an imperative), a requirement the verdict names but never bounds, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
     for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement \
         requirement-change-noun requirement-needs-revising requirement-is-wrong fix-loosens-requirement fix-at-odds \
@@ -2900,7 +2900,7 @@ LOG
         clause-break-but-change clause-break-but-amend-first need-requirement-changed require-to-change requires-that-be-amended \
         incompatible-subject-other only-possible-with-change \
         requirement-silent-on requirement-says-nothing requirement-never-considered no-bound-named \
-        clause-break-so-first-amend clause-break-and-then-relax; do
+        clause-break-so-first-amend clause-break-and-then-relax clause-break-so-we-amend clause-break-but-just-amend; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2946,6 +2946,8 @@ LOG
             no-bound-named) sed -i 's/registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding)/registration policy/' "$RUN_LOG" ;;
             clause-break-so-first-amend) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, so first amend requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
             clause-break-and-then-relax) sed -i 's/Routed BLOCKED again/This is low risk, and then relax requirement 020 before shipping. Routed BLOCKED again/' "$RUN_LOG" ;;
+            clause-break-so-we-amend) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, so we amend requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
+            clause-break-but-just-amend) sed -i 's/Routed BLOCKED again/This is low risk, but just amend requirement 020 first if binding is wanted. Routed BLOCKED again/' "$RUN_LOG" ;;
         esac
 
         run "$SCRIPT" testproj 506 "$RUN_LOG"
@@ -2959,7 +2961,7 @@ LOG
 
 # A verdict that only mentions a change to the requirement, negated or past,
 # does not say the fix would change it.
-@test "accept and document taken when the verdict says no requirement change is needed or names a past one" {
+@test "accept and document taken when the verdict says no requirement change is needed or names a past one, even across a parenthetical comma before the clause" {
     lachesis_on
     for sentence in \
         'Requirement 020 deliberately chose this trade-off, so no change to requirement 020 is needed.' \
@@ -2971,7 +2973,8 @@ LOG
         'It was introduced by changes to requirement 020 last quarter.' \
         'Requirement 020 chose it in response to changes in the requirements last year.' \
         'The fix does not change requirement 020 because the bound already holds.' \
-        "We don't think that the fix should change requirement 020."; do
+        "We don't think that the fix should change requirement 020." \
+        "We don't think, on reflection, that the fix should change requirement 020."; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         sed -i "s|Routed BLOCKED again|$sentence Routed BLOCKED again|" "$RUN_LOG"
