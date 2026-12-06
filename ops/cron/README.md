@@ -534,14 +534,18 @@ finding also blocked on an owner-only step is released on its reframe pass witho
 wording, and only carries the blocker/secret phrasing once its verdict passes the
 risk-framing gate. Under the same gates, a `Not done: blocked on` verdict on a
 `security`-labelled issue whose body states `**Severity:** MEDIUM` or `LOW` (as
-`archon-security-audit` files them), citing a requirement or spec that already made the
-trade-off (a spec path that exists, or `requirement NNN` found as `requirements/NNN-*.md`)
-and not saying the fix would change it or that it does not cover the case, is answered
-"accept and document" (#377): run again with direction to record the finding as an
-accepted risk in the project's security notes and close it, with a Lachesis note so the
-owner can reverse it; it is not closed on the spec it cites, is taken once per issue
-(`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or one whose fix would change
-the requirement, still ask the owner. Issues `pipeline-health-cron.sh`
+`archon-security-audit` files them), with `blocked_reason` in the fixed grammar `an
+accepted risk: …; bound: …; requirement change: none` (the grammar in
+`.archon/sdlc/policy/triage.md`, #377, matched literally rather than parsed from free
+prose after four review rounds of regex heuristics still missed cases in both
+directions), is answered "accept and document": run again with direction to record the
+finding as an accepted risk in the project's security notes, citing the requirement or
+spec the verdict names (a spec path that exists, or `requirement NNN` found as
+`requirements/NNN-*.md`), and close it, with a Lachesis note so the owner can reverse
+it; it is not closed on the spec it cites, is taken once per issue
+(`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or any verdict not in that
+exact grammar (including one whose fix would change the requirement), still ask the
+owner. Issues `pipeline-health-cron.sh`
 filed (their body carries the "Auto-filed by `pipeline-health-cron.sh`" line) are never
 closed on the refs their verdict names, since the PR such a verdict names is usually
 what broke CI or the deploy; they close only when the alert resolved itself (main's push

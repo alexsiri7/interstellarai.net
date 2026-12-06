@@ -2814,11 +2814,18 @@ assert_landed_here() {
 
 # ── Accepting a MEDIUM/LOW security finding a requirement decided (#377) ─────
 
-# The verdict un-reminder #506 (SEC-M2) parked on, 2026-11-24, and the issue
-# as the security audit filed it.
+# The un-reminder #506 (SEC-M2) scenario settle-ship-outcome.sh parked on,
+# 2026-11-24, restated in the fixed grammar triage.md now gives the model for
+# this call (#377 review R1-R4): the literal "an accepted risk: …; bound:
+# …; requirement change: none" phrase is matched as-is, not parsed out of
+# free prose, so nothing else the verdict says — however it phrases a
+# trade-off, a bound or a change elsewhere — affects whether this fires. Four
+# review rounds of regex heuristics over free-form prose still missed cases
+# in both directions; a fixed phrase the model commits to has none left to
+# miss.
 accept_risk_issue() {
     cat > "$RUN_LOG" <<'LOG'
-Not done: blocked on An owner-level product decision is required: whether to accept the current registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding) or start binding registration to device/install identity, accepting the custom-ROM/rooted-device lockout cost requirement 020 explicitly chose to avoid. No human has made this call in the issue thread — all six comments are automated settle narration, not an owner's own judgment, so the project policy's 'owner already decided in the thread' closing path does not apply.. Issue #506 (alexsiri7/un-reminder) restates a registration-abuse scenario that code and requirements 019/020 confirm is an intentional design trade-off (req 020: "a Play-verified install can always register again... this requirement does not try to prevent that"), not a bug. Routed BLOCKED again, pending that owner call; full evidence in triage.md.
+Not done: blocked on an accepted risk: requirement 020 already decided that a Play-verified install can always register again, accepting the registration-abuse trade-off explicitly; bound: the per-network rate limit and the service-wide daily minting ceiling cap the abuse; requirement change: none. Issue #506 (alexsiri7/un-reminder) restates a registration-abuse scenario that code and requirements 019/020 confirm is an intentional design trade-off, not a bug.
 - `Impact:` an abuser can create many identities to dodge the per-user spend rule; no account data is exposed.
 - `Likelihood:` low — it takes a willing abuser working the install flow by hand, not a remote exploit.
 - `Options:` (a) accept the current registration behavior, no engineering effort, abuse remains possible (recommended); (b) tie registration to device/install identity, a day of work, excludes rooted/custom-ROM owners.
@@ -2858,12 +2865,12 @@ LOG
     grep -q -- "This LOW security finding waits only on a trade-off" "$GH_ARGV"
 }
 
-# A requirement path the verdict cites that "already decides" it would close it
+# A requirement path the verdict cites in the fixed grammar would close it
 # as the spec deciding it, with no risk recorded.
 @test "accept and document wins over the spec close for a security finding" {
     lachesis_on
     accept_risk_issue
-    printf 'Not done: blocked on requirements/020-play-integrity-registration.md:12 already decides that re-registration is allowed; the daily ceiling bounds the worst case.\nReport: /x\n' > "$RUN_LOG"
+    printf 'Not done: blocked on an accepted risk: requirements/020-play-integrity-registration.md:12 already decided that re-registration is allowed; bound: the daily ceiling bounds the worst case; requirement change: none.\nReport: /x\n' > "$RUN_LOG"
     touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
 
     run "$SCRIPT" testproj 506 "$RUN_LOG"
@@ -2880,7 +2887,7 @@ LOG
     lachesis_on
     accept_risk_issue
     touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
-    sed -i 's#Routed BLOCKED again#The file requirements/020-play-integrity-registration.md confirms this. Routed BLOCKED again#' "$RUN_LOG"
+    sed -i 's|Issue #506 (alexsiri7/un-reminder) restates|The file requirements/020-play-integrity-registration.md confirms this. Issue #506 (alexsiri7/un-reminder) restates|' "$RUN_LOG"
 
     run "$SCRIPT" testproj 506 "$RUN_LOG"
 
@@ -2890,17 +2897,11 @@ LOG
     [ "$(grep -o 'requirements/020-play-integrity-registration.md' <<<"$decision" | wc -l)" -eq 1 ]
 }
 
-@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, a fix that changes the requirement (however reachably phrased, including a subject or an adverb between a clause break and an imperative), a requirement the verdict names but never bounds, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, the fixed grammar missing or broken, a requirement change stated instead of none, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
-    for case in critical high no-severity no-label no-requirement-file no-requirement-cited requirement-must-change fix-changes-requirement whether-to-change-requirement \
-        requirement-change-noun requirement-needs-revising requirement-is-wrong fix-loosens-requirement fix-at-odds \
-        requirement-possessive requirement-path-must-change requirement-does-not-cover not-without-changing negated-then-change \
-        negated-because-change fix-changes-requirement-plainly not-unless-amend not-until-revised no-fix-that-does-not-change cannot-avoid-changing \
-        owner-only-step marker tier3 health \
-        clause-break-but-change clause-break-but-amend-first need-requirement-changed require-to-change requires-that-be-amended \
-        incompatible-subject-other only-possible-with-change \
-        requirement-silent-on requirement-says-nothing requirement-never-considered no-bound-named \
-        clause-break-so-first-amend clause-break-and-then-relax clause-break-so-we-amend clause-break-but-just-amend; do
+    for case in critical high no-severity no-label no-requirement-file no-requirement-cited \
+        no-grammar-free-prose requirement-change-stated missing-bound-token missing-none-token \
+        owner-only-step marker tier3 health; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
         case "$case" in
@@ -2909,45 +2910,25 @@ LOG
             no-severity) fixture body-506 'One install can register many identities.' ;;
             no-label) fixture labels-506 'archon:in-progress' ;;
             no-requirement-file) fixture dir-requirements '001-stochastic-triggers.md' ;;
-            no-requirement-cited) sed -i 's/requirements\? \?0[0-9][0-9]\(\/020\)\?/the design/g; s/req 020/the design/' "$RUN_LOG" ;;
-            requirement-must-change) sed -i 's/Routed BLOCKED again/Requirement 020 must be revised to bind registration. Routed BLOCKED again/' "$RUN_LOG" ;;
-            fix-changes-requirement) sed -i 's/Routed BLOCKED again/The fix would require amending requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            whether-to-change-requirement) sed -i 's/Routed BLOCKED again/The owner decides whether to change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-change-noun) sed -i 's/Routed BLOCKED again/Binding would need a requirement change. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-needs-revising) sed -i 's/Routed BLOCKED again/Requirement 020 needs revising. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-is-wrong) sed -i 's/Routed BLOCKED again/The requirement is wrong and needs fixing. Routed BLOCKED again/' "$RUN_LOG" ;;
-            fix-loosens-requirement) sed -i 's/Routed BLOCKED again/The fix would loosen requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            fix-at-odds) sed -i 's/Routed BLOCKED again/The fix is at odds with requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-possessive) sed -i "s/Routed BLOCKED again/Requirement 020's decision would have to change. Routed BLOCKED again/" "$RUN_LOG" ;;
-            requirement-path-must-change) sed -i 's|Routed BLOCKED again|`requirements/020-play-integrity-registration.md` must be revised. Routed BLOCKED again|' "$RUN_LOG" ;;
-            requirement-does-not-cover) sed -i 's/Routed BLOCKED again/Requirement 020 does not cover rooted devices. Routed BLOCKED again/' "$RUN_LOG" ;;
-            not-without-changing) sed -i "s/Routed BLOCKED again/Binding can't be done without changing requirement 020. Routed BLOCKED again/" "$RUN_LOG" ;;
-            negated-then-change) sed -i 's/Routed BLOCKED again/This is not a bug, but the fix would change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            negated-because-change) sed -i 's/Routed BLOCKED again/It is not a bug because binding would change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            fix-changes-requirement-plainly) sed -i 's/Routed BLOCKED again/The fix modifies requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            not-unless-amend) sed -i "s/Routed BLOCKED again/Binding isn't possible unless we amend requirement 020. Routed BLOCKED again/" "$RUN_LOG" ;;
-            not-until-revised) sed -i 's/Routed BLOCKED again/It cannot be fixed until requirement 020 is revised. Routed BLOCKED again/' "$RUN_LOG" ;;
-            no-fix-that-does-not-change) sed -i 's/Routed BLOCKED again/There is no fix that does not change requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            cannot-avoid-changing) sed -i 's/Routed BLOCKED again/The team cannot avoid changing requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            owner-only-step) sed -i 's/Routed BLOCKED again/Binding needs owner-only steps in the GitHub console. Routed BLOCKED again/' "$RUN_LOG" ;;
+            no-requirement-cited) sed -i 's/requirements\? \?0[0-9][0-9]/the design/g' "$RUN_LOG" ;;
+            # The exact prose the model used to send before triage.md gave it
+            # this grammar (#377 R1-R4): an owner question, not a decision in
+            # the fixed form, however strongly it reads as a settled trade-off.
+            no-grammar-free-prose) cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on An owner-level product decision is required: whether to accept the current registration bound or start binding registration to device/install identity, accepting the cost requirement 020 explicitly chose to avoid. Requirements 019/020 confirm this is an intentional design trade-off, not a bug, with the per-network rate limit and daily minting ceiling bounding the worst case; no requirement would need to change.
+- `Impact:` an abuser can create many identities to dodge the per-user spend rule; no account data is exposed.
+- `Likelihood:` low — it takes a willing abuser working the install flow by hand, not a remote exploit.
+- `Options:` (a) accept the current registration behavior, no engineering effort, abuse remains possible (recommended); (b) tie registration to device/install identity, a day of work, excludes rooted/custom-ROM owners.
+Report: /x/triage.md
+LOG
+                ;;
+            requirement-change-stated) sed -i 's/requirement change: none/requirement change: required/' "$RUN_LOG" ;;
+            missing-bound-token) sed -i 's/; bound:/;/' "$RUN_LOG" ;;
+            missing-none-token) sed -i 's/requirement change: none/requirement change: tbd/' "$RUN_LOG" ;;
+            owner-only-step) sed -i 's/Issue #506/Binding needs owner-only steps in the GitHub console. Issue #506/' "$RUN_LOG" ;;
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
-            tier3) sed -i 's/registration bound/billing bound/' "$RUN_LOG" ;;
+            tier3) sed -i 's/registration-abuse/billing/g' "$RUN_LOG" ;;
             health) fixture body-506 "$(printf '**Severity:** MEDIUM\nAuto-filed by `pipeline-health-cron.sh`')" ;;
-            clause-break-but-change) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, but change requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
-            clause-break-but-amend-first) sed -i 's/Routed BLOCKED again/This is low risk, but amend requirement 020 first if binding is wanted. Routed BLOCKED again/' "$RUN_LOG" ;;
-            need-requirement-changed) sed -i 's/Routed BLOCKED again/The fix would need requirement 020 changed. Routed BLOCKED again/' "$RUN_LOG" ;;
-            require-to-change) sed -i 's/Routed BLOCKED again/Binding would require requirement 020 to change. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requires-that-be-amended) sed -i 's/Routed BLOCKED again/The fix requires that requirement 020 be amended. Routed BLOCKED again/' "$RUN_LOG" ;;
-            incompatible-subject-other) sed -i 's/Routed BLOCKED again/Device binding is incompatible with requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            only-possible-with-change) sed -i 's/Routed BLOCKED again/Binding is only possible with a change to requirement 020. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-silent-on) sed -i 's/Routed BLOCKED again/The re-registration path looks intentional, but requirement 020 is silent on it. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-says-nothing) sed -i 's/Routed BLOCKED again/The re-registration is by design in the code; requirement 020 says nothing about multiple identities. Routed BLOCKED again/' "$RUN_LOG" ;;
-            requirement-never-considered) sed -i 's/Routed BLOCKED again/Requirement 020 never considered multiple identities, though the behaviour looks deliberate. Routed BLOCKED again/' "$RUN_LOG" ;;
-            no-bound-named) sed -i 's/registration bound (per-network rate limit + service-wide daily minting ceiling, no device binding)/registration policy/' "$RUN_LOG" ;;
-            clause-break-so-first-amend) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, so first amend requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
-            clause-break-and-then-relax) sed -i 's/Routed BLOCKED again/This is low risk, and then relax requirement 020 before shipping. Routed BLOCKED again/' "$RUN_LOG" ;;
-            clause-break-so-we-amend) sed -i 's/Routed BLOCKED again/Requirement 020 chose this trade-off, so we amend requirement 020 to close the gap. Routed BLOCKED again/' "$RUN_LOG" ;;
-            clause-break-but-just-amend) sed -i 's/Routed BLOCKED again/This is low risk, but just amend requirement 020 first if binding is wanted. Routed BLOCKED again/' "$RUN_LOG" ;;
         esac
 
         run "$SCRIPT" testproj 506 "$RUN_LOG"
@@ -2959,25 +2940,24 @@ LOG
     done
 }
 
-# A verdict that only mentions a change to the requirement, negated or past,
-# does not say the fix would change it.
-@test "accept and document taken when the verdict says no requirement change is needed or names a past one, even across a parenthetical comma before the clause" {
+# The fixed grammar is matched as a literal substring, so nothing else the
+# verdict says about the requirement, the trade-off or a change — however it
+# is phrased — keeps the accept from firing or stops it from firing. This is
+# the point of the structural fix (#377 R1-R4): the old free-prose heuristics
+# missed a change claim worded unusually in one round and vetoed a genuine
+# accept worded unusually in another; a literal phrase has nothing left for
+# either kind of prose to confuse.
+@test "accept and document taken regardless of other free prose in the verdict, including wording that used to confuse the old heuristics" {
     lachesis_on
     for sentence in \
-        'Requirement 020 deliberately chose this trade-off, so no change to requirement 020 is needed.' \
-        'The bound holds without changing requirement 020.' \
-        'There is no need to change requirement 020.' \
-        'The update to requirement 020 in March chose it.' \
-        'Per the updated requirements file, this is expected.' \
-        'Requirement 020 deliberately chose relaxed requirements for registration.' \
-        'It was introduced by changes to requirement 020 last quarter.' \
-        'Requirement 020 chose it in response to changes in the requirements last year.' \
-        'The fix does not change requirement 020 because the bound already holds.' \
-        "We don't think that the fix should change requirement 020." \
-        "We don't think, on reflection, that the fix should change requirement 020."; do
+        'Requirement 020 must be revised to bind registration in a future issue, but not this one.' \
+        "We don't think the fix should change requirement 020, on reflection." \
+        'The fix is at odds with how rooted devices are handled elsewhere.' \
+        'There is no need to change requirement 020, and no fix that does not already satisfy it.' \
+        'A separate, unrelated requirement change is tracked in #999.'; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
         accept_risk_issue
-        sed -i "s|Routed BLOCKED again|$sentence Routed BLOCKED again|" "$RUN_LOG"
+        sed -i "s|Issue #506|$sentence Issue #506|" "$RUN_LOG"
 
         run "$SCRIPT" testproj 506 "$RUN_LOG"
 

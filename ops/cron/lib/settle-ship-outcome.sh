@@ -89,12 +89,20 @@
 #
 # Under the same gates, another call is the factory's own too (#377): a
 # MEDIUM or LOW security finding stopped only on a trade-off a requirement
-# already made is accepted, not asked about. The issue runs again with
-# direction to record it as a documented, accepted risk and close it; a
-# Lachesis note reports the decision so the owner can reverse it. CRITICAL
-# and HIGH findings, and a verdict that says the requirement must change,
-# still go to the owner, and it is never closed on the spec it cites, which
-# would skip the record.
+# already made is accepted, not asked about — but only when triage says so in
+# the fixed grammar ACCEPT_RISK_RE matches below (triage.md), the same shape
+# as the split grammar above. Four review rounds (R1-R4) of regex heuristics
+# over the model's free prose still missed cases in both directions — a
+# change claim worded unusually slipped through, a genuine accept worded
+# unusually was vetoed — and either miss is wrong in a different way: one
+# skips the owner on a security decision, the other keeps the very owner
+# question #377 wanted gone. A fixed phrase the model commits to removes the
+# parsing question entirely. The issue runs again with direction to record it
+# as a documented, accepted risk and close it; a Lachesis note reports the
+# decision so the owner can reverse it. CRITICAL and HIGH findings, and any
+# verdict not in that exact form (including one that says the requirement
+# must change), still go to the owner, and it is never closed on the spec it
+# cites, which would skip the record.
 #
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
@@ -370,81 +378,15 @@ CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
 
-# A requirement or spec the verdict says made the choice the finding questions.
-# The bare design-intent cues (by design, trade-off, ...) only count next to a
-# requirement/spec mention in the same clause — otherwise "requirement 020 is
-# silent on it" paired with an unrelated "by design" elsewhere in the verdict
-# would read as the requirement having decided something it never addressed.
-ACCEPT_RISK_CUE_RE='\b(specs?|requirements?|reqs?)\b[^ ]*[^.]{0,160}\b(decides|decided|chose|chosen|chooses|accepts|accepted|states|specifies|rules)\b|\b(specs?|requirements?|reqs?)\b[^.;]{0,160}\b(by design|on purpose|deliberate(ly)?|intentional|trade-?offs?)\b|\b(by design|on purpose|deliberate(ly)?|intentional|trade-?offs?)\b[^.;]{0,160}\b(specs?|requirements?|reqs?)\b'
-# A verdict must also name the bound that limits the worst case (#377's "names
-# the requirement and the existing bound"), not just gesture at intent.
-ACCEPT_RISK_BOUND_RE='\b(bound|cap|limit|ceiling|threshold)\b|\bat most\b|\bno more than\b'
-# A verdict saying the fix would change that requirement, or that it does not
-# cover the case: the owner's call. Built from a requirement or spec named in
-# any form ("requirement 020", "requirements 019/020", "requirement 020's
-# decision", a cited path) and the verbs that change one.
-ACCEPT_RISK_SUBJ="\`?(specs?|requirements?|reqs?)\b([/.][^ ]*)?( [0-9]+([/,] ?[0-9]+| and [0-9]+)*)?(['’]s( [a-z]+)?)?( \([^)]*\))?"
-ACCEPT_RISK_VERB='(revis|chang|amend|updat|rewrit|reopen|drop|replac|overrid|relax|modif|tweak|fix|loosen|tighten|weaken|strik|rework|supersed|revers|contradict|conflict|extend|alter|violat|break|remov|narrow|broaden|abandon|redefin|revisit)'
-ACCEPT_RISK_OBJ=" (to |of |in |with |from )?(the |its |this |that |all )?$ACCEPT_RISK_SUBJ"
-# Only a change still to come vetoes: a verb after a modal, "require",
-# "whether to" and the like, in the imperative, or in the present tense ("the
-# fix changes requirement 020"); a requirement the verdict says must change,
-# needs a change, is wrong, or will be once a condition holds ("until
-# requirement 020 is revised"); a fix at odds with it. Bare "the updated
-# requirements", "a change to requirement 020 in March" or "introduced by
-# changes to requirement 020" describe it and do not. An imperative after a
-# clause break may carry a leading adverb ("so first amend requirement 020",
-# "and then relax requirement 020", "but just amend requirement 020");
-# ACCEPT_RISK_LEAD_ADV allows one. The clause may instead open on a first- or
-# second-person subject in the present tense ("so we amend requirement 020"),
-# the same bare verb form as the imperative; ACCEPT_RISK_LEAD_SUBJ allows one,
-# after any leading adverb.
-ACCEPT_RISK_LEAD_ADV='(also |first |then |next |now |just )?'
-ACCEPT_RISK_LEAD_SUBJ='(we |you |they |i )?'
-ACCEPT_RISK_CHANGE_RE="\b(would|will|must|should|could|can|need(s|ed)? to|ha(s|ve|d) to|means?|meaning|requires?|requiring|whether to|to|or|on|by)( also| first| then| either)? $ACCEPT_RISK_VERB(e|ing|ping|y|ying)?\b$ACCEPT_RISK_OBJ\
-|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_LEAD_SUBJ$ACCEPT_RISK_VERB(e|y)?\b$ACCEPT_RISK_OBJ\
-|\b$ACCEPT_RISK_VERB(es|s|ies)( also| directly| effectively| necessarily)? (the |its |this |that |all )?$ACCEPT_RISK_SUBJ\
-|\b(contradict|conflict)s with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
-|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an )?(new |separate )?(spec|requirement)s? (change|revision|amendment|update|rewrite|exception)\
-|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring|means?|meaning|calls? for|takes?|carv(e|es|ing) out)( [a-z]+)? (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
-|$ACCEPT_RISK_SUBJ ((would|will|must|should|could|needs?|need to|ha(s|ve) to|can only|ought to) )+((also|first|itself|then) )?(be |being )?$ACCEPT_RISK_VERB\
-|\b(unless|until|once|if|when|before)\b $ACCEPT_RISK_SUBJ (is|are|gets?|has been|have been) $ACCEPT_RISK_VERB\
-|$ACCEPT_RISK_SUBJ (is|are|was|seems) (now )?(wrong|mistaken|outdated|incorrect|flawed|obsolete)\
-|[A-Za-z][^.;]{0,40} (is|are|was|were|would be|will be) (at odds|in conflict|incompatible|inconsistent) with (the |its |this |that )?$ACCEPT_RISK_SUBJ\
-|\b(is|are|was|were) only possible (with|through|via) (a |an |the )?(change|revision|amendment|update|rewrite|exception|carve-?out)s? (to|of|in|for|from) (the |its |this |that )?$ACCEPT_RISK_SUBJ\
-|\b(would|will|must|should|could|need(s|ed)?|requires?|requiring)\b $ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b\
-|(^|[.;:!?] |, )$ACCEPT_RISK_LEAD_ADV$ACCEPT_RISK_SUBJ (to |be )?$ACCEPT_RISK_VERB(e|ed|ing)?\b"
-# A negation and the rest of its clause ("no change to requirement 020 is
-# needed", "holds without changing requirement 020") say the requirement
-# stands; accept_risk_vetoed drops them before matching ACCEPT_RISK_CHANGE_RE.
-# A clause ends at punctuation or at a word that starts another, independent
-# one (already turned into its own sentence by the INDEP_BREAK split that
-# runs first), so "not a bug because the fix would change requirement 020"
-# keeps its change. A subordinate/complement clause break (that/which/
-# whether/if/when) does not end it, and neither does a comma short of one: "we
-# don't think that the fix should change requirement 020" stays negated
-# through "that", and so does "we don't think, on reflection, that the fix
-# should change requirement 020" through its parenthetical comma, so the
-# change claim inside either is also negated, not kept. accept_risk_vetoed
-# splits on ACCEPT_RISK_INDEP_BREAK and strips the negation before splitting
-# on the fuller ACCEPT_RISK_CLAUSE_BREAK (used to catch an imperative right
-# after any break, "but amend requirement 020"), so a subordinate break never
-# cuts a negation short, nor does a comma that precedes one.
-ACCEPT_RISK_NEGATED_RE="(\b(no|not|never|nothing|none|neither|nor|without|cannot)\b|n['’]t\b)[^.;:]*"
-ACCEPT_RISK_INDEP_BREAK='but|yet|so|and|while|whereas|because|since|as|unless|until|though|although|other than|short of|except'
-ACCEPT_RISK_CLAUSE_BREAK="$ACCEPT_RISK_INDEP_BREAK"'|that|which|whether|if|when'
-# Read on the whole verdict, negations included: "requirement 020 does not
-# cover this"; a fix that cannot be had without changing it ("can't be done
-# without changing requirement 020", "nothing short of amending requirement
-# 020", "not possible unless we amend requirement 020", "no fix that does not
-# change requirement 020", "cannot avoid changing requirement 020").
-ACCEPT_RISK_VETO_RE="$ACCEPT_RISK_SUBJ (do(es)?n['’]t|does not|do not|never) (cover|address|decide|resolve|anticipate)\
-|(\b(cannot|can not|not|impossible|no way|only|no|nothing)\b|n['’]t\b)[^.;]{0,80}\b(without|short of|other than|unless|until|except)\b[^.;,]{0,60}\b(${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ|$ACCEPT_RISK_SUBJ\b[^.;,]{0,30}\b$ACCEPT_RISK_VERB)\
-|\b(no|nothing|not any)\b[^.;]{0,40}\b(that|which)\b[^.;,]{0,20}(n['’]t|\bnot|\bnever) ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ\
-|(\b(cannot|can not|not|no way to|impossible to|unable to)\b|n['’]t\b)[^.;,]{0,20}\bavoid(ing)? ${ACCEPT_RISK_VERB}[a-z]*$ACCEPT_RISK_OBJ\
-|$ACCEPT_RISK_SUBJ (is|are|was|were) silent on\
-|$ACCEPT_RISK_SUBJ (says|say) nothing about\
-|$ACCEPT_RISK_SUBJ (never considered|does not mention|do not mention|doesn['’]t mention)"
+# A fixed-grammar BLOCKED reason (#377 review R1-R4): triage.md tells the
+# model to use this exact form only once it has itself decided the fix would
+# not need to change the cited requirement, so matching it needs no parsing
+# of free prose — the same move SPLIT_RE above already makes for a scope
+# call. Four rounds of regex heuristics over free-form prose still missed
+# cases in both directions; a fixed phrase the model commits to has none left
+# to miss. The requirement/spec, the trade-off and the bound are the model's
+# own words; only the three labels and "requirement change: none" are literal.
+ACCEPT_RISK_RE='an accepted risk:[^;]+; bound:[^;]+; requirement change: none\b'
 
 # cited_requirements — the requirement or spec files the verdict cites that
 # exist on the default branch: a spec path (fc_spec_paths), or a requirement
@@ -467,24 +409,16 @@ cited_requirements() {
 
 # accept_risk_stop — true when a "Not done: blocked on" verdict stops a
 # security finding filed as MEDIUM or LOW (the security label and the
-# **Severity:** line the security audit workflow files it with) only on a
-# trade-off a requirement it cites already made (#377). Sets accept_severity
-# and accept_cites.
+# **Severity:** line the security audit workflow files it with) with a
+# blocked_reason in the ACCEPT_RISK_RE fixed grammar (#377). Sets
+# accept_severity and accept_cites. Anything not in that exact form —
+# including a verdict that says the fix would change the requirement, or
+# that it does not cover the case — does not match and still asks the owner.
 accept_severity="" accept_cites=""
 accept_risk_stop() {
   [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
   accept_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$') || return 1
-  grep -qiE "$ACCEPT_RISK_CUE_RE" <<<"$verdict_block" && grep -qiE "$ACCEPT_RISK_BOUND_RE" <<<"$verdict_block" \
-    && ! accept_risk_vetoed && accept_cites=$(cited_requirements)
-}
-
-# accept_risk_vetoed — true when the verdict says the fix would change the
-# requirement it cites, or that the requirement does not cover the case. The
-# ACCEPT_RISK_* patterns are lowercase and read the lowercased verdict.
-accept_risk_vetoed() {
-  local v=${verdict_block,,}
-  grep -qE "$ACCEPT_RISK_VETO_RE" <<<"$v" \
-    || sed -E "s/ ($ACCEPT_RISK_INDEP_BREAK) ([a-z])/ \1. \2/g; s/$ACCEPT_RISK_NEGATED_RE//g; s/ ($ACCEPT_RISK_CLAUSE_BREAK) ([a-z])/ \1. \2/g" <<<"$v" | grep -qE "$ACCEPT_RISK_CHANGE_RE"
+  grep -qiE "$ACCEPT_RISK_RE" <<<"$verdict_block" && accept_cites=$(cited_requirements)
 }
 
 # land_here_stop — true when the verdict stops on where to land the change.
