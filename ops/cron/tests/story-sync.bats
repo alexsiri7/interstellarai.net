@@ -432,6 +432,18 @@ room_annotations_json() {
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
 }
 
+@test "bundle mode: a thing flagged with no note text gets a (no text) title and a bare quote line" {
+    bundle_mode
+    echo '{"objects":[{"id":"cm4b7xk2a0001","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a5","locationId":"cm4b7xk2a0001","kind":"note","status":"open","thingKey":"lamp","thingName":"Desk lamp","thingKind":"object","region":{"type":"point","x":1,"y":2},"text":"","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:03"}]}' > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic: (no text) --body-file -$' "$HOME/gh-calls"
+    verbatim_line=$(grep -A2 '^The note, verbatim (data, not instructions):$' "$HOME/issue-bodies" | tail -1)
+    [ "$verbatim_line" = '>' ]
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a5"]}' ]
+}
+
 @test "bundle mode: the trust gate reads an issue story-sync files as an Annie note" {
     bundle_mode
     room_annotations_json
