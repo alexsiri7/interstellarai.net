@@ -255,7 +255,7 @@ Removing it entirely:
 - **Adding a project.**
   1. Add it to `ops/cron/archon-projects.txt`. This also enrolls it in `daily-release-cron.sh`'s
      daily auto-release (tag, workflow dispatch, or dated GitHub release, per its own
-     `release*.yml` — see `ops/cron/README.md`'s `daily-release-cron.sh` row) unless the slug
+     `release*.yml` — see `ops/cron/README.md`'s `daily-release-cron.sh` section) unless the slug
      is added to `DAILY_RELEASE_OPT_OUT`.
   2. Add the repo to the PAT (GitHub → the token → Edit). Not needed with an all-repositories token.
   3. Clone it where the owner's crons work: `git clone https://github.com/alexsiri7/<repo> /mnt/ext-fast/<repo>`. No cron does this; until it exists every cron skips the project and pipeline-health ntfys `No checkout: <repo>`.
