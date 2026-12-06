@@ -8,6 +8,8 @@
 //
 // Allowlist is baked in — clients cannot submit to arbitrary repos.
 
+import { buildIssue, type FeedbackBody } from "./issue";
+
 interface Env {
   FEEDBACK_TOKEN: string;
 }
@@ -26,18 +28,6 @@ const LABEL_MAP: Record<string, string> = {
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 10_000;
 
-interface FeedbackBody {
-  repo: string;
-  type: "bug" | "feature" | "other";
-  message: string;
-  screenshot?: string;
-  context?: {
-    appVersion?: string;
-    device?: string;
-    os?: string;
-  };
-}
-
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -50,10 +40,6 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json", ...CORS },
   });
-}
-
-function escapeMd(s: string): string {
-  return s.replace(/[<>`]/g, (c) => `\\${c}`);
 }
 
 async function getRepoId(token: string, repo: string): Promise<string> {
@@ -141,25 +127,7 @@ export default {
       }
     }
 
-    const msg = body.message.trim();
-    const parts: string[] = [msg];
-    if (screenshotUrl) {
-      parts.push("", "### Screenshot", `![screenshot](${screenshotUrl})`);
-    }
-    if (body.context) {
-      const ctx: string[] = [];
-      if (body.context.appVersion)
-        ctx.push(`**App version:** ${escapeMd(body.context.appVersion)}`);
-      if (body.context.os) ctx.push(`**OS:** ${escapeMd(body.context.os)}`);
-      if (body.context.device)
-        ctx.push(`**Device:** ${escapeMd(body.context.device)}`);
-      if (ctx.length) parts.push("", "---", "### Context", ...ctx);
-    }
-
-    const typePrefix =
-      body.type === "bug" ? "Bug: " : body.type === "feature" ? "Feature: " : "";
-    const titleSnippet = msg.split("\n")[0].slice(0, 80);
-    const title = `${typePrefix}${titleSnippet}`;
+    const { title, body: issueBody } = buildIssue(body, screenshotUrl);
     const labels = [LABEL_MAP[body.type]];
 
     const issueRes = await fetch(
@@ -173,7 +141,7 @@ export default {
           "User-Agent": "feedback-worker",
           "X-GitHub-Api-Version": "2022-11-28",
         },
-        body: JSON.stringify({ title, body: parts.join("\n"), labels }),
+        body: JSON.stringify({ title, body: issueBody, labels }),
       },
     );
 
