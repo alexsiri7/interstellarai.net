@@ -529,3 +529,16 @@ EOF
     run "$SCRIPT"
     [ -f "$held" ]
 }
+
+@test "an audit in a repo missing from the project list (paused) is passed over, offered or fallback" {
+    offer '{"repo":"alexsiri7/punland","kind":"security","capability":null,"model":"claude"}'
+    history_fixture
+    grep -vxE 'filmduel|punland' "$BATS_TEST_DIRNAME/../archon-projects.txt" > "$TEST_TMP/projects.txt"
+    export ARCHON_PROJECTS_FILE="$TEST_TMP/projects.txt"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"audit of alexsiri7/punland, which is not in the factory's project list"* ]]
+    # filmduel's older due security audit is unlisted too, so reli's tests audit runs
+    grep -q ' workflow run archon-test-audit ' "$HOME/archon-calls"
+    [ "$(summary repo)" = reli ]
+}

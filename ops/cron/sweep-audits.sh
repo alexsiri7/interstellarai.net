@@ -68,6 +68,8 @@ LOG_DIR="$HOME/.archon/logs/sweep"
 # there overrides lib/claude-auth.sh's default.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/archon-projects.sh
+source "$SCRIPT_DIR/lib/archon-projects.sh"
 secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
 : "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 LOG_PREFIX="[sweep-audits]"
@@ -122,6 +124,19 @@ audit_spec() {
 audit_key() { echo "${1//\//_}-$2${3:+-${3//\//_}}"; }
 audit_held() { [ -f "$HOLD_DIR/$(audit_key "$@")" ]; }
 
+# audit_listed <owner/repo> — the repo is one of the factory's projects
+# (archon-projects.txt, or the owner's $ARCHON_PROJECTS_FILE override). An
+# unlisted repo is paused or not the factory's, so its audits are passed over
+# like held ones: issue pickup and PR maintenance already skip it, and an audit
+# there would open PRs and issues nothing else picks up.
+SWEEP_PROJECTS=()
+load_archon_projects SWEEP_PROJECTS
+audit_listed() {
+  local p name="${1##*/}"
+  for p in "${SWEEP_PROJECTS[@]}"; do [ "$p" = "$name" ] && return 0; done
+  return 1
+}
+
 # record_failure — after a failed workflow run: the second consecutive failure
 # of this audit at the same node holds it (and ends the streak, so a released
 # audit gets two runs again); any other failure starts its streak. A failure
@@ -173,6 +188,8 @@ choose_audit() {
   capability=$(jq -r '.audit.capability // ""' <<<"$offer")
   if ! audit_spec "$kind"; then
     log "Lachesis offers a $kind audit, which no workflow here runs — falling back to the oldest due one that does" >&2
+  elif ! audit_listed "$repo"; then
+    log "Lachesis offers the $kind audit of $repo, which is not in the factory's project list (paused or not the factory's) — falling back to the oldest due one in a listed repo" >&2
   elif audit_held "$repo" "$kind" "$capability"; then
     log "Lachesis offers the $kind audit of $repo, held after failing the same way twice ($HOLD_DIR/$(audit_key "$repo" "$kind" "$capability"); remove it once the cause is fixed) — falling back to the oldest due one that is not held" >&2
   else
@@ -196,6 +213,7 @@ choose_audit() {
   fi
   while IFS= read -r candidate; do
     if [ -n "$candidate" ] && audit_spec "$(jq -r .kind <<<"$candidate")" \
+        && audit_listed "$(jq -r .repo <<<"$candidate")" \
         && ! audit_held "$(jq -r .repo <<<"$candidate")" "$(jq -r .kind <<<"$candidate")" \
           "$(jq -r '.capability // ""' <<<"$candidate")"; then
       echo "$candidate"
