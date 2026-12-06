@@ -80,7 +80,9 @@ case "$1 $2" in
     "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
         [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
-    "issue list") echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
+    "issue list")
+        [ -z "${GH_LIST_FAIL_SEARCH:-}" ] || [[ " $* " != *" --search ${GH_LIST_FAIL_SEARCH} in:body "* ]] || exit 1
+        echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
     "issue create")
         body=$(cat); printf '%s\n--- end of body\n' "$body" >> "$HOME/issue-bodies"
         [ "${GH_CREATE_EXIT:-0}" -eq 0 ] || exit "$GH_CREATE_EXIT"
@@ -493,6 +495,18 @@ room_annotations_json() {
     [ "$status" -eq 1 ]
     ! grep -q '^issue create' "$HOME/gh-calls"
     [ ! -f "$HOME/mark-sent-bodies" ]
+    grep -q 'could not search alexsiri7/game for annotation a1' <<<"$output"
+}
+
+@test "bundle mode: a search failure for one annotation still files and marks its sibling" {
+    bundle_mode
+    room_annotations_json
+    export GH_LIST_FAIL_SEARCH=a1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 1 ]
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic: Make the whole room a lot darker' "$HOME/gh-calls"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a3"]}' ]
     grep -q 'could not search alexsiri7/game for annotation a1' <<<"$output"
 }
 

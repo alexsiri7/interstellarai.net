@@ -175,6 +175,19 @@ JSON
     [ "$output" = $'annie-annotation\nmusenmingle-suggestion\nmusenmingle-health' ]
 }
 
+@test "source: every bridge_source literal is a SCREEN_SOURCE_TYPES key or a named human-only source" {
+    local human_only="content-report musenmingle-contact"
+    local literals missing="" src
+    literals=$(grep -oE 'then "[a-z-]+"' <<<"$_TRUST_SOURCE_JQ" | grep -oE '"[a-z-]+"' | tr -d '"')
+    [ -n "$literals" ]
+    for src in $literals; do
+        [ -n "${SCREEN_SOURCE_TYPES[$src]:-}" ] && continue
+        [[ " $human_only " == *" $src "* ]] && continue
+        missing="$missing $src"
+    done
+    [ -z "$missing" ]
+}
+
 @test "classify: musenmingle 353's third-party link (H-URL) is a signal, and the issue is restated" {
     CLASSIFIER="$SAFE"
     run screen_issue_text musenmingle musenmingle-health "$MM_HEALTH"
