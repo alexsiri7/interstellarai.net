@@ -1,0 +1,37 @@
+---
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout
+  title="Privacy · InterStellar AI"
+  description="Privacy policy for InterStellar AI's internal tools and the OAuth apps they use, including how Google user data is accessed, stored and never shared."
+>
+  <section class="pf-hero">
+    <div class="wrap-prose">
+      <h1>Privacy</h1>
+      <p class="lede">What the internal tools behind interstellarai.net do with the data they can reach. Last updated 6 December 2026.</p>
+    </div>
+  </section>
+  <section class="adr-body">
+    <div class="wrap-prose">
+      <h2>Scope</h2>
+      <p>This policy covers the private, single-user tools that run on InterStellar AI's own machines, such as the backup job that mirrors the owner's Google Drive to local storage, and the OAuth apps registered for them (for example <code>interstellar-rclone</code>). These apps are not offered to the public: the only person who signs in to them is the owner, using their own account.</p>
+
+      <h2>Google user data</h2>
+      <ul>
+        <li><strong>What is accessed:</strong> the files in the owner's own Google Drive, through the Google Drive API, using the access the owner grants on Google's consent screen.</li>
+        <li><strong>Why:</strong> solely to keep a private backup copy of those files on hardware the owner controls.</li>
+        <li><strong>Where it goes:</strong> to disks owned by the owner. It is not uploaded to any other service, sold, shared with third parties, used for advertising, or used to train AI or machine-learning models.</li>
+        <li><strong>How long:</strong> for as long as the owner keeps the backup; deleting a file on Drive removes it from the mirror (a dated copy is kept for 30 days).</li>
+        <li><strong>Revoking access:</strong> at any time from <a href="https://myaccount.google.com/permissions">Google Account → Third-party connections</a>.</li>
+      </ul>
+      <p>The use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+      <h2>This website</h2>
+      <p>interstellarai.net is a static site. It sets no cookies, runs no analytics or tracking scripts, and collects no personal data.</p>
+
+      <h2>Contact</h2>
+      <p>Questions about this policy: open an issue at <a href="https://github.com/alexsiri7/interstellarai.net/issues">github.com/alexsiri7/interstellarai.net</a>, or use the support email shown on the app's Google consent screen.</p>
+    </div>
+  </section>
+</Layout>
