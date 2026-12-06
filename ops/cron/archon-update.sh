@@ -353,6 +353,19 @@ unnamed_failure_count() {
     echo $(( total - named ))
 }
 
+# tree_relative <root>: stdin with every "<root>/" replaced by "<tree>/", sorted.
+# A crash's identity quotes the file it failed in by absolute path, and the
+# merge and pristine trees are different checkouts (archon-update-<tag> and
+# archon-update-<tag>-pristine), so the same crash in the same file must
+# compare equal across them (v0.18.0: both sides' `archon:script` import
+# errors in .archon/workflows/sdlc/.shared/ read as "2 new").
+tree_relative() {
+    awk -v r="$1/" '
+        r != "/" { while ((i = index($0, r)) > 0) $0 = substr($0, 1, i - 1) "<tree>/" substr($0, i + length(r)) }
+        { print }
+    ' | sort
+}
+
 # unnamed_failure_packages <log>: one identity per unnamed failure — richer
 # than a bare package name, so the merge-vs-pristine regression decision
 # (comm -13, in baseline_tests) does not cancel a new crash in a package
@@ -560,7 +573,8 @@ baseline_tests() {
     before_unnamed=$(unnamed_failure_count "$pristine_log")
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
-    new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log") <(unnamed_failure_packages "$merged_log") | grep -v '^$' || true)
+    new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
+        <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
         new_unnamed_pkgs=$(printf '%s\n' "$new_unnamed" | sed -E 's/^([^:]+):.*$/\1/' | sort -u)
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log>"

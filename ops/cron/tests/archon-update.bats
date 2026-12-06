@@ -926,6 +926,26 @@ LOG
     [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' '@archon/cli test -1' '@archon/core test 2')" ]
 }
 
+@test "the same crash in the same file compares equal across the merge and pristine checkouts" {
+    load_fn tree_relative
+    load_fn unnamed_failure_packages
+    m=/x/archon-update-v0.18.0; p=/x/archon-update-v0.18.0-pristine
+    crash() {
+        printf '# Unhandled error between tests\n-------------------------------\n'
+        printf "error: Cannot find package 'archon:script' from '%s/.archon/shared/%s.ts'\n" "$1" "$2"
+    }
+    { crash "$m" issue; crash "$m" labels; } > "$T/merged.log"
+    { crash "$p" labels; crash "$p" issue; } > "$T/pristine.log"
+    [ -z "$(comm -13 <(unnamed_failure_packages "$T/pristine.log" | tree_relative "$p") \
+        <(unnamed_failure_packages "$T/merged.log" | tree_relative "$m"))" ]
+    # a crash in another file is still new
+    crash "$m" pr >> "$T/merged.log"
+    new=$(comm -13 <(unnamed_failure_packages "$T/pristine.log" | tree_relative "$p") \
+        <(unnamed_failure_packages "$T/merged.log" | tree_relative "$m"))
+    [ "$(printf '%s\n' "$new" | grep -c .)" -eq 1 ]
+    [[ "$new" == *"<tree>/.archon/shared/pr.ts"* ]]
+}
+
 @test "pristine could not be built: every current failure shown, not excused, worktree is gone" {
     publish_release 0.11.0
     export STUB_TEST_FAIL="workflowRunCommand > applies the config"
