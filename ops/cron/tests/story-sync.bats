@@ -275,6 +275,8 @@ annotations_json() {
     git -C "$ORIGIN" show story/annie-sync:web/models.json | grep -q '"models"'
     ! git -C "$ORIGIN" show story/annie-sync:manifest.json 2>/dev/null
     git -C "$ORIGIN" show story/annie-sync:story/annie/README.md > /dev/null
+    run git -C "$ORIGIN" cat-file -e story/annie-sync:story/annie/rooms.json
+    [ "$status" -ne 0 ]
     grep -q 'pr create --repo alexsiri7/game --head story/annie-sync' "$HOME/gh-calls"
     [ -s "$HOME/.archon/story-sync-state/game.sha" ]
 }
