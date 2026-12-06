@@ -131,8 +131,8 @@ select json_build_object(
 SQL
 }
 
-# export_markdown <out-dir> <image-cache> < export.json — the storage
-# credentials reach only this child, never the archon run.
+# export_markdown <out-dir> <image-cache> <rooms.json> < export.json — the
+# storage credentials reach only this child, never the archon run.
 export_markdown() {
   ANNIE_R2_ACCOUNT_ID="${ANNIE_R2_ACCOUNT_ID:-}" ANNIE_R2_ACCESS_KEY_ID="${ANNIE_R2_ACCESS_KEY_ID:-}" \
     ANNIE_R2_SECRET_ACCESS_KEY="${ANNIE_R2_SECRET_ACCESS_KEY:-}" \
@@ -162,25 +162,19 @@ mark_sent() {
   done <<<"$bodies"
 }
 
-# annotation_issues <project-id> <export.json> <ids-json> — one compact
-# {id, marker, title, body} per annotation in ids, oldest first: the issue it
-# becomes. A room is the slug of its location's name, the same id the game and
-# Annie's room editor use (lib/annie_export.py's slug(), same dedup order: by
-# LOCATION object name then id), not the location's internal cuid. The
-# marker is the body's first line, where lib/trust.sh looks for it; the note is
-# quoted line by line, so no line of it can be another annotation's marker.
+# annotation_issues <project-id> <export.json> <rooms.json> <ids-json> — one
+# compact {id, marker, title, body} per annotation in ids, oldest first: the
+# issue it becomes. A room is the slug lib/annie_export.py assigned that
+# location in the story bible it just exported (rooms.json, written next to
+# it) — the same id the game and Annie's room editor use, not the location's
+# internal cuid. Reading that map, rather than a second copy of its dedup
+# algorithm, is what keeps the two in agreement. The marker is the body's
+# first line, where lib/trust.sh looks for it; the note is quoted line by
+# line, so no line of it can be another annotation's marker.
 annotation_issues() {
   # shellcheck disable=SC2016  # jq program, not shell
-  jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$3" '
-    (.objects // [] | map(select(.type == "LOCATION")) | sort_by([((.name // "") | ascii_downcase), .id])) as $locations
-    | (reduce $locations[] as $o ({used: {}, map: {}};
-         (($o.name // "") | ascii_downcase | gsub("[^a-z0-9]+"; "-") | sub("^-+"; "") | sub("-+$"; "")) as $base0
-         | (if $base0 == "" then "untitled" else $base0 end) as $base
-         | (.used[$base] // 0) as $n
-         | (if $n == 0 then $base else ($base + "-" + (($n + 1) | tostring)) end) as $slug
-         | .used[$base] = ($n + 1)
-         | .map[$o.id] = $slug
-      )).map as $room_slugs
+  jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$4" --slurpfile rooms "$3" '
+    ($rooms[0] // {}) as $room_slugs
     | [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
     | . as $a
     | ($room_slugs[$a.locationId] // $a.locationId) as $room
@@ -212,13 +206,14 @@ annotation_issues() {
        ] | join("\n"))}' <<<"$2"
 }
 
-# file_annotation_issues <name> <owner/repo> <project-id> <export.json> <ids-json>
-# — prints the JSON array of the ids that have an issue in the repo, filing one
-# for each that has none yet; fails when any could not be filed. An id whose
-# search failed is never filed: that could open a second issue for it.
+# file_annotation_issues <name> <owner/repo> <project-id> <export.json>
+# <rooms.json> <ids-json> — prints the JSON array of the ids that have an
+# issue in the repo, filing one for each that has none yet; fails when any
+# could not be filed. An id whose search failed is never filed: that could
+# open a second issue for it.
 file_annotation_issues() {
   local name="$1" repo="$2" records record id marker title body found url failed=0 kept=()
-  if ! records=$(annotation_issues "$3" "$4" "$5"); then
+  if ! records=$(annotation_issues "$3" "$4" "$5" "$6"); then
     log "$name: could not build the issues for Annie's notes" >&2
     notify "Story sync: $name" "Could not build Annie's note issues for $repo; they stay open in Annie and are retried next run" high warning
     echo '[]'; return 1
@@ -250,13 +245,14 @@ file_annotation_issues() {
   return 1
 }
 
-# hand_over_annotations <name> <project-id> <export.json> [<owner/repo>] — the
-# export may be hours old, so only what Annie still has open now is marked.
-# With a repo (bundle mode), each is marked only once it has an issue there.
+# hand_over_annotations <name> <project-id> <export.json> <rooms.json>
+# [<owner/repo>] — the export may be hours old, so only what Annie still has
+# open now is marked. With a repo (bundle mode), each is marked only once it
+# has an issue there.
 hand_over_annotations() {
   local now ids filed=0
   if now=$(export_json "$2") && ids=$(handed_over_ids "$3" "$now"); then
-    [ -z "${4:-}" ] || ids=$(file_annotation_issues "$1" "$4" "$2" "$3" "$ids") || filed=1
+    [ -z "${5:-}" ] || ids=$(file_annotation_issues "$1" "$5" "$2" "$3" "$4" "$ids") || filed=1
     mark_sent "$2" "$ids" && return "$filed"
   fi
   log "$1: could not mark the exported annotations sent in Annie"
@@ -362,7 +358,8 @@ while read -r project repo mode _; do
   # The export dir must be readable by the user archon runs agents as.
   export_dir=$(mktemp -d "${TMPDIR:-/tmp}/story-sync-$name-XXXXXX")
   chmod 755 "$export_dir"
-  if ! json=$(export_json "$project") || ! export_markdown "$export_dir/annie" "$STATE_DIR/images/$name" <<<"$json"; then
+  if ! json=$(export_json "$project") \
+     || ! export_markdown "$export_dir/annie" "$STATE_DIR/images/$name" "$export_dir/rooms.json" <<<"$json"; then
     log "$name: could not export Annie project $project"
     notify "Story sync failed: $name" "Could not read Annie project $project" high x
     rm -rf "$export_dir"; failed=1; continue
@@ -370,7 +367,7 @@ while read -r project repo mode _; do
   chmod -R a+rX "$export_dir"
   if [ "${mode:-}" = bundle ]; then
     if sync_bundle "$name" "$project" "$repo" "$export_dir"; then
-      hand_over_annotations "$name" "$project" "$json" "$repo" || failed=1
+      hand_over_annotations "$name" "$project" "$json" "$export_dir/rooms.json" "$repo" || failed=1
     else
       failed=1
     fi
@@ -379,7 +376,7 @@ while read -r project repo mode _; do
   hash=$(cd "$export_dir/annie" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
   if [ "$(cat "$STATE_DIR/$name.sha" 2>/dev/null)" = "$hash" ]; then
     log "$name: Annie unchanged since the last sync"
-    hand_over_annotations "$name" "$project" "$json" || failed=1
+    hand_over_annotations "$name" "$project" "$json" "$export_dir/rooms.json" || failed=1
     rm -rf "$export_dir"; continue
   fi
   if ! clone=$(find_clone "$repo"); then
@@ -397,7 +394,7 @@ while read -r project repo mode _; do
     summary=$(grep -E '^(STORY_SYNC_PR|STORY_SYNC_ISSUE|STORY_SYNC_NOTHING):' "$logfile" | tr '\n' ' ')
     log "$name: done ${summary:-}"
     notify "Story synced: $name" "${summary:-archon-story-sync finished}" default books
-    hand_over_annotations "$name" "$project" "$json" || failed=1
+    hand_over_annotations "$name" "$project" "$json" "$export_dir/rooms.json" || failed=1
   else
     log "$name: archon-story-sync failed (see $logfile)"
     notify "Story sync failed: $name" "archon-story-sync failed — $logfile" high x

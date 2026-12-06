@@ -505,3 +505,25 @@ room_annotations_json() {
     [ ! -f "$HOME/mark-sent-bodies" ]
     grep -q "Could not build Annie's note issues for alexsiri7/game" "$HOME/curl-calls"
 }
+
+# Two LOCATION objects sharing a name ("The Attic" twice, tied apart only by
+# id) must still get two distinct room ids — the same dedup annie_export.py's
+# own file-naming already does for the Markdown export, read from its
+# rooms.json rather than recomputed a second way that could disagree with it.
+two_same_named_rooms_json() {
+    echo '{"objects":[{"id":"r1","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""},{"id":"r2","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a1","locationId":"r1","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"First room note.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:00"},{"id":"a2","locationId":"r2","kind":"note","status":"open","thingKey":null,"thingName":null,"region":null,"text":"Second room note.","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:01"}]}' > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+}
+
+@test "bundle mode: two same-named locations file issues under two distinct room ids" {
+    bundle_mode
+    two_same_named_rooms_json
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 2 ]
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic: First room note. --body-file -$' "$HOME/gh-calls"
+    grep -q '^issue create --repo alexsiri7/game --title Room the-attic-2: Second room note. --body-file -$' "$HOME/gh-calls"
+    grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/the-attic' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/the-attic-2' "$HOME/issue-bodies"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a2"]}' ]
+}

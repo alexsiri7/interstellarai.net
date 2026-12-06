@@ -72,14 +72,17 @@ class ExportTest(unittest.TestCase):
         self.downloads: list[str] = []
         self.storage = dict(STORAGE)
 
-    def export(self, bible: dict, out: str = "out") -> Path:
+    def export(self, bible: dict, out: str = "out", rooms: Path | None = None) -> Path:
         def download(path: str) -> bytes:
             self.downloads.append(path)
             return self.storage[path]
 
         target = self.tmp / out
+        argv = ["annie_export.py", str(target), str(self.cache)]
+        if rooms is not None:
+            argv.append(str(rooms))
         with mock.patch.object(ae, "download", download), \
-                mock.patch.object(sys, "argv", ["annie_export.py", str(target), str(self.cache)]), \
+                mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(bible))):
             ae.main()
         return target
@@ -106,6 +109,27 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(doc["items"][1]["link"], {"name": "The Yard", "slug": "location/the-yard"})
         self.assertIsNone(doc["items"][2]["link"])
         self.assertNotIn('"id"', (out / "location/the-hall.map.json").read_text())
+
+    def test_the_rooms_file_maps_each_location_to_its_deduped_room_slug(self) -> None:
+        bible = copy.deepcopy(BIBLE)
+        bible["objects"].append({"id": "hall2", "type": "LOCATION", "name": "The Hall", "description": "",
+                                  "notes": "", "role": None, "tags": ""})
+        bible["objects"].append({"id": "ist", "type": "LOCATION", "name": "İstanbul", "description": "",
+                                  "notes": "", "role": None, "tags": ""})
+        rooms = self.tmp / "rooms.json"
+        self.export(bible, rooms=rooms)
+        doc = json.loads(rooms.read_text())
+        # "The Hall" names two distinct LOCATIONs: each still gets its own room id,
+        # the same ids used for their .md file names (the-hall.md, the-hall-2.md).
+        self.assertEqual(doc["hall"], "the-hall")
+        self.assertEqual(doc["hall2"], "the-hall-2")
+        # Unicode-aware case folding, same as Python's str.lower() used elsewhere in this file.
+        self.assertEqual(doc["ist"], "i-stanbul")
+        self.assertNotIn("cat", doc)  # a CHARACTER, not a room
+
+    def test_with_no_rooms_file_argument_nothing_extra_is_written(self) -> None:
+        out = self.export(BIBLE)
+        self.assertFalse((out.parent / "rooms.json").exists())
 
     def test_review_lists_annotations_oldest_first_with_region_and_build(self) -> None:
         out = self.export(BIBLE)
