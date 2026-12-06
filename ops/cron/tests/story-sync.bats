@@ -430,6 +430,9 @@ room_annotations_json() {
     ! grep -qx -- '- \*\*Room:\*\* `The Attic`' "$HOME/issue-bodies"
     grep -q 'ANNIE_NOTE_ISSUE: https://github.com/alexsiri7/game/issues/9 (annotation a1)' <<<"$output"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+    a3_body=$(awk '/^--- end of body$/{n++; next} n==1' "$HOME/issue-bodies")
+    run grep -q -- '\*\*Thing:\*\*' <<<"$a3_body"
+    [ "$status" -ne 0 ]
 }
 
 @test "bundle mode: a thing flagged with no note text gets a (no text) title and a bare quote line" {
