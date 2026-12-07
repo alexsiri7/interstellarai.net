@@ -926,6 +926,18 @@ LOG
     [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' '@archon/cli test -1' '@archon/core test 2')" ]
 }
 
+@test "expected_group_counts moves only packages the pristine log ran" {
+    load_fn group_counts
+    load_fn expected_group_counts
+    fork_test_delta() { echo "@archon/core test 1"; }
+    printf '@archon/cli test: ◀ @archon/cli a.test.ts 0.1s\n' > "$T/pristine.log"
+    [ "$(expected_group_counts "$T/pristine.log" /unused vX)" = "@archon/cli test 1" ]
+    : > "$T/scripts.log"
+    [ -z "$(expected_group_counts "$T/scripts.log" /unused vX)" ]
+    printf '@archon/core test: ◀ @archon/core b.test.ts 0.1s\n' >> "$T/pristine.log"
+    [ "$(expected_group_counts "$T/pristine.log" /unused vX)" = "$(printf '%s\n' '@archon/cli test 1' '@archon/core test 2')" ]
+}
+
 @test "the same crash in the same file compares equal across the merge and pristine checkouts" {
     load_fn tree_relative
     load_fn unnamed_failure_packages
