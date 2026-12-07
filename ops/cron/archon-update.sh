@@ -492,17 +492,17 @@ fork_test_delta() {
 
 # expected_group_counts <pristine_log> <worktree> <tag>: group_counts of the
 # pristine run, each package moved by fork_test_delta — what the merge must
-# match. Sorted like group_counts.
+# match. Sorted like group_counts. Only packages the pristine log ran are
+# moved: the test-scripts step's log has no package groups at all, so a fork
+# test file under packages/ must not invent one there (v0.18.0: "@archon/core
+# test 1" expected from scripts/, "1 new").
 expected_group_counts() {
     {
         group_counts "$1" | sed 's/^/G /'
         fork_test_delta "$2" "$3" | sed 's/^/D /'
     } | awk '
         { key = $2 " " $3; if ($1 == "G") g[key] = $4; else d[key] += $4 }
-        END {
-            for (k in g) print k, g[k] + d[k]
-            for (k in d) if (!(k in g) && d[k] > 0) print k, d[k]
-        }
+        END { for (k in g) print k, g[k] + d[k] }
     ' | sort
 }
 
