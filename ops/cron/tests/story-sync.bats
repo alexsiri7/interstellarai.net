@@ -419,6 +419,7 @@ room_annotations_json() {
     grep -qx '> Remove this.' "$HOME/issue-bodies"
     grep -qx '> It blocks the window.' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Thing:\*\* `lamp` — Desk lamp (object)' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Region:\*\* `{"type":"point","x":1,"y":2}` (screenshot pixels)' "$HOME/issue-bodies"
     grep -qx -- '- \*\*Snapshot:\*\* build `b7`, sha256 `ff`' "$HOME/issue-bodies"
     grep -qx -- '- \*\*In Annie:\*\* https://annie.interstellarai.net/project/proj1/rooms/the-attic' "$HOME/issue-bodies"
     grep -q "Annie's room editor" "$HOME/issue-bodies"
