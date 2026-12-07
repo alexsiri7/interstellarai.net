@@ -162,6 +162,18 @@ REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-b
 # The plugins the bundled workflows need, installed at the engine's tag: from
 # v0.14.0 the engine reaches GitHub only through forge-github (#339).
 REQUIRED_PLUGINS="${ARCHON_UPDATE_REQUIRED_PLUGINS-coleam00/Archon/plugins/forge-github}"
+# Required workflows upstream retired, with what replaces each for the factory:
+# v0.15.0 folded archon-ship-block into archon-ship (lib/ship-workflow.sh picks
+# whichever the engine ships) and replaced archon-forge-check with the
+# `archon forge check` command (forge_ready). One of these missing under the new
+# engine is no regression when the new tree no longer ships it.
+RETIRED_WORKFLOWS="${ARCHON_UPDATE_RETIRED_WORKFLOWS-archon-ship-block archon-forge-check}"
+# The provider the factory's runs default to (archon-user install.sh writes
+# DEFAULT_AI_ASSISTANT=claude for the archon user). Validation runs with it, as
+# the factory does: without it every workflow that names no provider errors
+# "No default provider" under both engines, and a release's new workflows
+# read as regressions (v0.18.0's archon-build, archon-build-pick).
+VALIDATE_DEFAULT_ASSISTANT="${ARCHON_UPDATE_DEFAULT_ASSISTANT-claude}"
 SMOKE_DIR="${ARCHON_UPDATE_SMOKE_DIR:-$PROJECT_ROOT/interstellarai.net}"
 SMOKE_TIMEOUT="${ARCHON_UPDATE_SMOKE_TIMEOUT:-300}"
 ARCHON_USER_HOME="${ARCHON_HOME_DIR:-/mnt/ext-fast/archon-home}"
@@ -648,7 +660,7 @@ validate_errors() {
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do cli+=("$1"); shift; done
     shift
     local dir="$1" out
-    out=$(cd "$dir" && LOG_LEVEL=silent "${cli[@]}" validate workflows --cwd "$dir" 2>&1)
+    out=$(cd "$dir" && DEFAULT_AI_ASSISTANT="$VALIDATE_DEFAULT_ASSISTANT" LOG_LEVEL=silent "${cli[@]}" validate workflows --cwd "$dir" 2>&1)
     printf '%s\n' "$out" | grep -q '^Results: ' || { echo '!no-results'; printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /' >&2; }
     # Presence: a required workflow this CLI does not list at all, as
     # "!missing:<name>". Compared before/after like the errors, so one missing
@@ -661,6 +673,24 @@ validate_errors() {
             printf '%s\n' "$listed" | grep -qxF -- "$w" || echo "!missing:$w"
         done
     } | LC_ALL=C sort -u
+}
+
+# retired_ok <tree>: stdin's validation regressions without "!missing:<name>"
+# for a RETIRED_WORKFLOWS name <tree> no longer ships (no <name>.yaml under
+# its .archon/workflows): the factory already uses its replacement.
+retired_ok() {
+    local tree="$1" line w
+    while IFS= read -r line; do
+        case "$line" in
+            '!missing:'*)
+                w="${line#!missing:}"
+                if [[ " $RETIRED_WORKFLOWS " == *" $w "* ]] \
+                        && [ -z "$(find "$tree/.archon/workflows" -name "$w.yaml" -print -quit 2>/dev/null)" ]; then
+                    continue
+                fi ;;
+        esac
+        printf '%s\n' "$line"
+    done
 }
 
 validate_dirs() {
@@ -748,10 +778,24 @@ ensure_plugins() {
 # launch gets. ARCHON_QUOTA_OVERRIDE: it spends no Claude tokens, so a quota
 # hold must not fail a good engine.
 forge_ready() {
+    local how
     ensure_plugins "$1" || return 1
-    run_step smoke-forge "$SMOKE_DIR" env ARCHON_QUOTA_OVERRIDE=1 timeout "$SMOKE_TIMEOUT" \
-        archon workflow run archon-forge-check --cwd "$SMOKE_DIR" "archon-update $1: forge smoke check" || return 1
-    log "forge: $REQUIRED_PLUGINS at $1 and archon-forge-check in $SMOKE_DIR passed"
+    if [ -n "$(find "$LIVE_DIR/.archon/workflows" -name archon-forge-check.yaml -print -quit 2>/dev/null)" ]; then
+        how=archon-forge-check
+        run_step smoke-forge "$SMOKE_DIR" env ARCHON_QUOTA_OVERRIDE=1 timeout "$SMOKE_TIMEOUT" \
+            archon workflow run archon-forge-check --cwd "$SMOKE_DIR" "archon-update $1: forge smoke check" || return 1
+    else
+        # v0.15+: the check is a command. Under ARCHON_RUN_AS=archon `archon` is the
+        # shim, and the wrapper's forge-check verb holds the request.
+        how="archon forge check"
+        if runas_archon; then
+            run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge-check --cwd "$SMOKE_DIR" || return 1
+        else
+            run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge check --json \
+                --data '{"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}' || return 1
+        fi
+    fi
+    log "forge: $REQUIRED_PLUGINS at $1 and $how in $SMOKE_DIR passed"
 }
 
 # ---------------------------------------------------------------------------
@@ -962,7 +1006,7 @@ while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     before=$(validate_errors "${live_cli[@]}" -- "$dir" 2>/dev/null)
     after=$(validate_errors "${new_cli[@]}" -- "$dir")
-    newly=$(comm -13 <(printf '%s\n' "$before" | sort -u) <(printf '%s\n' "$after" | sort -u) | grep -v '^$' || true)
+    newly=$(comm -13 <(printf '%s\n' "$before" | sort -u) <(printf '%s\n' "$after" | sort -u) | grep -v '^$' | retired_ok "$WORKTREE" || true)
     log "validate $dir: errors before [$(printf '%s' "$before" | tr '\n' ' ')] after [$(printf '%s' "$after" | tr '\n' ' ')]"
     [ -n "$newly" ] && regressions="$regressions$dir: $(printf '%s' "$newly" | tr '\n' ' ')"$'\n'
 done < <(validate_dirs; echo "$WORKTREE")

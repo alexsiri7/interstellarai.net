@@ -287,6 +287,12 @@ case "$*" in
             echo "forge-check: github.com/alexsiri7/reli: forge metadata failed: no forge plugin claims github.com" >&2; exit 1
         fi
         echo "forge-check: ok"; exit 0 ;;
+    "forge check --json --data "*)
+        echo "$*" >> "$ARCHON_ARGV"
+        if [ "$(cat "$ARCHON_LIVE_DIR/VERSION")" = "$STUB_FORGE_FAIL_VERSION" ]; then
+            echo '{"ok":false,"error":"no forge plugin claims github.com"}'; exit 1
+        fi
+        echo '{"ok":true}'; exit 0 ;;
 esac
 echo "archon stub: unexpected $*" >&2; exit 2
 STUB
@@ -343,6 +349,8 @@ build_repos() {
         printf '{\n  "name": "archon",\n  "scripts": {\n    "test": "bun --filter * --parallel test",\n    "type-check": "bun --filter * type-check",\n    "generate:bundled": "bun run scripts/generate-bundled-defaults.ts"\n  }\n}\n' > package.json
         echo "# lock v0.10.0" > bun.lock
         echo "// cli" > packages/cli/src/cli.ts
+        mkdir -p .archon/workflows/sdlc/forge-check
+        echo "name: archon-forge-check" > .archon/workflows/sdlc/forge-check/archon-forge-check.yaml
         echo "// generated 0.10.0" > packages/workflows/src/defaults/bundled-defaults.generated.ts
         echo "0.10.0" > VERSION
         git add -A && git commit -q -m "Release 0.10.0" && git tag v0.10.0
@@ -378,6 +386,7 @@ publish_release() {
         echo "# lock $v" > bun.lock
         echo "- $v" >> CHANGELOG.md
         [ "$mode" = conflict ] && echo "readme v2 ($v)" > README.md
+        [ "$mode" = retire-forge-check ] && git rm -q -r .archon/workflows/sdlc/forge-check
         git add -A && git commit -q -m "Release $v" && git tag "v$v"
         git push -q origin main "v$v"
     )
@@ -1184,6 +1193,51 @@ STUB
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors before [!missing:archon-not-installed archon-smart-pr-review] after [!missing:archon-not-installed archon-smart-pr-review]"* ]]
+}
+
+@test "a retired workflow the new tree no longer ships is no regression, and the forge smoke becomes the command" {
+    publish_release 0.11.0 retire-forge-check
+    export ARCHON_UPDATE_RETIRED_WORKFLOWS=archon-architect
+    export STUB_VALIDATE_NEW_DROP=archon-architect
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(live_branch)" = "upstream-sync-0.11.0" ]
+    grep -q '^forge check --json --data {"remote":"origin","operations":\["pr.view","pr.create","pr.merge"\]}$' "$ARCHON_ARGV"
+    ! grep -q 'workflow run archon-forge-check' "$ARCHON_ARGV"
+    [[ "$output" == *"and archon forge check in $T/projects/reli passed"* ]]
+}
+
+@test "a retired workflow the new tree still ships but the new CLI does not list still fails validation" {
+    (
+        cd "$T/live"
+        mkdir -p .archon/workflows/factory
+        echo "name: archon-architect" > .archon/workflows/factory/archon-architect.yaml
+        git add -A && git commit -q -m "fork: ships archon-architect"
+        git push -q origin upstream-sync-0.10 2>/dev/null
+    )
+    publish_release 0.11.0
+    export ARCHON_UPDATE_RETIRED_WORKFLOWS=archon-architect
+    export STUB_VALIDATE_NEW_DROP=archon-architect
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "validate" ]
+    [[ "$output" == *"$T/projects/reli: !missing:archon-architect"* ]]
+    [ "$(live_branch)" = "upstream-sync-0.10" ]
+}
+
+@test "validation runs with the factory's default provider" {
+    load_fn validate_errors
+    REQUIRED_WORKFLOWS="" VALIDATE_DEFAULT_ASSISTANT=claude
+    fake_cli() {
+        echo "Results: 1 workflow"
+        if [ "${DEFAULT_AI_ASSISTANT:-}" = claude ]; then echo "  wf-a  ok"; else echo "  wf-a  ERRORS"; fi
+    }
+    run validate_errors fake_cli -- "$T"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    VALIDATE_DEFAULT_ASSISTANT=""
+    run validate_errors fake_cli -- "$T"
+    [ "$output" = "wf-a" ]
 }
 
 @test "an active archon run defers the update: nothing fetched, status deferred, last_ok untouched" {

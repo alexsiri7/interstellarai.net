@@ -36,6 +36,10 @@
 #   validate workflows|commands [name] [--cwd P] [--json]         archon CLI
 #   --version | version                                           archon CLI
 #   doctor                                                        archon doctor
+#   forge-check [--cwd P]            `archon forge check` (v0.15+) on the project's
+#                                    origin remote, for the operations delivery
+#                                    uses: pr.view, pr.create, pr.merge. Fixed
+#                                    request; nothing from the caller reaches it.
 #   claude-probe [timeout-seconds]   one real `claude -p --model haiku` request
 #   fuel-probe                       one 1-token haiku API request; writes the
 #                                    account's plan-usage.json from its rate-limit
@@ -402,6 +406,13 @@ verb_validate() {
     parse "--cwd" "--json --quiet -q" 0 1 name "$@"
     local dir; dir=$(resolve_dir "$CWD_ARG" 0)
     run_in "$dir" "$ARCHON_BIN" validate "$sub" "${OUT[@]}"
+}
+
+verb_forge_check() {
+    parse "--cwd" "" 0 0 name "$@"
+    local dir; dir=$(resolve_dir "$CWD_ARG" 0)
+    run_in "$dir" "$ARCHON_BIN" forge check --json \
+        --data '{"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}'
 }
 
 verb_claude_probe() {
@@ -815,6 +826,7 @@ case "$verb" in
                           run_in "$(first_clone)" "$ARCHON_BIN" --version ;;
     doctor)               [ "$#" -eq 0 ] || refuse "doctor takes no arguments"
                           run_in "$(first_clone)" "$ARCHON_BIN" doctor ;;
+    forge-check)          verb_forge_check "$@" ;;
     claude-probe)         verb_claude_probe "$@" ;;
     fuel-probe)           verb_fuel_probe "$@" ;;
     gh-probe)             verb_gh_probe "$@" ;;

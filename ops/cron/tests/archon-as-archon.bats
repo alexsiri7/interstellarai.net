@@ -187,6 +187,17 @@ setup() {
     [ "$status" -eq 64 ]
 }
 
+@test "forge-check runs archon forge check with the fixed request in the factory clone" {
+    run "$W" forge-check --cwd "$T/owner/filmduel"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DIR=$T/home/repos/filmduel"* ]]
+    [[ "$output" == *'ARGV: /usr/local/lib/archon-user/bin/archon forge check --json --data {"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}'* ]]
+    run "$W" forge-check --data '{"remote":"evil"}'
+    [ "$status" -eq 64 ]
+    run "$W" forge-check extra
+    [ "$status" -eq 64 ]
+}
+
 @test "--version and validate run in a factory clone" {
     run "$W" --version
     [ "$status" -eq 0 ]
