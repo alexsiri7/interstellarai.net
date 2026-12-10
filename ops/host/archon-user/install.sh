@@ -660,10 +660,20 @@ else
     run setfacl -m "u:$ARCHON_USER:--x" "$BASE"      # traverse to its home and the engine, never list
     # Default ACL: a directory created under $BASE later (a new worktree, a
     # scratch clone) inherits the deny itself, so it is covered without a
-    # re-run. It never binds archon's own trees: ACL named-user entries are
-    # not consulted for the file's owner, and the allowlisted entries already
-    # exist (they inherit nothing from a default set after them).
+    # re-run. Named-user ACL entries are not consulted for a file's owner, so
+    # this never binds an allowlisted entry archon itself owns (archon-home).
+    # An allowlisted entry archon does NOT own (the "archon" engine checkout;
+    # lost+found) would inherit a real deny entry if it were ever deleted and
+    # recreated — the loop below strips any such stray entry on every run, so
+    # a later re-run is a genuine self-heal, mirroring .tmp-root's self-heal
+    # in ops/host/install.sh.
     run setfacl -d -m "u:$ARCHON_USER:---" "$BASE"
+    for a in "${BASE_ALLOW[@]}"; do
+        e="$BASE/$a"
+        [ -e "$e" ] || continue
+        [ "$(stat -c '%U' "$e" 2>/dev/null)" = "$ARCHON_USER" ] && continue
+        run setfacl -x "u:$ARCHON_USER,d:u:$ARCHON_USER" "$e"
+    done
     n=0
     shopt -s dotglob nullglob
     for e in "$BASE"/*; do
@@ -681,7 +691,7 @@ else
         deny "$e"
     done
     shopt -u dotglob nullglob
-    done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory added later inherits the deny from the default ACL on $BASE (one created elsewhere under /home or /mnt is NOT covered — re-run this script; verify.sh flags it)"
+    done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory created later directly under $BASE inherits the deny from its default ACL (one created elsewhere under /home or /mnt, or moved/renamed into $BASE from elsewhere on the same mount, is NOT covered — re-run this script; verify.sh flags it)"
     if [ -e "$DOCKER_BIN" ]; then
         if deny "$DOCKER_BIN"; then
             done_ "$DOCKER_BIN: $ARCHON_USER may not execute it (no Docker access; the engine then skips verification-image cleanup, #367)"
