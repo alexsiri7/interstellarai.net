@@ -79,9 +79,12 @@ ship_breaker_db() {
   fi
 }
 
+# shellcheck source=lib/usage-limit.sh
+source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
+
 # A run that failed on a Claude rate limit, as a condition on its events e.
 SHIP_BREAKER_RATE_LIMITED="e.event_type IN ('node_failed', 'workflow_failed')
-  AND (e.data LIKE '%rate_limit%' OR e.data LIKE '%hit your%limit%')"
+  AND (e.data LIKE '%rate_limit%' OR e.data LIKE '$USAGE_LIMIT_LIKE')"
 
 # A run that failed because GitHub refused the factory's credential, as a
 # condition on its events e: nothing the issue can fix. 2026-11-30..12-03: the

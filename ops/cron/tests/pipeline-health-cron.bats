@@ -1552,6 +1552,8 @@ setup_progress_env() {
     STALL_MARKER="$STATE_DIR/last-stall-diagnostic-ts"
     STALL_SET="$STATE_DIR/last-stall-diagnostic-set"
     load_fn check_progress
+    # shellcheck source=../lib/usage-limit.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/usage-limit.sh"
     load_fn token_limit_error
     load_trust
     export DEADLINE_STATE_DIR="$STATE_DIR/deadlines"

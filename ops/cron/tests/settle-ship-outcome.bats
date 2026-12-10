@@ -22,7 +22,8 @@ setup() {
     # comments-json-<N> the full comment array (login, association, url) instead.
     # The #259 lookups read head (main's SHA), runs-<sha> (gh run list JSON),
     # deps-<sha> (deployments) with depstate-<id> (its latest state), and
-    # file-<path with / as _> (a file that exists). GH_COMMENT_RC fails `issue comment`.
+    # file-<path with / as _> (a file that exists), or dir-<path> (a directory's
+    # entry names, one per line). GH_COMMENT_RC fails `issue comment`.
     # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
@@ -61,6 +62,7 @@ case "$*" in
     cat "$GH_FIXTURES/deps-$sha" 2>/dev/null || echo '[]' ;;
   "api "*/contents/*)
     p=${2#*/contents/}
+    [ -e "$GH_FIXTURES/dir-${p//\//_}" ] && { jq -R '{name: .}' "$GH_FIXTURES/dir-${p//\//_}" | jq -s | jq -r "$4"; exit; }
     [ -e "$GH_FIXTURES/file-${p//\//_}" ] && echo file || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; } ;;
   "api "*/pulls/*)
     [ -e "$GH_FIXTURES/gone-${2##*/}" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
@@ -3068,6 +3070,134 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     done
 }
 
+# ── Accepting a MEDIUM/LOW security finding a requirement decided (#377) ─────
+
+# The un-reminder #506 (SEC-M2) scenario settle-ship-outcome.sh parked on,
+# 2026-11-24, restated in the fixed grammar triage.md now gives the model for
+# this call (#377 review R1-R4): the literal "an accepted risk: …; bound:
+# …; requirement change: none" phrase is matched as-is, not parsed out of
+# free prose, so nothing else the verdict says — however it phrases a
+# trade-off, a bound or a change elsewhere — affects whether this fires. Four
+# review rounds of regex heuristics over free-form prose still missed cases
+# in both directions; a fixed phrase the model commits to has none left to
+# miss.
+accept_risk_issue() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on an accepted risk: requirement 020 already decided that a Play-verified install can always register again, accepting the registration-abuse trade-off explicitly; bound: the per-network rate limit and the service-wide daily minting ceiling cap the abuse; requirement change: none. Issue #506 (alexsiri7/un-reminder) restates a registration-abuse scenario that code and requirements 019/020 confirm is an intentional design trade-off, not a bug.
+- `Impact:` an abuser can create many identities to dodge the per-user spend rule; no account data is exposed.
+- `Likelihood:` low — it takes a willing abuser working the install flow by hand, not a remote exploit.
+- `Options:` (a) accept the current registration behavior, no engineering effort, abuse remains possible (recommended); (b) tie registration to device/install identity, a day of work, excludes rooted/custom-ROM owners.
+Report: /x/triage.md
+LOG
+    fixture title-506 '[Security] SEC-M2: Multiple identities per install bypass per-user spend caps'
+    fixture body-506 "$(printf '**Severity:** MEDIUM\n\n**Location:** `worker/src/routes/register.ts:42-96`\n\n**Description:** One licensed install can register as many identities as it wants.')"
+    fixture labels-506 "$(printf 'security\narchon:in-progress')"
+    fixture dir-requirements "$(printf '001-stochastic-triggers.md\n019-per-user-spend-caps.md\n020-play-integrity-registration.md')"
+}
+
+@test "accept and document, pickup on: the real un-reminder #506 verdict is accepted and runs again, asking nothing" {
+    lachesis_on
+    accept_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "\*\*Decision (factory, [0-9-]*): accept and document.\*\* This MEDIUM security finding waits only on a trade-off \`requirements/020-play-integrity-registration.md\`, \`requirements/019-per-user-spend-caps.md\` already made" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 506 and (.text | contains("Accepted MEDIUM security finding #506 as a documented risk"))'
+    [[ "$output" == *"#506 — accepted as a documented risk"* ]]
+}
+
+@test "accept and document, pickup off: re-queued with the decision as direction" {
+    export LACHESIS_CALL_CMD="$T/no-such-lachesis"
+    accept_risk_issue
+    fixture body-506 '**Severity:** LOW'
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506 "--add-label archon:queued"
+    grep -q -- "This LOW security finding waits only on a trade-off" "$GH_ARGV"
+}
+
+# A requirement path the verdict cites in the fixed grammar would close it
+# as the spec deciding it, with no risk recorded.
+@test "accept and document wins over the spec close for a security finding" {
+    lachesis_on
+    accept_risk_issue
+    printf 'Not done: blocked on an accepted risk: requirements/020-play-integrity-registration.md:12 already decided that re-registration is allowed; bound: the daily ceiling bounds the worst case; requirement change: none.\nReport: /x\n' > "$RUN_LOG"
+    touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "trade-off \`requirements/020-play-integrity-registration.md:12\` already made" "$GH_ARGV"
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+}
+
+# cited_requirements must not cite the same requirement twice when the verdict
+# names it both as a literal path (fc_spec_paths) and by bare number.
+@test "accept and document cites a requirement once even when the verdict names it both by path and by number" {
+    lachesis_on
+    accept_risk_issue
+    touch "$T/fixtures/file-requirements_020-play-integrity-registration.md"
+    sed -i 's|Issue #506 (alexsiri7/un-reminder) restates|The file requirements/020-play-integrity-registration.md confirms this. Issue #506 (alexsiri7/un-reminder) restates|' "$RUN_LOG"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    decision=$(grep -- 'Decision (factory' "$GH_ARGV")
+    [ "$(grep -o 'requirements/020-play-integrity-registration.md' <<<"$decision" | wc -l)" -eq 1 ]
+}
+
+@test "accept and document not taken: CRITICAL or HIGH, no severity, no security label, no such requirement, the fixed grammar missing or broken, a requirement change stated instead of none, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+    lachesis_on
+    for case in critical high no-severity no-label no-requirement-file no-requirement-cited \
+        no-grammar-free-prose requirement-change-stated missing-bound-token missing-none-token \
+        owner-only-step marker tier3 health; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        accept_risk_issue
+        case "$case" in
+            critical) fixture body-506 '**Severity:** CRITICAL' ;;
+            high) fixture body-506 '**Severity:** HIGH' ;;
+            no-severity) fixture body-506 'One install can register many identities.' ;;
+            no-label) fixture labels-506 'archon:in-progress' ;;
+            no-requirement-file) fixture dir-requirements '001-stochastic-triggers.md' ;;
+            no-requirement-cited) sed -i 's/requirements\? \?0[0-9][0-9]/the design/g' "$RUN_LOG" ;;
+            # The exact prose the model used to send before triage.md gave it
+            # this grammar (#377 R1-R4): an owner question, not a decision in
+            # the fixed form, however strongly it reads as a settled trade-off.
+            no-grammar-free-prose) cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on An owner-level product decision is required: whether to accept the current registration bound or start binding registration to device/install identity, accepting the cost requirement 020 explicitly chose to avoid. Requirements 019/020 confirm this is an intentional design trade-off, not a bug, with the per-network rate limit and daily minting ceiling bounding the worst case; no requirement would need to change.
+- `Impact:` an abuser can create many identities to dodge the per-user spend rule; no account data is exposed.
+- `Likelihood:` low — it takes a willing abuser working the install flow by hand, not a remote exploit.
+- `Options:` (a) accept the current registration behavior, no engineering effort, abuse remains possible (recommended); (b) tie registration to device/install identity, a day of work, excludes rooted/custom-ROM owners.
+Report: /x/triage.md
+LOG
+                ;;
+            requirement-change-stated) sed -i 's/requirement change: none/requirement change: required/' "$RUN_LOG" ;;
+            missing-bound-token) sed -i 's/; bound:/;/' "$RUN_LOG" ;;
+            missing-none-token) sed -i 's/requirement change: none/requirement change: tbd/' "$RUN_LOG" ;;
+            owner-only-step) sed -i 's/Issue #506/Binding needs owner-only steps in the GitHub console. Issue #506/' "$RUN_LOG" ;;
+            marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
+            tier3) sed -i 's/registration-abuse/billing/g' "$RUN_LOG" ;;
+            health) fixture body-506 "$(printf '**Severity:** MEDIUM\nAuto-filed by `pipeline-health-cron.sh`')" ;;
+        esac
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'archon-settle-accept-risk')" -eq 0 ] || { echo "case $case accepted"; return 1; }
+        assert_parked 506
+        grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
 # Plan, not triage, can stop on the same call (#370's two real shapes are both
 # triage's, but planning stops in free prose too).
 @test "fix elsewhere: a plan-level stop saying the fix lives in another registered repo is tracked there" {
@@ -3409,4 +3539,51 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     [ "$(gh_calls 'issue create')" -eq 0 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     assert_untouched
+}
+
+# The fixed grammar is matched as a literal substring, so nothing else the
+# verdict says about the requirement, the trade-off or a change — however it
+# is phrased — keeps the accept from firing or stops it from firing. This is
+# the point of the structural fix (#377 R1-R4): the old free-prose heuristics
+# missed a change claim worded unusually in one round and vetoed a genuine
+# accept worded unusually in another; a literal phrase has nothing left for
+# either kind of prose to confuse.
+@test "accept and document taken regardless of other free prose in the verdict, including wording that used to confuse the old heuristics" {
+    lachesis_on
+    for sentence in \
+        'Requirement 020 must be revised to bind registration in a future issue, but not this one.' \
+        "We don't think the fix should change requirement 020, on reflection." \
+        'The fix is at odds with how rooted devices are handled elsewhere.' \
+        'There is no need to change requirement 020, and no fix that does not already satisfy it.' \
+        'A separate, unrelated requirement change is tracked in #999.'; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        accept_risk_issue
+        sed -i "s|Issue #506|$sentence Issue #506|" "$RUN_LOG"
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "$sentence: status $status"; return 1; }
+        grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV" || { echo "asked: $sentence"; return 1; }
+        assert_released 506
+    done
+}
+
+@test "accept and document whose release fails posts nothing and exits 1" {
+    accept_risk_issue
+
+    GH_EDIT_RC=1 run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+}
+
+@test "accept and document whose comment fails after a successful release exits 0, having released" {
+    lachesis_on
+    accept_risk_issue
+
+    GH_COMMENT_RC=1 run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    [[ "$output" == *"#506 — released, but could not comment the accept-and-document decision"* ]]
 }

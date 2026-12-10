@@ -250,7 +250,7 @@ With `archon`:
 - the stale-worktree trim also runs as archon over its own layout;
 - `archon-update.sh` installs the required plugins as archon with `sudo -n -u archon setpriv --no-new-privs -- env -i … archon plugin …`, outside the wrapper, which has no `plugin` verb: the same no_new_privs and fresh environment, but no fixed verb grammar, and the plugin's own code runs as archon;
 - `pr-maintenance-cron.sh` never auto-merges an interstellarai.net PR that touches `ops/**` or `.github/**`;
-- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`, unless a PR touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh` and `lib/owner-paths.sh`), adds a network host main does not name, or closes an issue only screening vetted: those wait for the owner (one comment, and the PR goes into the owner's weekly question);
+- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`, unless a PR touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh` and `lib/owner-paths.sh`), adds a network host main does not name, or closes an issue only screening vetted: those wait for the owner (one comment, and the PR goes into the owner's weekly question);
 - `ops-self-update.sh` holds any update touching `ops/**` for `ops-self-update.sh --approve` (unless every commit is the owner's pull request, or `--approve-reviewed` releases the one commit `ops-pr-review.sh` merged), and after a fast-forward that changes `ops/host/**` runs `archon-ops-promote` and `archon-user-install` itself.
 
 Setup, cutover, verification and the one-step rollback: [`../host/archon-user/README.md`](../host/archon-user/README.md).
@@ -420,6 +420,7 @@ everything, one section.
 | `lib/archon-projects.sh` | sourced by others | loads project list from `archon-projects.txt` |
 | `lib/releases.sh` | sourced by `daily-release-cron.sh`, `pipeline-health-cron.sh`, `ops/bin/pipeline-status` | which projects the daily release covers and how |
 | `lib/claude-auth.sh` | sourced by `sweep-audits.sh`, `pipeline-health-cron.sh` | checks a Claude account with a real request |
+| `lib/usage-limit.sh` | sourced by `lib/claude-auth.sh`, `lib/ship-breaker.sh`, `lib/quota-pause.sh` | the Claude usage-limit wording, declared once for every reader to match |
 | `lib/archon_run_tokens.py` | run by `sweep-audits.sh` | the tokens of a workflow's last finished run |
 | `lib/gh-factory.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `sweep-audits.sh`, `ops/bin/pipeline-status` | can the factory's GitHub identity open PRs? |
 | `lib/heartbeat.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | notices a cron that stopped ticking |
@@ -489,8 +490,9 @@ is still recurring, which is not offered as a close default either, #305), a spe
 the verdict cites that exists, or in-app feedback that names no defect (closed with
 thanks). Precedent, spec and feedback closes are vetoed on a tier-3 outcome, on a
 verdict that leaves a spec decision to the owner, on a split, a plan-level split stop,
-a stop on where to land the change (#270, below), or a stop saying the fix belongs in
-another repository (#370, below), and on a `Not done: blocked on`
+a stop on where to land the change (#270, below), a stop saying the fix belongs in
+another repository (#370, below), or a MEDIUM/LOW security finding accepted as a
+documented risk (#377, below), and on a `Not done: blocked on`
 verdict whose blocker only the owner can clear (`owner_only_blocker`, #320, above):
 closing it is itself a call the factory would make with no question asked. Every close
 settle makes carries the label `factory-closed` (created on first use) and a comment
@@ -554,7 +556,20 @@ gated here and keeps the ordinary any-`gh`-failure park. This reframe release is
 ahead of `owner_only_blocker` (#320) and the tier-3 secret question (#305): a security
 finding also blocked on an owner-only step is released on its reframe pass without that
 wording, and only carries the blocker/secret phrasing once its verdict passes the
-risk-framing gate. Issues `pipeline-health-cron.sh`
+risk-framing gate. Under the same gates, a `Not done: blocked on` verdict on a
+`security`-labelled issue whose body states `**Severity:** MEDIUM` or `LOW` (as
+`archon-security-audit` files them), with `blocked_reason` in the fixed grammar `an
+accepted risk: …; bound: …; requirement change: none` (the grammar in
+`.archon/sdlc/policy/triage.md`, #377, matched literally rather than parsed from free
+prose after four review rounds of regex heuristics still missed cases in both
+directions), is answered "accept and document": run again with direction to record the
+finding as an accepted risk in the project's security notes, citing the requirement or
+spec the verdict names (a spec path that exists, or `requirement NNN` found as
+`requirements/NNN-*.md`), and close it, with a Lachesis note so the owner can reverse
+it; it is not closed on the spec it cites, is taken once per issue
+(`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or any verdict not in that
+exact grammar (including one whose fix would change the requirement), still ask the
+owner. Issues `pipeline-health-cron.sh`
 filed (their body carries the "Auto-filed by `pipeline-health-cron.sh`" line) are never
 closed on the refs their verdict names, since the PR such a verdict names is usually
 what broke CI or the deploy; they close only when the alert resolved itself (main's push
@@ -953,7 +968,17 @@ else runs on push to main, else wants a `workflow_dispatch` run, else neither) a
 failing account gets one ntfy per day and one open `human-needed` issue on
 interstellarai.net (`Claude account auth failing: <dir>`, with the `claude auth login`
 command), commented on once a day while it keeps failing and closed by the first passing
-probe. State in `~/.archon/pipeline-health-state/claude-auth/` (`CLAUDE_AUTH_STATE_DIR`)
+probe. A probe refused for a usage limit (`lib/usage-limit.sh`) is logged and counts as
+unusable, with no ntfy and no issue: logging in again cannot lift it. State in
+`~/.archon/pipeline-health-state/claude-auth/` (`CLAUDE_AUTH_STATE_DIR`)
+
+### `lib/usage-limit.sh`
+
+`USAGE_LIMIT_LIKE`, the wording of a Claude usage limit (`hit your … limit`) as a SQL
+LIKE pattern, and `usage_limited <text>`; the one declaration the run-DB queries in
+`lib/ship-breaker.sh` and `lib/quota-pause.sh`, the claude-auth probe above and
+pipeline-health's `token_limit_error` all match, so a wording change reaches every
+reader at once
 
 ### `lib/archon_run_tokens.py`
 
