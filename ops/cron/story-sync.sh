@@ -53,7 +53,9 @@ source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/throttle.sh
 source "$SCRIPT_DIR/lib/throttle.sh"
 should_tick "story-sync" || exit 0
-runas_may_launch "story-sync" || exit 0
+# A run-as drain (the archon-user cutover, or safe-reboot's lameduck before a reboot) gates only
+# the archon launch of an LLM sync, below, as the quota hold does: a bundle-mode sync starts no
+# archon run, so a drain must not stop a game's content reaching its repo.
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
 # shellcheck source=lib/quota-pause.sh
@@ -384,7 +386,7 @@ while read -r project repo mode _; do
     notify "Story sync: $name" "No local clone of $repo" high warning
     rm -rf "$export_dir"; failed=1; continue
   fi
-  if ! quota_may_launch "story-sync"; then
+  if ! runas_may_launch "story-sync" || ! quota_may_launch "story-sync"; then
     rm -rf "$export_dir"; continue
   fi
   logfile="$LOG_DIR/$name-$(date +%Y%m%d-%H%M).log"

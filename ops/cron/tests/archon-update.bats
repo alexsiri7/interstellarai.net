@@ -287,6 +287,12 @@ case "$*" in
             echo "forge-check: github.com/alexsiri7/reli: forge metadata failed: no forge plugin claims github.com" >&2; exit 1
         fi
         echo "forge-check: ok"; exit 0 ;;
+    "forge check --json --data "*)
+        echo "$*" >> "$ARCHON_ARGV"
+        if [ "$(cat "$ARCHON_LIVE_DIR/VERSION")" = "$STUB_FORGE_FAIL_VERSION" ]; then
+            echo '{"ok":false,"error":"no forge plugin claims github.com"}'; exit 1
+        fi
+        echo '{"ok":true}'; exit 0 ;;
 esac
 echo "archon stub: unexpected $*" >&2; exit 2
 STUB
@@ -343,6 +349,8 @@ build_repos() {
         printf '{\n  "name": "archon",\n  "scripts": {\n    "test": "bun --filter * --parallel test",\n    "type-check": "bun --filter * type-check",\n    "generate:bundled": "bun run scripts/generate-bundled-defaults.ts"\n  }\n}\n' > package.json
         echo "# lock v0.10.0" > bun.lock
         echo "// cli" > packages/cli/src/cli.ts
+        mkdir -p .archon/workflows/sdlc/forge-check
+        echo "name: archon-forge-check" > .archon/workflows/sdlc/forge-check/archon-forge-check.yaml
         echo "// generated 0.10.0" > packages/workflows/src/defaults/bundled-defaults.generated.ts
         echo "0.10.0" > VERSION
         git add -A && git commit -q -m "Release 0.10.0" && git tag v0.10.0
@@ -378,6 +386,7 @@ publish_release() {
         echo "# lock $v" > bun.lock
         echo "- $v" >> CHANGELOG.md
         [ "$mode" = conflict ] && echo "readme v2 ($v)" > README.md
+        [ "$mode" = retire-forge-check ] && git rm -q -r .archon/workflows/sdlc/forge-check
         git add -A && git commit -q -m "Release $v" && git tag "v$v"
         git push -q origin main "v$v"
     )
@@ -891,6 +900,73 @@ LOG
     [ "$(live_branch)" = "upstream-sync-0.10" ]
 }
 
+@test "the fork's own added test files are the one group-count difference excused" {
+    publish_release 0.11.0
+    (
+        cd "$T/live"
+        printf '{ "name": "@archon/cli" }\n' > packages/cli/package.json
+        echo "// fork test" > packages/cli/src/fork-only.test.ts
+        git add -A && git commit -q -m "fork: a test of its own"
+        git push -q origin upstream-sync-0.10 2>/dev/null
+    )
+    export STUB_TEST_FAIL="trigger CLI durable execution > replays on both hosts"
+    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
+    export STUB_TEST_GROUPS=3
+    export STUB_TEST_GROUPS_PRISTINE=2
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q 'not every test group ran on both sides' "$GH_ARGV" 2>/dev/null
+    grep -q 'every failure also fails on pristine v0.11.0' "$T/log" 2>/dev/null || printf '%s\n' "$output" | grep -q 'every failure also fails on pristine v0.11.0'
+    [ "$(live_branch)" = "upstream-sync-0.11.0" ]
+}
+
+@test "fork_test_delta counts added minus removed test files per package, by package name" {
+    load_fn fork_test_delta
+    git init -q "$T/fd" && cd "$T/fd"
+    mkdir -p packages/core/src packages/cli/src
+    printf '{ "name": "@archon/core" }\n' > packages/core/package.json
+    printf '{ "name": "@archon/cli" }\n' > packages/cli/package.json
+    echo a > packages/cli/src/gone.test.ts; echo a > packages/cli/src/kept.ts
+    git add -A && git commit -q -m base && git tag vX
+    echo b > packages/core/src/a.test.ts; echo b > packages/core/src/b.spec.tsx
+    echo b > packages/core/src/helper.ts; git rm -q packages/cli/src/gone.test.ts
+    git add -A && git commit -q -m fork
+    run fork_test_delta "$T/fd" vX
+    [ "$(printf '%s\n' "$output" | sort)" = "$(printf '%s\n' '@archon/cli test -1' '@archon/core test 2')" ]
+}
+
+@test "expected_group_counts moves only packages the pristine log ran" {
+    load_fn group_counts
+    load_fn expected_group_counts
+    fork_test_delta() { echo "@archon/core test 1"; }
+    printf '@archon/cli test: ◀ @archon/cli a.test.ts 0.1s\n' > "$T/pristine.log"
+    [ "$(expected_group_counts "$T/pristine.log" /unused vX)" = "@archon/cli test 1" ]
+    : > "$T/scripts.log"
+    [ -z "$(expected_group_counts "$T/scripts.log" /unused vX)" ]
+    printf '@archon/core test: ◀ @archon/core b.test.ts 0.1s\n' >> "$T/pristine.log"
+    [ "$(expected_group_counts "$T/pristine.log" /unused vX)" = "$(printf '%s\n' '@archon/cli test 1' '@archon/core test 2')" ]
+}
+
+@test "the same crash in the same file compares equal across the merge and pristine checkouts" {
+    load_fn tree_relative
+    load_fn unnamed_failure_packages
+    m=/x/archon-update-v0.18.0; p=/x/archon-update-v0.18.0-pristine
+    crash() {
+        printf '# Unhandled error between tests\n-------------------------------\n'
+        printf "error: Cannot find package 'archon:script' from '%s/.archon/shared/%s.ts'\n" "$1" "$2"
+    }
+    { crash "$m" issue; crash "$m" labels; } > "$T/merged.log"
+    { crash "$p" labels; crash "$p" issue; } > "$T/pristine.log"
+    [ -z "$(comm -13 <(unnamed_failure_packages "$T/pristine.log" | tree_relative "$p") \
+        <(unnamed_failure_packages "$T/merged.log" | tree_relative "$m"))" ]
+    # a crash in another file is still new
+    crash "$m" pr >> "$T/merged.log"
+    new=$(comm -13 <(unnamed_failure_packages "$T/pristine.log" | tree_relative "$p") \
+        <(unnamed_failure_packages "$T/merged.log" | tree_relative "$m"))
+    [ "$(printf '%s\n' "$new" | grep -c .)" -eq 1 ]
+    [[ "$new" == *"<tree>/.archon/shared/pr.ts"* ]]
+}
+
 @test "pristine could not be built: every current failure shown, not excused, worktree is gone" {
     publish_release 0.11.0
     export STUB_TEST_FAIL="workflowRunCommand > applies the config"
@@ -1117,6 +1193,51 @@ STUB
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors before [!missing:archon-not-installed archon-smart-pr-review] after [!missing:archon-not-installed archon-smart-pr-review]"* ]]
+}
+
+@test "a retired workflow the new tree no longer ships is no regression, and the forge smoke becomes the command" {
+    publish_release 0.11.0 retire-forge-check
+    export ARCHON_UPDATE_RETIRED_WORKFLOWS=archon-architect
+    export STUB_VALIDATE_NEW_DROP=archon-architect
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(live_branch)" = "upstream-sync-0.11.0" ]
+    grep -q '^forge check --json --data {"remote":"origin","operations":\["pr.view","pr.create","pr.merge"\]}$' "$ARCHON_ARGV"
+    ! grep -q 'workflow run archon-forge-check' "$ARCHON_ARGV"
+    [[ "$output" == *"and archon forge check in $T/projects/reli passed"* ]]
+}
+
+@test "a retired workflow the new tree still ships but the new CLI does not list still fails validation" {
+    (
+        cd "$T/live"
+        mkdir -p .archon/workflows/factory
+        echo "name: archon-architect" > .archon/workflows/factory/archon-architect.yaml
+        git add -A && git commit -q -m "fork: ships archon-architect"
+        git push -q origin upstream-sync-0.10 2>/dev/null
+    )
+    publish_release 0.11.0
+    export ARCHON_UPDATE_RETIRED_WORKFLOWS=archon-architect
+    export STUB_VALIDATE_NEW_DROP=archon-architect
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "validate" ]
+    [[ "$output" == *"$T/projects/reli: !missing:archon-architect"* ]]
+    [ "$(live_branch)" = "upstream-sync-0.10" ]
+}
+
+@test "validation runs with the factory's default provider" {
+    load_fn validate_errors
+    REQUIRED_WORKFLOWS="" VALIDATE_DEFAULT_ASSISTANT=claude
+    fake_cli() {
+        echo "Results: 1 workflow"
+        if [ "${DEFAULT_AI_ASSISTANT:-}" = claude ]; then echo "  wf-a  ok"; else echo "  wf-a  ERRORS"; fi
+    }
+    run validate_errors fake_cli -- "$T"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    VALIDATE_DEFAULT_ASSISTANT=""
+    run validate_errors fake_cli -- "$T"
+    [ "$output" = "wf-a" ]
 }
 
 @test "an active archon run defers the update: nothing fetched, status deferred, last_ok untouched" {

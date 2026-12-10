@@ -28,6 +28,9 @@
 [ -n "${_QUOTA_PAUSE_SH:-}" ] && return 0
 _QUOTA_PAUSE_SH=1
 
+# shellcheck source=lib/usage-limit.sh
+source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
+
 QUOTA_PAUSE_FALLBACK="${QUOTA_PAUSE_FALLBACK:-7200}"
 
 # quota_reset_epoch <error-epoch> <message> — the reset the message names, as
@@ -65,7 +68,7 @@ quota_pause_until() {
     FROM remote_agent_workflow_events
     WHERE created_at > datetime('now', '-8 days')
       AND event_type IN ('node_failed', 'workflow_failed')
-      AND data LIKE '%hit your%limit%'
+      AND data LIKE '$USAGE_LIMIT_LIKE'
     ORDER BY created_at DESC LIMIT 1;" 2>/dev/null | head -n 1) || row=""
   at="${row%%$'\t'*}"; msg="${row#*$'\t'}"
   [[ "$at" =~ ^[0-9]+$ ]] || { echo 0; return 0; }
@@ -130,7 +133,7 @@ quota_pause_until_account() {
     LEFT JOIN remote_agent_workflow_runs r ON r.id = e.workflow_run_id
     WHERE e.created_at > datetime('now', '-8 days')
       AND e.event_type IN ('node_failed', 'workflow_failed')
-      AND e.data LIKE '%hit your%limit%'
+      AND e.data LIKE '$USAGE_LIMIT_LIKE'
     ORDER BY e.created_at DESC LIMIT 50;" 2>/dev/null)
   echo 0
 }

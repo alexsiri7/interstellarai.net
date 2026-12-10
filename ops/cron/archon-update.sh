@@ -162,6 +162,18 @@ REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-b
 # The plugins the bundled workflows need, installed at the engine's tag: from
 # v0.14.0 the engine reaches GitHub only through forge-github (#339).
 REQUIRED_PLUGINS="${ARCHON_UPDATE_REQUIRED_PLUGINS-coleam00/Archon/plugins/forge-github}"
+# Required workflows upstream retired, with what replaces each for the factory:
+# v0.15.0 folded archon-ship-block into archon-ship (lib/ship-workflow.sh picks
+# whichever the engine ships) and replaced archon-forge-check with the
+# `archon forge check` command (forge_ready). One of these missing under the new
+# engine is no regression when the new tree no longer ships it.
+RETIRED_WORKFLOWS="${ARCHON_UPDATE_RETIRED_WORKFLOWS-archon-ship-block archon-forge-check}"
+# The provider the factory's runs default to (archon-user install.sh writes
+# DEFAULT_AI_ASSISTANT=claude for the archon user). Validation runs with it, as
+# the factory does: without it every workflow that names no provider errors
+# "No default provider" under both engines, and a release's new workflows
+# read as regressions (v0.18.0's archon-build, archon-build-pick).
+VALIDATE_DEFAULT_ASSISTANT="${ARCHON_UPDATE_DEFAULT_ASSISTANT-claude}"
 SMOKE_DIR="${ARCHON_UPDATE_SMOKE_DIR:-$PROJECT_ROOT/interstellarai.net}"
 SMOKE_TIMEOUT="${ARCHON_UPDATE_SMOKE_TIMEOUT:-300}"
 ARCHON_USER_HOME="${ARCHON_HOME_DIR:-/mnt/ext-fast/archon-home}"
@@ -353,6 +365,19 @@ unnamed_failure_count() {
     echo $(( total - named ))
 }
 
+# tree_relative <root>: stdin with every "<root>/" replaced by "<tree>/", sorted.
+# A crash's identity quotes the file it failed in by absolute path, and the
+# merge and pristine trees are different checkouts (archon-update-<tag> and
+# archon-update-<tag>-pristine), so the same crash in the same file must
+# compare equal across them (v0.18.0: both sides' `archon:script` import
+# errors in .archon/workflows/sdlc/.shared/ read as "2 new").
+tree_relative() {
+    awk -v r="$1/" '
+        r != "/" { while ((i = index($0, r)) > 0) $0 = substr($0, 1, i - 1) "<tree>/" substr($0, i + length(r)) }
+        { print }
+    ' | sort
+}
+
 # unnamed_failure_packages <log>: one identity per unnamed failure — richer
 # than a bare package name, so the merge-vs-pristine regression decision
 # (comm -13, in baseline_tests) does not cancel a new crash in a package
@@ -458,6 +483,41 @@ crash_group_regressions() {
     ' <(crash_group_counts "$1") <(crash_group_counts "$2") | sort
 }
 
+# fork_test_delta <worktree> <tag>: per package, the test files the fork's own
+# commits add minus those they remove relative to <tag>, as "<pkg> test <n>"
+# lines in group_counts' key form (the package's package.json name, then the
+# script name). A fork that carries its own tests (credential-endpoint.test.ts
+# in @archon/core, v0.18.0) runs that many more groups than pristine; this is
+# the only difference expected_group_counts excuses.
+fork_test_delta() {
+    local wt="$1" tag="$2" dir n name
+    git -C "$wt" diff --no-renames --name-status "$tag" HEAD -- packages 2>/dev/null \
+        | awk -F'\t' '($1 == "A" || $1 == "D") && $2 ~ /^packages\/[^\/]+\/.*([._])(test|spec)[._][^\/]*$/ {
+            split($2, a, "/"); d[a[2]] += ($1 == "A") ? 1 : -1
+          }
+          END { for (k in d) if (d[k] != 0) print k, d[k] }' \
+        | while read -r dir n; do
+            name=$(jq -r '.name // empty' "$wt/packages/$dir/package.json" 2>/dev/null)
+            [ -n "$name" ] && echo "$name test $n"
+        done
+}
+
+# expected_group_counts <pristine_log> <worktree> <tag>: group_counts of the
+# pristine run, each package moved by fork_test_delta — what the merge must
+# match. Sorted like group_counts. Only packages the pristine log ran are
+# moved: the test-scripts step's log has no package groups at all, so a fork
+# test file under packages/ must not invent one there (v0.18.0: "@archon/core
+# test 1" expected from scripts/, "1 new").
+expected_group_counts() {
+    {
+        group_counts "$1" | sed 's/^/G /'
+        fork_test_delta "$2" "$3" | sed 's/^/D /'
+    } | awk '
+        { key = $2 " " $3; if ($1 == "G") g[key] = $4; else d[key] += $4 }
+        END { for (k in g) print k, g[k] + d[k] }
+    ' | sort
+}
+
 # group_counts <log>: how many test groups each package in a `--filter '*'
 # test` log ran to completion, one "<count> <package>" line per package,
 # sorted by package. Upstream's own per-package runner (package-tests.ts)
@@ -525,7 +585,8 @@ baseline_tests() {
     before_unnamed=$(unnamed_failure_count "$pristine_log")
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
-    new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log") <(unnamed_failure_packages "$merged_log") | grep -v '^$' || true)
+    new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
+        <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
         new_unnamed_pkgs=$(printf '%s\n' "$new_unnamed" | sed -E 's/^([^:]+):.*$/\1/' | sort -u)
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log>"
@@ -534,7 +595,7 @@ baseline_tests() {
     if [ -n "$new_crashed_pkgs" ]; then
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_crashed_pkgs" | tr '\n' ' ') — see $merged_log>"
     fi
-    if [ "$(group_counts "$merged_log")" != "$(group_counts "$pristine_log")" ]; then
+    if [ "$(group_counts "$merged_log")" != "$(expected_group_counts "$pristine_log" "$WORKTREE" "$TAG")" ]; then
         TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<not every test group ran on both sides — merge $merged_log vs pristine $pristine_log>"
     fi
     if [ "$step" = "test-scripts" ] && scripts_log_truncated "$merged_log"; then
@@ -599,7 +660,7 @@ validate_errors() {
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do cli+=("$1"); shift; done
     shift
     local dir="$1" out
-    out=$(cd "$dir" && LOG_LEVEL=silent "${cli[@]}" validate workflows --cwd "$dir" 2>&1)
+    out=$(cd "$dir" && DEFAULT_AI_ASSISTANT="$VALIDATE_DEFAULT_ASSISTANT" LOG_LEVEL=silent "${cli[@]}" validate workflows --cwd "$dir" 2>&1)
     printf '%s\n' "$out" | grep -q '^Results: ' || { echo '!no-results'; printf '%s\n' "$out" | tail -n 5 | sed 's/^/    /' >&2; }
     # Presence: a required workflow this CLI does not list at all, as
     # "!missing:<name>". Compared before/after like the errors, so one missing
@@ -612,6 +673,24 @@ validate_errors() {
             printf '%s\n' "$listed" | grep -qxF -- "$w" || echo "!missing:$w"
         done
     } | LC_ALL=C sort -u
+}
+
+# retired_ok <tree>: stdin's validation regressions without "!missing:<name>"
+# for a RETIRED_WORKFLOWS name <tree> no longer ships (no <name>.yaml under
+# its .archon/workflows): the factory already uses its replacement.
+retired_ok() {
+    local tree="$1" line w
+    while IFS= read -r line; do
+        case "$line" in
+            '!missing:'*)
+                w="${line#!missing:}"
+                if [[ " $RETIRED_WORKFLOWS " == *" $w "* ]] \
+                        && [ -z "$(find "$tree/.archon/workflows" -name "$w.yaml" -print -quit 2>/dev/null)" ]; then
+                    continue
+                fi ;;
+        esac
+        printf '%s\n' "$line"
+    done
 }
 
 validate_dirs() {
@@ -699,10 +778,24 @@ ensure_plugins() {
 # launch gets. ARCHON_QUOTA_OVERRIDE: it spends no Claude tokens, so a quota
 # hold must not fail a good engine.
 forge_ready() {
+    local how
     ensure_plugins "$1" || return 1
-    run_step smoke-forge "$SMOKE_DIR" env ARCHON_QUOTA_OVERRIDE=1 timeout "$SMOKE_TIMEOUT" \
-        archon workflow run archon-forge-check --cwd "$SMOKE_DIR" "archon-update $1: forge smoke check" || return 1
-    log "forge: $REQUIRED_PLUGINS at $1 and archon-forge-check in $SMOKE_DIR passed"
+    if [ -n "$(find "$LIVE_DIR/.archon/workflows" -name archon-forge-check.yaml -print -quit 2>/dev/null)" ]; then
+        how=archon-forge-check
+        run_step smoke-forge "$SMOKE_DIR" env ARCHON_QUOTA_OVERRIDE=1 timeout "$SMOKE_TIMEOUT" \
+            archon workflow run archon-forge-check --cwd "$SMOKE_DIR" "archon-update $1: forge smoke check" || return 1
+    else
+        # v0.15+: the check is a command. Under ARCHON_RUN_AS=archon `archon` is the
+        # shim, and the wrapper's forge-check verb holds the request.
+        how="archon forge check"
+        if runas_archon; then
+            run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge-check --cwd "$SMOKE_DIR" || return 1
+        else
+            run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge check --json \
+                --data '{"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}' || return 1
+        fi
+    fi
+    log "forge: $REQUIRED_PLUGINS at $1 and $how in $SMOKE_DIR passed"
 }
 
 # ---------------------------------------------------------------------------
@@ -913,7 +1006,7 @@ while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     before=$(validate_errors "${live_cli[@]}" -- "$dir" 2>/dev/null)
     after=$(validate_errors "${new_cli[@]}" -- "$dir")
-    newly=$(comm -13 <(printf '%s\n' "$before" | sort -u) <(printf '%s\n' "$after" | sort -u) | grep -v '^$' || true)
+    newly=$(comm -13 <(printf '%s\n' "$before" | sort -u) <(printf '%s\n' "$after" | sort -u) | grep -v '^$' | retired_ok "$WORKTREE" || true)
     log "validate $dir: errors before [$(printf '%s' "$before" | tr '\n' ' ')] after [$(printf '%s' "$after" | tr '\n' ' ')]"
     [ -n "$newly" ] && regressions="$regressions$dir: $(printf '%s' "$newly" | tr '\n' ' ')"$'\n'
 done < <(validate_dirs; echo "$WORKTREE")

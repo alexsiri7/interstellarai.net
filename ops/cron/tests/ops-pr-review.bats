@@ -123,7 +123,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     source "$CRON/lib/owner-paths.sh"
     source <(awk '/^ops_review_sensitive\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON/ops-pr-review.sh")
     for f in ops/host/archon-user/install.sh ops/host/sudoers-archon-cron \
-             ops/cron/lib/trust.sh ops/cron/lib/screen.sh ops/cron/lib/claude-auth.sh ops/cron/lib/secrets.sh \
+             ops/cron/lib/trust.sh ops/cron/lib/screen.sh ops/cron/lib/claude-auth.sh ops/cron/lib/usage-limit.sh ops/cron/lib/secrets.sh \
              secrets.env ops/cron/doppler-push.sh .env config/credentials.json ops/cron/crontab ops/cron/lib/run-as.sh \
              ops/cron/lib/archon-shim/archon ops/cron/archon-projects.txt \
              ops/cron/ops-pr-review.sh ops/cron/ops-self-update.sh .github/unsafe-change.yml \
