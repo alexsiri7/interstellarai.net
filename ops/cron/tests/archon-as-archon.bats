@@ -188,10 +188,18 @@ setup() {
 }
 
 @test "forge-check runs archon forge check with the fixed request in the factory clone" {
+    rm -rf "$T/home/repos/filmduel" && git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
     run "$W" forge-check --cwd "$T/owner/filmduel"
     [ "$status" -eq 0 ]
     [[ "$output" == *"DIR=$T/home/repos/filmduel"* ]]
-    [[ "$output" == *'ARGV: /usr/local/lib/archon-user/bin/archon forge check --json --data {"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}'* ]]
+    # v0.15+ reads "remote" as a URL; "origin" names no forge host (#399)
+    [[ "$output" == *'ARGV: /usr/local/lib/archon-user/bin/archon forge check --json --data {"remote":"https://github.com/Alex-Siri-ltd/filmduel.git","operations":["pr.view","pr.create","pr.merge"]}'* ]]
+    # anything but a plain GitHub https URL is refused, and nothing runs
+    git -C "$T/home/repos/filmduel" remote set-url origin 'https://github.com/a/b","x":"y'
+    run "$W" forge-check --cwd "$T/owner/filmduel"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *ARGV:* ]]
     run "$W" forge-check --data '{"remote":"evil"}'
     [ "$status" -eq 64 ]
     run "$W" forge-check extra

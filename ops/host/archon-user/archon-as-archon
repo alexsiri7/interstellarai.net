@@ -410,9 +410,16 @@ verb_validate() {
 
 verb_forge_check() {
     parse "--cwd" "" 0 0 name "$@"
-    local dir; dir=$(resolve_dir "$CWD_ARG" 0)
+    local dir url; dir=$(resolve_dir "$CWD_ARG" 0)
+    # v0.15+ reads "remote" as a git remote URL, not a remote name: "origin"
+    # names no forge host and answers no_plugin_for_host (forge.md, "Check
+    # forge access"). Pass the clone's own origin URL, and only a plain GitHub
+    # https URL, so nothing else can reach the JSON request.
+    url=$(git -C "$dir" remote get-url origin 2>/dev/null) || die 1 "no origin remote in $dir"
+    [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
+        || die 1 "origin of $dir is not a plain https://github.com/<owner>/<repo> URL"
     run_in "$dir" "$ARCHON_BIN" forge check --json \
-        --data '{"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}'
+        --data "{\"remote\":\"$url\",\"operations\":[\"pr.view\",\"pr.create\",\"pr.merge\"]}"
 }
 
 verb_claude_probe() {

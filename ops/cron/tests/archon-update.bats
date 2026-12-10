@@ -370,7 +370,8 @@ build_repos() {
         git add -A && git commit -q -m "carry local factory customizations"
         git push -q -u origin upstream-sync-0.10 2>/dev/null
     )
-    git init -q "$T/projects/reli" && (cd "$T/projects/reli" && echo x > f && git add f && git commit -q -m init)
+    git init -q "$T/projects/reli" && (cd "$T/projects/reli" && echo x > f && git add f && git commit -q -m init \
+        && git remote add origin https://github.com/alexsiri7/reli.git)
 }
 
 # publish_release <version> [conflict]: a new upstream release tag. With
@@ -1202,7 +1203,8 @@ STUB
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
-    grep -q '^forge check --json --data {"remote":"origin","operations":\["pr.view","pr.create","pr.merge"\]}$' "$ARCHON_ARGV"
+    # v0.15+ reads "remote" as a URL: "origin" names no forge host (#399)
+    grep -qF 'forge check --json --data {"remote":"https://github.com/alexsiri7/reli.git","operations":["pr.view","pr.create","pr.merge"]}' "$ARCHON_ARGV"
     ! grep -q 'workflow run archon-forge-check' "$ARCHON_ARGV"
     [[ "$output" == *"and archon forge check in $T/projects/reli passed"* ]]
 }
