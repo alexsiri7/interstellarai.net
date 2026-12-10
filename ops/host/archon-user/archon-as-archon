@@ -312,6 +312,10 @@ resolve_dir() {
 re_ref='^[A-Za-z0-9._/#@+-]{1,200}$'
 re_id='^[A-Za-z0-9_-]{1,128}$'
 re_num='^[0-9]{1,7}$'
+# --model <tier>=<provider/model>: "]" must come first inside a bracket
+# expression (a backslash there is a literal, so "\]" closed the class early
+# and every --model value was refused, which blocked Antigravity routing).
+re_model='^[A-Za-z0-9@_.][A-Za-z0-9@_.-]{0,63}=[]A-Za-z0-9@_.:/[-]{1,128}$'
 
 # check_value <flag> <value>
 check_value() {
@@ -322,7 +326,7 @@ check_value() {
         --input)
             if ! { [[ "$v" =~ ^[A-Za-z0-9_.-]{1,64}= ]] && [ "${#v}" -le 8000 ]; }; then refuse "$f value (want name=value)"; fi ;;
         --model)
-            [[ "$v" =~ ^[A-Za-z0-9@_.-]{1,64}=[A-Za-z0-9@_.:/\[\]-]{1,128}$ ]] || refuse "$f value '$v'" ;;
+            [[ "$v" =~ $re_model ]] || refuse "$f value '$v'" ;;
         --adopt|--supersedes|--conversation-id)
             [[ "$v" =~ $re_id ]] || refuse "$f value '$v'" ;;
         --status)
