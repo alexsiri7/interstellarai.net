@@ -115,7 +115,11 @@
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
 # A verdict whose reason is a placeholder (lib/ship-verdict.sh, #209) counts as
-# none: it is the shape of a degenerate triage, not a decision to record.
+# none: it is the shape of a degenerate triage, not a decision to record. A
+# completed run whose result cannot be read (an Archon v0.18 ending neither
+# engine's outcome emits, or no result in the log or the run DB, #410) is not
+# "none": it parks and asks the owner, exit 0, so unstick_stale never
+# re-queues it.
 #
 # --recheck: issue-pickup's settle_parked passes the verdict parked on an
 # archon:skipped issue, so one GitHub could not confirm at run time (or parked
@@ -156,19 +160,95 @@ source "$(dirname "${BASH_SOURCE[0]}")/severity.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/factory-close.sh"
 # shellcheck source=lib/owner-conditions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/owner-conditions.sh"
+# Archon v0.18 (#410): archon-ship's result is typed, {delivered, pr_url,
+# reason, summary}, and a stop's summary is the deciding node's own words with
+# no verdict prefix. ship_verdict_line (lib/ship-verdict.sh) rebuilds the v0.14
+# verdict line from the reason, the triage decision (a blocked stop's
+# blocked_reason) and the planner's open questions (an `ask` stop), read from
+# the log's node output lines or else the run DB, so everything below matches
+# it unchanged. A run the log shows completed but whose result line is
+# missing is read from the run DB (its build__report / report node). What
+# neither engine's result can mean, or a completed run whose result is found
+# nowhere, is never left to unstick_stale (which would release it to be
+# triaged again, the 2026-10-09/11 loop): it parks and asks the owner
+# (park_unread_result below).
 outcome_text="$run_log"
 outcome_json=$(grep -E '^\{.*"delivered" *:' "$run_log" \
   | jq -cR 'fromjson? | select(type == "object" and (.delivered | type) == "boolean")' 2>/dev/null \
   | tail -n 1)
+result_unread=""
+run_id=""
+if [ "$recheck" = 0 ]; then
+  run_id=$(ship_run_id "$run_log") || run_id=""
+  # The run completed (both engines print this once a run ends without
+  # failing or pausing; cli workflow-run-output.ts presentRunResult), so it
+  # returned a result, whether or not the log carries it.
+  if [ -z "$outcome_json" ] \
+      && grep -qE '^Workflow (finished|completed successfully)\.[[:space:]]*$' "$run_log"; then
+    [ -n "$run_id" ] && outcome_json=$(ship_run_node_output "$run_id" build__report report \
+      | jq -c 'select(type == "object" and (.delivered | type) == "boolean")' 2>/dev/null)
+    [ -n "$outcome_json" ] \
+      || result_unread="${SHIP_UNREAD_RESULT}: the run completed, but its log carries no result line and the run DB has none for run ${run_id:-(no run id in the log)}."
+  fi
+fi
 if [ -n "$outcome_json" ]; then
   outcome_text=$(mktemp) || exit 1
   trap 'rm -f "$outcome_text"' EXIT
-  jq -r --arg re "$VERDICT_RE" 'select(.delivered == false and (.summary | type) == "string"
-           and (.summary | test($re))) | .summary' \
-    <<<"$outcome_json" > "$outcome_text" 2>/dev/null || exit 1
+  ship_decision="" ship_questions=""
+  case "$(jq -r '.reason // empty' <<<"$outcome_json" 2>/dev/null)" in
+    blocked) ship_decision=$(ship_triage_decision "$run_log" "$run_id") ;;
+    ask) ship_questions=$(ship_plan_questions "$run_log" "$run_id") ;;
+  esac
+  ship_verdict_line "$outcome_json" "$ship_decision" "$ship_questions" \
+    "$(ship_run_report_dir "$run_log")" > "$outcome_text"
+  case $? in
+    1) exit 1 ;;
+    2) result_unread=$(cat "$outcome_text") ;;
+  esac
 fi
 declared_tier=""
 [ -n "$outcome_json" ] && declared_tier=$(jq -r '.tier // empty' <<<"$outcome_json" 2>/dev/null)
+repo="alexsiri7/$project"
+
+# park_unread_result — the fail-safe for a result settle cannot read (#410):
+# parks the issue as archon:skipped and, with Lachesis pickup on, asks the
+# owner with no default, then exits 0. Never exits 1: that hands the issue to
+# unstick_stale, which releases it to be triaged again, every tick, at the
+# price of a full run each time (101 runs, 2026-10-09/11). The question comes
+# first, as in the ordinary park below; if it or the park fails the issue
+# stays archon:in-progress and the next settle tries again. The comment keeps
+# the ordinary park's "Parked as archon:skipped." wording, which is how
+# issue-pickup's claim_factory_park knows an answered question may release it.
+park_unread_result() {
+  local why="$1" rerun="Read the run log, then close the issue, or remove the label and add archon:queued to run it again."
+  # shellcheck source=lib/lachesis.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
+  if lachesis_pickup_enabled; then
+    if ! lachesis_ask "$project" "$issue" \
+        "archon-ship finished on #$issue, but the factory could not read the run's result, so it does not know whether anything is owed. Read the run log, then close the issue or answer this question to let the factory run it again." \
+        "${why:0:600} Run log: ${run_log}"; then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — unreadable run result; could not record a question in Lachesis; left archon:in-progress, settled again later"
+      exit 0
+    fi
+    rerun="Waiting on the author's answer to the question above (Lachesis)."
+  fi
+  if ! gh issue edit "$issue" --repo "$repo" \
+      --remove-label "archon:in-progress" --add-label "archon:skipped" >/dev/null 2>&1; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — unreadable run result; could not park as archon:skipped; left archon:in-progress, settled again later"
+    exit 0
+  fi
+  gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${why}
+
+Parked as archon:skipped. The factory reads every ending archon-ship is known to have, and this is not one of them, so it does not run the issue again on its own. ${rerun} Run log: \`${run_log}\`
+
+<!-- archon-settle-unread-result -->
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — parked, but could not post the park comment"
+  echo "$(date -Is) [issue-pickup] $project: #$issue settled as archon:skipped (unreadable run result: ${why:0:160})"
+  exit 0
+}
+[ -n "$result_unread" ] && park_unread_result "$result_unread"
+
 verdict=$(grep -m1 -E "$VERDICT_RE" "$outcome_text" || true)
 [ -n "$verdict" ] || exit 1
 if verdict_is_placeholder "$verdict"; then
@@ -176,8 +256,6 @@ if verdict_is_placeholder "$verdict"; then
     || echo "$(date -Is) [issue-pickup] $project: #$issue — placeholder verdict (${verdict:0:120}), not settled: left archon:in-progress for unstick_stale (#209). Run log: ${run_log}"
   exit 1
 fi
-
-repo="alexsiri7/$project"
 
 # Closes the issue as archon:done and exits; returns 1 if the close failed.
 # A tier-1 close (settle_act) sets act_marker, carried in the close comment,
