@@ -110,7 +110,12 @@ a mount other than `/mnt/ext-fast` under `/mnt/*`. A project or other top-level 
 created directly under `/mnt/ext-fast` (`mkdir`, a fresh clone) now inherits the archon
 deny automatically, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — but
 one moved or renamed in from elsewhere on the same mount keeps its old ACL and still
-needs a re-run.
+needs a re-run. The same applies, more urgently, if `archon` (the engine checkout) or
+`lost+found` — entries archon can reach but does not own — is ever deleted and
+recreated: the instant it reappears it inherits the new deny from `/mnt/ext-fast`'s
+default ACL, silently locking archon out of its own engine checkout until the next
+`install.sh` run strips the stray entry. Re-run `install.sh` immediately after
+recreating either, not just "the next time it happens to run."
 
 It adds asiri to group `archon`, so asiri can read the factory's logs. Your running
 shells do not see the new group until you log out and back in, or run `newgrp archon` in
@@ -434,7 +439,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
   Delete what you no longer need by hand.
 - **An all-repositories token** (only after `install.sh --allow-all-repos-token`). It can write `alexsiri7/Archon` and any repo you create later. See (a).
-- **New directories under `/home` or a mount other than `/mnt/ext-fast` under `/mnt/*` are world-readable by default.** Re-run `install.sh` after creating one there. `verify.sh`'s sweep flags any it can read. (A directory created directly under `/mnt/ext-fast` now inherits the archon deny immediately, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — no re-run needed for that case, but one moved or renamed into `/mnt/ext-fast` from elsewhere on the same mount keeps its old ACL and still needs one.)
+- **New directories under `/home` or a mount other than `/mnt/ext-fast` under `/mnt/*` are world-readable by default.** Re-run `install.sh` after creating one there. `verify.sh`'s sweep flags any it can read. (A directory created directly under `/mnt/ext-fast` now inherits the archon deny immediately, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — no re-run needed for that case, but one moved or renamed into `/mnt/ext-fast` from elsewhere on the same mount keeps its old ACL and still needs one. If `archon` or `lost+found` is ever deleted and recreated, it too inherits the new deny the instant it reappears — re-run `install.sh` immediately, since nothing else strips that stray entry until the next run.)
 - **Process arguments are visible** to all users (`/proc` has no `hidepid`). No cron passes a secret on a command line (`lib/pg-backup.sh` uses the `PG*` environment).
 - **A local kernel exploit** is out of scope. `no_new_privs` removes setuid binaries as a route; this is not a VM.
 

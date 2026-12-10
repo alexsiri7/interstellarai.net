@@ -100,6 +100,10 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
     # (archon-home, owned by archon) is left alone (R3).
     [[ "$output" == *'DRY-RUN: setfacl -R -x u:archon\,d:u:archon /mnt/ext-fast/archon'* ]]
     [[ "$output" != *'setfacl -R -x u:archon\,d:u:archon /mnt/ext-fast/archon-home'* ]]
+    # .tmp-root is excluded from the recursive strip: it has its own
+    # non-recursive self-heal in ops/host/install.sh, and recursing into it
+    # here would walk live, constantly-churning /tmp (R2).
+    [[ "$output" != *'setfacl -R -x u:archon\,d:u:archon /mnt/ext-fast/.tmp-root'* ]]
     [[ "$output" == *"would write /etc/apt/apt.conf.d/80-archon-user-docker-acl"* ]]
     [[ "$output" == *"DPkg::Post-Invoke"* ]]
     [[ "$output" == *'then setfacl -m u:archon:--- /usr/bin/docker || true; fi'* ]]

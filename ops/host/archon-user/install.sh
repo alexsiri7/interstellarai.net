@@ -666,11 +666,17 @@ else
     # lost+found) would inherit a real deny entry, on itself and everything
     # created inside it, if it were ever deleted and recreated — the loop
     # below strips any such stray entry recursively on every run, so a later
-    # re-run is a genuine self-heal, mirroring .tmp-root's self-heal in
-    # ops/host/install.sh.
+    # re-run is a genuine self-heal (.tmp-root is excluded from that loop; it
+    # already has its own self-heal in ops/host/install.sh).
     run setfacl -d -m "u:$ARCHON_USER:---" "$BASE" \
         || fail acl "could not set the default ACL on $BASE — new directories will NOT inherit the deny"
     for a in "${BASE_ALLOW[@]}"; do
+        # .tmp-root predates $BASE's default ACL and sits under a different
+        # root-owned 1777 dir (ops/host/install.sh step 11); its contents never
+        # inherit from $BASE, and it has its own non-recursive self-heal there
+        # (setfacl -b "$TMP_SRC"). Recursing into it here would walk live,
+        # constantly-churning /tmp and can fail spuriously mid-walk.
+        [ "$a" = .tmp-root ] && continue
         e="$BASE/$a"
         [ -e "$e" ] || continue
         [ "$(stat -c '%U' "$e" 2>/dev/null)" = "$ARCHON_USER" ] && continue
@@ -694,7 +700,7 @@ else
         deny "$e"
     done
     shopt -u dotglob nullglob
-    done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory created later directly under $BASE inherits the deny from its default ACL (one created elsewhere under /home or /mnt, or moved/renamed into $BASE from elsewhere on the same mount, is NOT covered — re-run this script; verify.sh flags it)"
+    done_ "denied $n entries under $BASE, /home/*, /mnt/* (ext4); a directory created later directly under $BASE inherits the deny from its default ACL (one created elsewhere under /home or /mnt, or moved/renamed into $BASE from elsewhere on the same mount, is NOT covered — re-run this script; verify.sh flags it). If an allowlisted-but-unowned entry (archon, lost+found) is ever deleted and recreated, it inherits the same deny immediately — re-run this script right away, not just whenever it next happens to run, to strip the stray entry before anything tries to use it."
     if [ -e "$DOCKER_BIN" ]; then
         if deny "$DOCKER_BIN"; then
             done_ "$DOCKER_BIN: $ARCHON_USER may not execute it (no Docker access; the engine then skips verification-image cleanup, #367)"
