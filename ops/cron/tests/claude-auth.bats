@@ -74,6 +74,32 @@ open_issue_for() {
     grep -q "^Failed to authenticate. API Error: 401" "$GH_CALLS"
 }
 
+@test "5-hour-limited account: fails, but no ntfy and no human-needed issue asking for a re-login" {
+    cat > "$TEST_TMP/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+echo "You've hit your 5-hour limit · resets 3pm (Europe/London)"
+exit 1
+EOF
+    run claude_auth_check "$GOOD"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"usage limit, not an auth failure"*"hit your 5-hour limit"* ]]
+    [ ! -f "$NTFY_SENTINEL" ]
+    [ ! -f "$GH_CALLS" ]
+}
+
+@test "weekly-limited account: fails, but no ntfy and no human-needed issue asking for a re-login" {
+    cat > "$TEST_TMP/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+echo "You've hit your weekly limit · resets 2pm (Europe/London)"
+exit 1
+EOF
+    run claude_auth_check "$GOOD"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"usage limit, not an auth failure"*"hit your weekly limit"* ]]
+    [ ! -f "$NTFY_SENTINEL" ]
+    [ ! -f "$GH_CALLS" ]
+}
+
 @test "same account failing again the same day: no second ntfy, no second issue, no comment" {
     claude_auth_check "$BAD" || true
     open_issue_for "$BAD"
