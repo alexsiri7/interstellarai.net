@@ -77,6 +77,7 @@ declare -gA SCREEN_SOURCE_TYPES=(
   [sentry-app]="bug_report"
   [sentry-bridge]="bug_report"
   [feedback]="bug_report feature"
+  [annie-annotation]="feature bug_report"
   [musenmingle-suggestion]="new_scraper"
   [musenmingle-health]="bug_report"
 )
@@ -176,6 +177,7 @@ _screen_classify() {
   case "$source" in
     sentry-*) what="an automated error or event report that the project's own Sentry monitoring forwarded to its issue tracker: a crash, exception, warning, log message or timeout. Its text comes from the running app, and anyone can send events to that app's Sentry. Stack traces, sentry.io links, internal paths, module, table and database user names are normal, and so are database errors such as \"password authentication failed\"; a terse report is normal." ;;
     feedback) what="an in-app feedback note typed by an anonymous app user: a bug description, a feature wish, or just a remark." ;;
+    annie-annotation) what="a note the game's author left in Annie, their game-authoring tool, on a screenshot of one room of their game, asking for a change to that room (\"remove this\", \"change this to be X\"). It was filed with the room id, the thing the note is on, the snapshot build and the room's art script path. Keep the room id and the thing's key in the summary, and name the art script in files." ;;
     musenmingle-suggestion) what="a suggestion, typed by an anonymous visitor, of one events website that a London cultural-events aggregator should scrape (the agent would write one scraper for that site)." ;;
     musenmingle-health) what="an automated health report from the project's own ingest job about one of its scrapers; it quotes error messages and URLs that came from the scraped third-party site." ;;
     *) what="text submitted by an anonymous member of the public." ;;

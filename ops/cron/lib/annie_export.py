@@ -23,7 +23,13 @@ R2's S3 API and needs ANNIE_R2_ACCOUNT_ID, ANNIE_R2_ACCESS_KEY_ID and
 ANNIE_R2_SECRET_ACCESS_KEY in the environment. Cached images no longer exported
 are deleted.
 
-Usage: python3 -I annie_export.py <out-dir> <image-cache> < export.json
+Given a <rooms-file> path, also writes it (outside <out-dir>, so it is never
+mirrored into a repo) as a JSON object mapping each LOCATION story object's id
+to the room id — the slug of its <out-dir>/location/<slug>.md path — this
+export assigns it, for callers that need that id without reimplementing the
+slug/dedup algorithm above.
+
+Usage: python3 -I annie_export.py <out-dir> <image-cache> [<rooms-file>] < export.json
 """
 
 import datetime
@@ -212,7 +218,8 @@ def review_file(name: str, annotations: list[dict], links: dict[str, tuple[str, 
     for i, a in enumerate(annotations, 1):
         lines += [f"## {i}. {a['kind']}", ""]
         if a.get("thingKey"):
-            thing = f"`{a['thingKey']}`" + (f" ({a['thingName']})" if a.get("thingName") else "")
+            about = ", ".join(v for v in (a.get("thingName"), a.get("thingKind")) if v)
+            thing = f"`{a['thingKey']}`" + (f" ({about})" if about else "")
             lines.append(f"- **Thing:** {thing}")
         region = region_text(a.get("region"))
         if region:
@@ -231,6 +238,7 @@ def review_file(name: str, annotations: list[dict], links: dict[str, tuple[str, 
 
 def main() -> None:
     out, cache = Path(sys.argv[1]), Path(sys.argv[2])
+    rooms_path = Path(sys.argv[3]) if len(sys.argv) > 3 else None
     data = json.load(sys.stdin)
     objects = data.get("objects") or []
     nodes = data.get("nodes") or []
@@ -264,6 +272,9 @@ def main() -> None:
         used.add(path)
         paths[obj["id"]] = path
     links = {oid: (names[oid], path.relative_to(out).with_suffix("").as_posix()) for oid, path in paths.items()}
+    if rooms_path is not None:
+        rooms = {o["id"]: paths[o["id"]].with_suffix("").name for o in objects if o["type"] == "LOCATION"}
+        rooms_path.write_text(json.dumps(rooms, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
 
     by_object: dict[str, list[dict]] = {}
     for image in sorted(images, key=lambda i: (i["orderIndex"], i["id"])):

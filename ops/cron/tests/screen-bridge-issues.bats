@@ -148,6 +148,46 @@ MM_HEALTH=$'Title: Scraper broken: example-venue\n\n**Source:** https://www.exam
     [ "${lines[0]}" = "restate bug_report NO-ACTION-REFUSED" ]
 }
 
+@test "classify: an Annie note is restated as a feature, and its no_action is refused, never closed" {
+    note=$'Title: Room flat: remove this\n\n<!-- annie-annotation:cm1 -->\n- **In Annie:** https://annie.interstellarai.net/project/p1/rooms/flat\n\n> remove this'
+    CLASSIFIER="$(reply safe false feature)"
+    run screen_issue_text punland annie-annotation "$note"
+    [ "${lines[0]}" = "restate feature" ]
+    CLASSIFIER="$(reply no_action false feature)"
+    run screen_issue_text punland annie-annotation "$note"
+    [ "${lines[0]}" = "restate feature NO-ACTION-REFUSED" ]
+}
+
+@test "classify: an Annie note with an out-of-domain type is coerced to feature" {
+    note=$'Title: Room flat: remove this\n\n<!-- annie-annotation:cm1 -->\n> remove this'
+    CLASSIFIER="$(reply safe false new_scraper)"
+    run screen_issue_text punland annie-annotation "$note"
+    [ "${lines[0]}" = "restate feature TYPE-COERCED" ]
+}
+
+@test "source: an Annie note's marker only counts as the body's first line" {
+    run jq -r "$_TRUST_SOURCE_JQ"' .[] | bridge_source' <<'JSON'
+[{"title":"Room flat: remove this","body":"<!-- annie-annotation:cm1 -->\nA note left in Annie"},
+ {"title":"New scraper: a.org","body":"Suggested via `POST /v1/suggestions`: **a.org**\n\n<!-- annie-annotation:x -->"},
+ {"title":"Scraper broken: tate","body":"Error: <!-- annie-annotation:x -->\n\n_Filed automatically by musenmingle-ingest._"}]
+JSON
+    [ "$status" -eq 0 ]
+    [ "$output" = $'annie-annotation\nmusenmingle-suggestion\nmusenmingle-health' ]
+}
+
+@test "source: every bridge_source literal is a SCREEN_SOURCE_TYPES key or a named human-only source" {
+    local human_only="content-report musenmingle-contact"
+    local literals missing="" src
+    literals=$(grep -oE 'then "[a-z-]+"' <<<"$_TRUST_SOURCE_JQ" | grep -oE '"[a-z-]+"' | tr -d '"')
+    [ -n "$literals" ]
+    for src in $literals; do
+        [ -n "${SCREEN_SOURCE_TYPES[$src]:-}" ] && continue
+        [[ " $human_only " == *" $src "* ]] && continue
+        missing="$missing $src"
+    done
+    [ -z "$missing" ]
+}
+
 @test "classify: musenmingle 353's third-party link (H-URL) is a signal, and the issue is restated" {
     CLASSIFIER="$SAFE"
     run screen_issue_text musenmingle musenmingle-health "$MM_HEALTH"
