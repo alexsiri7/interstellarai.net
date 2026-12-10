@@ -105,8 +105,10 @@ This creates the user and tightens permissions (home 0750, secret dirs 0700, ACL
 every other mount entry, NTFS `umask=077`). It copies the toolchains (about 12 GB onto
 `/mnt/ext-fast`, a few minutes) and installs the wrapper, sudoers drop-in and system unit.
 The unit is installed but not started. It prints `already done` for anything already in
-place. Re-run it after adding a project or a top-level directory under `/mnt/ext-fast`,
-or to resync the toolchains.
+place. Re-run it to resync the toolchains, or after adding a directory under `/home` or
+a mount other than `/mnt/ext-fast` under `/mnt/*`. A project or other top-level directory
+added directly under `/mnt/ext-fast` now inherits the archon deny automatically, via the
+default ACL `install.sh` sets on `/mnt/ext-fast` itself.
 
 It adds asiri to group `archon`, so asiri can read the factory's logs. Your running
 shells do not see the new group until you log out and back in, or run `newgrp archon` in
@@ -430,7 +432,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
   Delete what you no longer need by hand.
 - **An all-repositories token** (only after `install.sh --allow-all-repos-token`). It can write `alexsiri7/Archon` and any repo you create later. See (a).
-- **New directories under `/mnt/ext-fast` are world-readable by default.** Re-run `install.sh` after creating one. `verify.sh`'s sweep flags any it can read.
+- **New directories under `/home` or a mount other than `/mnt/ext-fast` under `/mnt/*` are world-readable by default.** Re-run `install.sh` after creating one there. `verify.sh`'s sweep flags any it can read. (A directory created directly under `/mnt/ext-fast` now inherits the archon deny immediately, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — no re-run needed for that case.)
 - **Process arguments are visible** to all users (`/proc` has no `hidepid`). No cron passes a secret on a command line (`lib/pg-backup.sh` uses the `PG*` environment).
 - **A local kernel exploit** is out of scope. `no_new_privs` removes setuid binaries as a route; this is not a VM.
 
