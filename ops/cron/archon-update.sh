@@ -791,8 +791,13 @@ forge_ready() {
         if runas_archon; then
             run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge-check --cwd "$SMOKE_DIR" || return 1
         else
+            # "remote" is a git remote URL in v0.15+, not a remote name (forge.md).
+            local url
+            url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null) \
+                && [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
+                || { log "ERROR: origin of $SMOKE_DIR is not a plain https://github.com/<owner>/<repo> URL"; return 1; }
             run_step smoke-forge "$SMOKE_DIR" timeout "$SMOKE_TIMEOUT" archon forge check --json \
-                --data '{"remote":"origin","operations":["pr.view","pr.create","pr.merge"]}' || return 1
+                --data "{\"remote\":\"$url\",\"operations\":[\"pr.view\",\"pr.create\",\"pr.merge\"]}" || return 1
         fi
     fi
     log "forge: $REQUIRED_PLUGINS at $1 and $how in $SMOKE_DIR passed"
