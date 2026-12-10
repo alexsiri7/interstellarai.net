@@ -663,16 +663,19 @@ else
     # re-run. Named-user ACL entries are not consulted for a file's owner, so
     # this never binds an allowlisted entry archon itself owns (archon-home).
     # An allowlisted entry archon does NOT own (the "archon" engine checkout;
-    # lost+found) would inherit a real deny entry if it were ever deleted and
-    # recreated — the loop below strips any such stray entry on every run, so
-    # a later re-run is a genuine self-heal, mirroring .tmp-root's self-heal
-    # in ops/host/install.sh.
-    run setfacl -d -m "u:$ARCHON_USER:---" "$BASE"
+    # lost+found) would inherit a real deny entry, on itself and everything
+    # created inside it, if it were ever deleted and recreated — the loop
+    # below strips any such stray entry recursively on every run, so a later
+    # re-run is a genuine self-heal, mirroring .tmp-root's self-heal in
+    # ops/host/install.sh.
+    run setfacl -d -m "u:$ARCHON_USER:---" "$BASE" \
+        || fail acl "could not set the default ACL on $BASE — new directories will NOT inherit the deny"
     for a in "${BASE_ALLOW[@]}"; do
         e="$BASE/$a"
         [ -e "$e" ] || continue
         [ "$(stat -c '%U' "$e" 2>/dev/null)" = "$ARCHON_USER" ] && continue
-        run setfacl -x "u:$ARCHON_USER,d:u:$ARCHON_USER" "$e"
+        run setfacl -R -x "u:$ARCHON_USER,d:u:$ARCHON_USER" "$e" \
+            || fail acl "could not strip the stray $ARCHON_USER ACL from $e"
     done
     n=0
     shopt -s dotglob nullglob
