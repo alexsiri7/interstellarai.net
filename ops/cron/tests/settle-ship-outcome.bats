@@ -3587,3 +3587,330 @@ LOG
     assert_released 506
     [[ "$output" == *"#506 — released, but could not comment the accept-and-document decision"* ]]
 }
+
+# ── Archon v0.18: archon-ship's typed result (#410) ─────────────────────────
+# From 0.15 archon-ship returns build__report, which relays build__outcome
+# (.archon/workflows/sdlc/build-route/scripts/outcome.ts at v0.18.0):
+# {delivered, pr_url, reason, summary}, a stop's summary being the deciding
+# node's own words with no verdict prefix. ship_verdict_line rebuilds the
+# v0.14 line; the triage decision (a blocked stop's blocked_reason) and the
+# planner's questions come from the node output lines the log carries, else
+# from the run DB.
+
+V18_RUN=0c3f9a52-18aa-4e7c-9d0e-000000000418
+
+# v18_log <reason> <summary> [triage decision JSON] [open questions JSON]
+# — a completed v0.18 archon-ship run log ending without a PR.
+v18_log() {
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        echo '[triage__triage] Started  (claude/sonnet ← medium)'
+        [ -n "${3:-}" ] && jq -cn --argjson d "$3" '{decision: $d, summary: "triage summary"}'
+        echo '[triage__triage] Completed (2m1s)'
+        [ -n "${4:-}" ] && jq -cn --argjson q "$4" '{ready: false, open_questions: $q, summary: "plan summary"}'
+        echo '[build__outcome] Completed (40ms)'
+        jq -cn --arg r "$1" --arg s "$2" '{delivered: false, pr_url: "", reason: $r, summary: $s}'
+        printf '\nWorkflow finished.\n  Status: completed\n  Authored outcome: failed\n'
+    } > "$RUN_LOG"
+}
+
+# v18_db — a scratch run DB (the tables ship_run_node_output reads).
+v18_db() {
+    export ARCHON_DB="$T/archon.db"
+    sqlite3 "$ARCHON_DB" "
+      CREATE TABLE remote_agent_workflow_events (id INTEGER PRIMARY KEY,
+        workflow_run_id TEXT, event_type TEXT, step_name TEXT, data TEXT);"
+}
+
+# v18_db_node <step> <node output JSON> — a completed node of the v0.18 run.
+v18_db_node() {
+    local data
+    data=$(jq -cn --arg o "$2" '{node_output: $o}')
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      (workflow_run_id, event_type, step_name, data)
+      VALUES ('$V18_RUN', 'node_completed', '$1', '${data//\'/\'\'}');"
+}
+
+@test "v0.18 no_action: a stop naming a merged PR closes as archon:done, as 'No delivery needed'" {
+    ref 50 merged-pr
+    v18_log no_action 'Already delivered by merged PR #50.' \
+        '{"contract":"NO_ACTION","closure":{"kind":"delivered","url":"https://github.com/alexsiri7/testproj/pull/50"}}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 7 --repo alexsiri7/testproj --reason completed --comment archon-ship finished without a PR: No delivery needed: Already delivered by merged PR #50." "$GH_ARGV"
+    grep -q -- "already fixed by merged PR #50" "$GH_ARGV"
+}
+
+@test "v0.18 no_action with nothing GitHub confirms parks with the 'No delivery needed' verdict" {
+    v18_log no_action 'Nothing to change; the behaviour is as specified.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'archon-ship finished without a PR: No delivery needed: Nothing to change; the behaviour is as specified.$' "$GH_ARGV"
+}
+
+@test "v0.18 blocked: the triage decision's blocked_reason from the log is the 'blocked on' reason, and an open blocker parks" {
+    fixture state-12 $'issue\topen'
+    v18_log blocked 'The fix needs the schema change first.' \
+        '{"contract":"BLOCKED","blocked_reason":"#12 landing first","blocked_by":["https://github.com/alexsiri7/testproj/issues/12"]}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'archon-ship finished without a PR: Not done: blocked on #12 landing first. The fix needs the schema change first.$' "$GH_ARGV"
+}
+
+@test "v0.18 blocked: a blocker that is a closed PR releases the issue to run again (#211), as v0.14 did" {
+    fixture state-12 $'pr\tclosed'
+    fixture pull-12 $'closed\tfalse\tfalse\talexsiri7'
+    v18_log blocked 'Waits on the refactor.' \
+        '{"contract":"BLOCKED","blocked_reason":"PR #12 merging","blocked_by":["https://github.com/alexsiri7/testproj/pull/12"]}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- 'archon-settle-stale-refs: 12' "$GH_ARGV"
+    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
+}
+
+@test "v0.18 blocked: the split grammar in blocked_reason still splits (#270)" {
+    export LACHESIS_CALL_CMD="$T/no-such-lachesis"
+    ref 12 open-issue
+    v18_log blocked 'Part of it can ship now.' \
+        '{"contract":"BLOCKED","blocked_reason":"a split: this issue keeps \"the parser fix\"; \"the UI change\" waits on #12","blocked_by":[]}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -q -- 'archon-settle-split' "$GH_ARGV"
+}
+
+@test "v0.18 blocked: with no decision line in the log, blocked_reason is read from the run DB" {
+    v18_db
+    v18_db_node triage__triage '{"decision":{"contract":"BLOCKED","blocked_reason":"#12 landing first","blocked_by":[]},"summary":"s"}'
+    fixture state-12 $'issue\topen'
+    v18_log blocked 'The fix needs the schema change first.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'Not done: blocked on #12 landing first. The fix needs the schema change first.$' "$GH_ARGV"
+}
+
+@test "v0.18 blocked with no readable decision still parks, naming no reason it does not have" {
+    v18_log blocked 'Needs the owner to rotate the API key.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'Not done: blocked on a blocker the run did not record. Needs the owner to rotate the API key.$' "$GH_ARGV"
+}
+
+@test "v0.18 blocked with a placeholder decision is not settled (#209)" {
+    v18_log blocked 'test' '{"contract":"BLOCKED","blocked_reason":"test","blocked_by":[]}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    [[ "$output" == *"placeholder verdict (Not done: blocked on test. test)"* ]]
+}
+
+@test "v0.18 needs_contract parks as 'Not done: the work item needs contract work'" {
+    v18_log needs_contract 'The issue does not say which export format.' \
+        '{"contract":"NEEDS_CONTRACT_WORK","questions":["CSV or JSON?"]}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'Not done: the work item needs contract work before a run can start. The issue does not say which export format.$' "$GH_ARGV"
+}
+
+@test "v0.18 split parks as triage's split stop" {
+    v18_log split 'Three independent features in one issue.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. Three independent features in one issue.$' "$GH_ARGV"
+}
+
+@test "v0.18 refuted parks as 'No work owed in this repository'" {
+    v18_log refuted 'The Sentry error comes from a browser extension.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'archon-ship finished without a PR: No work owed in this repository: The Sentry error comes from a browser extension.$' "$GH_ARGV"
+}
+
+@test "v0.18 not_rooted parks as an inconclusive investigation" {
+    v18_log not_rooted 'Could not reproduce the crash.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'Not done: the investigation was inconclusive. Could not reproduce the crash.$' "$GH_ARGV"
+}
+
+@test "v0.18 ask parks as the plan-level stop" {
+    v18_log ask 'Two storage engines fit.' '' '["Postgres or SQLite?","Keep the old table?"]'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'archon-ship finished without a PR: Not done: planning stopped on calls only a person can make. Two storage engines fit.$' "$GH_ARGV"
+}
+
+@test "v0.18 ask: a planner question naming a part to split off that waits on an open issue releases the issue to run again (#270)" {
+    ref 12 open-issue
+    v18_log ask 'Part 2 cannot be planned yet.' '' '["Part 2 waits on #12: should it be split off?"]'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- 'archon-settle-plan-split' "$GH_ARGV"
+}
+
+@test "v0.18 node failure report ('Not done: a node failed') parks, as v0.14's did" {
+    v18_log failed 'Not done: a node failed before this run reported its result.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+}
+
+@test "v0.18 delivered:true settles nothing" {
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        echo '{"delivered":true,"reason":"delivered","pr_url":"https://github.com/alexsiri7/testproj/pull/51","summary":"Ready: Round 1: delivered."}'
+        printf '\nWorkflow finished.\n  Status: completed\n  Authored outcome: succeeded\n'
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+}
+
+@test "v0.18 not-ready deliveries settle nothing, as in v0.14: with a PR, or a delivery reason without one" {
+    local r
+    for r in implement_blocked review_open threads_open simplify_open replan ci_pr_caused ci_other round_cap pr_create_unresolved; do
+        v18_log "$r" 'Delivery ended not ready.'
+        run "$SCRIPT" testproj 7 "$RUN_LOG"
+        [ "$status" -eq 1 ] || { echo "$r: $status $output"; return 1; }
+    done
+    # A review `ask` is deliver's, and names its PR; the stop `ask` names none.
+    printf '%s\n' '{"delivered":false,"reason":"ask","pr_url":"https://github.com/alexsiri7/testproj/pull/9","summary":"Review asks whether to keep the flag."}' > "$RUN_LOG"
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+}
+
+# The fail-safe (#410): an ending settle cannot read must never reach
+# unstick_stale, which releases the issue to be triaged again every tick
+# (101 wasted runs, 2026-10-09/11). It parks and asks instead.
+@test "an unrecognised v0.18 ending parks and asks the owner, never releasing the issue to run again" {
+    lachesis_on
+    v18_log frobnicated 'Something new happened.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'archon-settle-unread-result' "$GH_ARGV"
+    grep -q -- "settle could not read this run's result: it delivered nothing, with reason \"frobnicated\"" "$GH_ARGV"
+    # Asked, with no default, and not released.
+    grep -q '^ask_question ' "$LACHESIS_ARGV"
+    run ! grep -q '"default"' "$LACHESIS_ARGV"
+    [ "$(grep -c -- '--remove-label archon:in-progress' "$GH_ARGV")" -eq "$(grep -c -- '--add-label archon:skipped' "$GH_ARGV")" ]
+    run ! grep -q 'release_issue\|archon-settle-act' "$LACHESIS_ARGV" "$GH_ARGV"
+}
+
+@test "an unrecognised v0.18 ending whose question cannot be recorded stays archon:in-progress, settled (exit 0) for a later retry" {
+    lachesis_on
+    export LACHESIS_RC=1
+    v18_log frobnicated 'Something new happened.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    [[ "$output" == *"left archon:in-progress, settled again later"* ]]
+}
+
+@test "an unrecognised v0.18 ending whose park fails still exits 0, so unstick_stale does not release it" {
+    export GH_EDIT_RC=1
+    v18_log frobnicated 'Something new happened.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not park as archon:skipped; left archon:in-progress"* ]]
+}
+
+@test "a completed run whose log carries no result reads it from the run DB (build__report)" {
+    v18_db
+    v18_db_node build__report '{"delivered":false,"pr_url":"","reason":"refuted","summary":"Not reproducible on main."}'
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        printf '\nWorkflow finished.\n  Status: completed\n  Authored outcome: failed\n'
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- 'No work owed in this repository: Not reproducible on main.$' "$GH_ARGV"
+}
+
+@test "a completed run whose result is in neither the log nor the run DB parks, never re-queued" {
+    v18_db
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        printf '\nWorkflow finished.\n  Status: completed\n  Authored outcome: failed\n'
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 7
+    grep -q -- "its log carries no result line and the run DB has none for run $V18_RUN" "$GH_ARGV"
+}
+
+@test "a run that did not complete (crash, rate limit) with no result is still left to unstick_stale" {
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        echo "[triage__triage] Failed (rate_limit): You have hit your weekly limit"
+        echo "Error: DAG workflow 'archon-ship' failed"
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+}
+
+@test "--recheck of a parked unreadable-result verdict leaves it parked" {
+    printf '%s\n' "Not done: settle could not read this run's result: it delivered nothing, with reason \"frobnicated\", which neither the v0.14 nor the v0.18 ship outcome emits. Its summary: x" > "$RUN_LOG"
+
+    run "$SCRIPT" --recheck testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+}

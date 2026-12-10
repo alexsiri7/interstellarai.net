@@ -302,6 +302,52 @@ outcome_row() {
     [ "$status" -eq 0 ]
 }
 
+# v18_outcome_row <minutes ago> <reason> <summary> [triage blocked_reason] — a
+# completed Archon v0.18 archon-ship run: its outcome node is build__outcome
+# (the archon-build include) and its summary carries no verdict prefix; the
+# blocked reason is triage__triage's output.decision (#410).
+v18_outcome_row() {
+    run_row completed "$1"
+    local out tri
+    out=$(jq -cn --arg r "$2" --arg s "$3" '{delivered: false, pr_url: "", reason: $r, summary: $s}')
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, step_name, data)
+      VALUES ('r$N', 'node_completed', 'build__outcome', '$(jq -cn --arg o "$out" '{node_output: $o}')');"
+    if [ -n "${4:-}" ]; then
+        tri=$(jq -cn --arg b "$4" '{decision: {contract: "BLOCKED", blocked_reason: $b, blocked_by: []}, summary: "x"}')
+        sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, step_name, data)
+          VALUES ('r$N', 'node_completed', 'triage__triage', '$(jq -cn --arg o "$tri" '{node_output: $o}')');"
+    fi
+}
+
+@test "v0.18: completed runs whose build__outcome is a placeholder verdict count as failed (#209)" {
+    v18_outcome_row 50 blocked test test
+    v18_outcome_row 30 blocked test test
+    v18_outcome_row 10 blocked test test
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"circuit would open (failed:3)"* ]]
+}
+
+@test "v0.18: a completed run with a real build__outcome verdict still resets the count" {
+    run_row failed 50
+    run_row failed 40
+    v18_outcome_row 30 blocked 'Triage says the fix needs #12.' '#12 landing first'
+    run_row failed 10
+    run ship_breaker_check testproj 5
+    [ "$status" -eq 0 ]
+    [ ! -s "$GH_ARGV" ]
+}
+
+@test "v0.18: ship_breaker_rows reads build__outcome through ship_verdict_line, beside v0.14 outcome rows" {
+    outcome_row 40 $'Not done: blocked on test. test\nReport: /x/triage.md'
+    v18_outcome_row 30 needs_contract 'TBD'
+    v18_outcome_row 20 refuted 'The report comes from a browser extension.'
+    run_row completed 10
+    run ship_breaker_rows testproj 5
+    [ "$status" -eq 0 ]
+    [ "$(cut -f1 <<<"$output" | paste -sd' ')" = "completed completed failed failed" ]
+}
+
 @test "rate-limit failures are not counted" {
     run_row failed 50
     run_row failed 30 '{"error":"Claude API error (rate_limit): You have hit your weekly limit"}'

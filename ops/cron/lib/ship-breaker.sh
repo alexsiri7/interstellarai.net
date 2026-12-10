@@ -65,19 +65,10 @@ SHIP_BREAKER_RETRY_MARKER="<!-- archon:ship-breaker-retry -->"
 # shellcheck source=lib/ship-verdict.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ship-verdict.sh"
 
-# The run DB of whichever user runs the factory (lib/run-as.sh). Under bats
-# only an explicit ARCHON_DB counts: tests must never read the host's live DB.
-ship_breaker_db() {
-  if [ -n "${ARCHON_DB:-}" ]; then
-    echo "$ARCHON_DB"
-  elif [ -n "${BATS_TEST_FILENAME:-}" ]; then
-    echo "/nonexistent/archon.db"
-  elif [ "${ARCHON_RUN_AS:-asiri}" = archon ]; then
-    echo "${ARCHON_HOME_DIR:-/mnt/ext-fast/archon-home}/.archon/archon.db"
-  else
-    echo "$HOME/.archon/archon.db"
-  fi
-}
+# The run DB of whichever user runs the factory (ship_run_db,
+# lib/ship-verdict.sh). Under bats only an explicit ARCHON_DB counts: tests
+# must never read the host's live DB.
+ship_breaker_db() { ship_run_db; }
 
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
@@ -179,6 +170,14 @@ ship_breaker_runs_sql() {
 # status<TAB>uncounted(0|1)<TAB>workflow_scope(0|1)<TAB>host_wide(0|1), where
 # uncounted is a Claude rate limit or a refused GitHub credential.
 # A completed run whose outcome node printed a placeholder verdict reads failed.
+# The outcome node is `outcome` (v0.14 archon-ship-block) or `build__outcome`
+# (v0.18 archon-ship, the archon-build include); its result goes through
+# ship_verdict_line (lib/ship-verdict.sh) with the run's triage decision, so a
+# v0.18 result, whose summary carries no verdict prefix, is judged on the same
+# line a v0.14 one printed (#410). Both come back as compact JSON (json() and
+# json_extract of an object), so neither carries a tab or a newline, and
+# each is 'null' when absent: an empty field would let read's tab splitting
+# shift the next one into its place.
 # The workflow-scope match reads only node and workflow results, where a
 # refused push lands. The agent's own stream (provider_event, tool_called,
 # tool_completed) is skipped: a run that reads or edits this file sees these
@@ -188,7 +187,7 @@ ship_breaker_runs_sql() {
 # the whole query, and the breaker would refuse every launch.
 ship_breaker_rows() {
   local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out
-  local status rate scope host_wide verdict
+  local status rate scope host_wide result decision verdict
   runs=$(ship_breaker_runs_sql "$project" "$issue" "$since") || return 2
   host=$(ship_breaker_host_wide_sql)
   db=$(ship_breaker_db)
@@ -205,19 +204,25 @@ ship_breaker_rows() {
                      OR e.data LIKE '%without \`workflow\` scope%'
                      OR e.data LIKE '%lacks \`workflow\` scope%')),
       $host,
-      (SELECT replace(CASE WHEN instr(s, char(10)) > 0
-                           THEN substr(s, 1, instr(s, char(10)) - 1) ELSE s END, char(9), ' ')
-       FROM (SELECT CASE WHEN json_valid(o) THEN json_extract(o, '\$.summary') END AS s
-             FROM (SELECT json_extract(e.data, '\$.node_output') AS o
-                   FROM remote_agent_workflow_events e
-                   WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
-                     AND e.step_name = 'outcome' AND json_valid(e.data)
-                   ORDER BY e.rowid DESC LIMIT 1)))
+      coalesce((SELECT CASE WHEN json_valid(o) THEN json(o) END
+       FROM (SELECT json_extract(e.data, '\$.node_output') AS o
+             FROM remote_agent_workflow_events e
+             WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
+               AND e.step_name IN ('outcome', 'build__outcome') AND json_valid(e.data)
+             ORDER BY e.rowid DESC LIMIT 1)), 'null'),
+      coalesce((SELECT CASE WHEN json_valid(o) THEN json_extract(o, '\$.decision') END
+       FROM (SELECT json_extract(e.data, '\$.node_output') AS o
+             FROM remote_agent_workflow_events e
+             WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
+               AND e.step_name = 'triage__triage' AND json_valid(e.data)
+             ORDER BY e.rowid DESC LIMIT 1)), 'null')
     $runs
     ORDER BY r.started_at DESC
     LIMIT 10;" 2>/dev/null) || return 2
-  while IFS=$'\t' read -r status rate scope host_wide verdict; do
+  while IFS=$'\t' read -r status rate scope host_wide result decision; do
     [ -n "$status" ] || continue
+    verdict=""
+    [ "$result" != null ] && verdict=$(ship_verdict_line "$result" "$decision" | head -n 1)
     [ "$status" = completed ] && verdict_is_placeholder "$verdict" && status=failed
     printf '%s\t%s\t%s\t%s\n' "$status" "$rate" "$scope" "$host_wide"
   done <<<"$out"
