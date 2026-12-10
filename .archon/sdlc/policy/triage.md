@@ -44,10 +44,29 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     `ops/cron/lib/settle-ship-outcome.sh` files the waiting part as a new issue
     blocked on #N, comments the split here and runs this item again. When the whole
     item waits on the issue, declare `BLOCKED` on it as before.
+  - *Accept a decided trade-off, in a fixed grammar.* A MEDIUM or LOW security
+    finding (the `security` label or a `[Security]` title) stops only on a
+    trade-off a cited requirement or spec already made, with a bound that limits
+    the worst case, and no fix of this finding would need to change that
+    requirement or extend it to a case it does not cover (#377): declare
+    `BLOCKED` with `blocked_reason` exactly
+    `an accepted risk: <the requirement or spec, and the trade-off it already
+    made, one sentence>; bound: <what bounds the worst case, one sentence>;
+    requirement change: none`, each part with no semicolon inside it.
+    `ops/cron/lib/settle-ship-outcome.sh` matches this exact form to decide
+    alone, without the owner. Use it only once you have decided the requirement
+    itself would not need to change; otherwise state the stop in ordinary prose
+    (never this form) so the owner is asked. Always phrase a CRITICAL or HIGH
+    finding in ordinary prose too.
   - *The factory's own records are direction.* A comment headed
     `Scope (factory split, <date>)` is a split made under this rule: judge the item as
     scoped to what it keeps, as for an owner's dated scope section. A comment headed
-    `Decision (factory, <date>): land it here` settles where the change lands.
+    `Decision (factory, <date>): land it here` settles where the change lands. One
+    headed `Decision (factory, <date>): accept and document` settles a MEDIUM or LOW
+    security finding whose trade-off a requirement already made (#377): record it as
+    an accepted risk in the project's security notes (what can happen, what bounds the
+    worst case, the requirement that chose it) and close the item; never `BLOCKED` on
+    whether to accept it.
 - **Everything else goes to the owner.** Ask only when closing would change what the
   project should be (a spec decision: say that the spec would have to change), or when
   no reason above applies and no rule above decides it, or when the item waits on a
