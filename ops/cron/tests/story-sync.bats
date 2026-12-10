@@ -384,3 +384,21 @@ annotations_json() {
     git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '\[1\]'
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
 }
+
+@test "bundle mode syncs during a run-as drain: it starts no archon run" {
+    bundle_mode
+    ARCHON_RUN_AS=drain run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -f "$HOME/archon-calls" ]
+    ! grep -q 'draining' <<<"$output"
+    git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '"acts"'
+    grep -q 'pr create --repo alexsiri7/game --head story/annie-sync' "$HOME/gh-calls"
+}
+
+@test "an LLM sync during a run-as drain launches nothing and is not remembered" {
+    ARCHON_RUN_AS=drain run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -f "$HOME/archon-calls" ]
+    grep -q 'draining' <<<"$output"
+    [ ! -s "$HOME/.archon/story-sync-state/game.sha" ]
+}
