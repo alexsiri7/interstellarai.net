@@ -680,3 +680,14 @@ make_tmp_sandbox() {
     run "$W" --account
     [ "$status" -eq 64 ]
 }
+
+@test "workflow run passes --model tier=provider/model values, including Antigravity's, and refuses anything else" {
+    run "$W" workflow run archon-assist --cwd "$T/owner/reli" \
+        --model small=antigravity/gemini-4-neon-high --model large='claude-opus-5-5[1m]' "x"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--model small=antigravity/gemini-4-neon-high --model large=claude-opus-5-5[1m]"* ]]
+    for bad in 'small=a b' 'small=$(id)' 'small=x;y' '-x=y' 'small=a"b' 'nomodel' 'small='; do
+        run "$W" workflow run archon-assist --cwd "$T/owner/reli" --model "$bad" "x"
+        [ "$status" -eq 64 ] || { echo "accepted: $bad"; return 1; }
+    done
+}
