@@ -52,7 +52,7 @@
 # a question's default taken after two days on tier 2, and dropped on tier 3,
 # where the question waits. A tier comes from the outcome JSON's "tier" (none
 # today, so tier 2) raised by a keyword floor; a pipeline-health issue is tier
-# 3. A "Not done: blocked on" verdict whose blocker only the owner can clear
+# 3. A blocked or plan-level stop whose blocker only the owner can clear
 # (owner_only_blocker, lib/severity.sh) gets no default either, is not
 # released by a stale ref, and is not closed by the judgment-close path below
 # either (#320). Each action is taken or offered once per issue (a comment
@@ -75,7 +75,15 @@
 # run again; a plan-level stop naming a part that waits on another open issue
 # is released to run again so its triage splits it off in turn. Each is
 # commented on the issue, asks nothing, is taken once per issue, and never on
-# tier 3 or a pipeline-health issue.
+# tier 3 or a pipeline-health issue. A fourth follows them (#370), pickup on or
+# off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
+# one other repository of the same owner that Lachesis has registered files
+# the fix there (or links the open issue there that already tracks it) and
+# closes this issue as tracked there. Never on a stop whose own work waits on
+# a change there (a dependency, not a fix that lives there), an owner-only
+# blocker, an owner-held secret, a same-repo issue or PR still open, a
+# pipeline-health issue or under --recheck, and once per issue; an
+# unregistered target, or any failure on the way, asks the owner as before.
 #
 # With pickup on, a question on a security finding (label `security` or a
 # `[Security]` title) is asked only when the verdict carries `Impact:` (saying
@@ -180,6 +188,10 @@ repo="alexsiri7/$project"
 # archon:done edit. close_detail, when set, is the evidence paragraph a
 # reason close (#259) adds to the comment.
 act_marker="" act_note="" close_detail=""
+# Set by settle_tracked_elsewhere when it filed the fix elsewhere but the
+# close that marks the original as tracked there failed, so the owner
+# question below can name what was already filed (R4).
+tracked_elsewhere_close_failed=""
 close_as_done() {
   local evidence="$1"; shift
   fc_ensure_label "$repo"
@@ -335,11 +347,15 @@ closed_refs=""
 sub_open=""
 # The verdict, past its first line but not past the report path or the park.
 verdict_block=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && /^(Report: |Parked as archon:skipped)/{exit} p' "$outcome_text")
+# A character not valid in a repo slug: what excludes "owner/repo#N" from
+# counting as a bare, same-repo "#N" below and in qualify_bare_refs (#370),
+# so the two can never drift apart on where that boundary falls.
+BARE_REF_BOUNDARY_RE='[^A-Za-z0-9/_.-]'
 # Bare same-repo refs only ("owner/repo#N" is excluded), self dropped, the
 # first five checked to bound the API calls; a sixth marks the rest unchecked.
 mapfile -t refs < <(
   printf '%s\n' "$verdict_block" \
-    | grep -oE '(^|[^A-Za-z0-9/_.-])#[0-9]+' | grep -oE '[0-9]+$' \
+    | grep -oE "(^|${BARE_REF_BOUNDARY_RE})#[0-9]+" | grep -oE '[0-9]+$' \
     | awk -v self="$issue" '$0 != self && !seen[$0]++' | head -6)
 all_refs_known=1
 [ "${#refs[@]}" -gt 5 ] && { all_refs_known=0; refs=("${refs[@]:0:5}"); }
@@ -371,12 +387,139 @@ lookup_ref_kinds() {
 SPLIT_RE="^${VERDICT_BLOCKED}"'a split: this issue keeps "([^"]+)"; "([^"]+)" waits on #([0-9]+)'
 # A stop on where the change should land: here or in a shared repository.
 LAND_HERE_RE='(whether|where) to land|land(ing)? it (there|here|locally|upstream)'
-# A ref to another repository's issue: a real dependency on its work.
+# A ref to another repository's issue: a real dependency on its work, unless
+# the verdict says the fix belongs there (#370, settle_tracked_elsewhere).
 CROSS_REPO_REF_RE='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+'
+# The verbs FIX_ELSEWHERE_GENERIC_RE and FIX_ELSEWHERE_NEG_RE both check,
+# shared so the two can never drift apart on what counts as "the fix is
+# elsewhere".
+FIX_ELSEWHERE_VERBS='lives?|belongs?|sits?|implemented|fixed|made|change'
+# A verdict saying the fix lives in another repository, as the real ones put
+# it: "lives entirely in a different repository, alexsiri7/interstellarai.net"
+# (cosmic-match#477), "a code change in the separate alexsiri7/lachesis
+# repository" (#315). This generic shape already says "a different/separate/
+# another/other repository", so it can never name this repository itself.
+FIX_ELSEWHERE_GENERIC_RE='('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other) ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ )?repositor(y|ies)'
+# The same shape, negated ("the fix does not live in a different repository",
+# "the fix doesn't belong in a different repository") — a denial that the fix
+# is elsewhere, not a confirmation. Mirrors FC_PRECEDENT_NEG_RE's veto
+# (factory-close.sh) for the same reason. "n.t" has no leading \b: a
+# contraction's "n" follows the word character "s" directly ("doesn't",
+# "isn't"), so no word boundary ever sits in front of it (R2).
+FIX_ELSEWHERE_NEG_RE='(\b(not|never|no)|n.t)\b( [a-z]+){0,2} ('"$FIX_ELSEWHERE_VERBS"') (entirely |only |wholly )?in (a |the )?(different|separate|another|other)'
+# This project's triage policy's own "belongs in owner/repo", anchored to this
+# repository's own owner, the same shape other_repos() requires: unanchored,
+# it also matched a local file path ("belongs in src/client.ts"). Unlike the
+# generic shape above, this one does not itself say "a different repository",
+# so it can name this repository's own slug too ("belongs in
+# alexsiri7/testproj"); fix_elsewhere_target checks the named repo against
+# $repo separately, since POSIX ERE cannot exclude one specific string from a
+# character class.
+FIX_ELSEWHERE_NAMED_RE='belongs? in `?('"${repo%%/*}"'/[A-Za-z0-9_.-]+)'
+# FIX_ELSEWHERE_NAMED_RE's own "belongs in owner/repo" has no "a different/
+# separate/another/other repository" wording to negate the way
+# FIX_ELSEWHERE_GENERIC_RE does, so FIX_ELSEWHERE_NEG_RE's own shape cannot
+# match it; this is the same negation idea, anchored to "belongs in" instead
+# ("the fix does not belong in owner/repo", "doesn't belong in owner/repo" —
+# a denial, not a confirmation, matching R1's reproduced verdict).
+FIX_ELSEWHERE_NAMED_NEG_RE='(\b(not|never|no)|n.t)\b( [a-z]+){0,2} belongs? in'
+# A verdict whose own work waits on another repository's change: "blocked on
+# owner/repo#N", "depends on owner/repo#N", "a change there must land first"
+# (or merge/ship/deploy/release first), "this part cannot start until it
+# ships", "before this part can proceed", "this item cannot proceed until it
+# ships" (triage.md's own "this item"), "it must ship before this can
+# proceed", "a change there must land before this ships" or "...until this
+# ships", "once it ships, this issue can proceed", "after it merges this
+# issue can continue", "must merge first; then this repo can continue",
+# "pending their release". This issue still owes work, so it is a dependency,
+# not tracked there. "Until" and "before" count when a subject this issue's
+# own prose uses for itself — "part", "item", "issue", "work" — governs them
+# as the subject of a modal verb ("cannot", "needs", "must", "waits"...), not
+# merely shares a clause with them (so "checks this part of the input before
+# accepting it" does not count): the rest of the reason can describe the fix,
+# in the same words. The same subject-governs-a-modal-verb shape also counts
+# when the modal is "is"/"stays"/"remains" reaching "blocked until" ("this
+# issue is blocked until it ships", "this issue stays blocked until it
+# ships") or when the verb reaches "after"/"once"/"when" instead of
+# "until"/"before" ("this issue can only proceed after it ships", "this
+# issue can resume only when it ships"), and when the completion verb is
+# "owes" with one extra word allowed before it ("this item still owes work
+# after it", triage.md's own phrasing) — the same one-word allowance the
+# reversed, connector-first shape below already gives the resuming subject.
+# A bare "this"/"our"/"the remaining" right after
+# "until"/"before"/"then" counts too, whatever one of a handful of completion
+# verbs follows ("before this ships", "until this lands", "before this can
+# proceed", "then this repo can continue"), still with at most one word in
+# between, so that "merged before this repo's own release process ran" (a
+# noun phrase, not this issue's completion) does not count, nor does a bare
+# "it" ("before it can be stored" is the fix's own description, not this
+# issue's). The same "once"/"after" the elsewhere change completes, this
+# issue's own bare subject resumes, counts too ("once it ships, this issue
+# can proceed"), within the same sentence; the resuming subject is also read
+# as any bare "the <noun>" there ("once it ships, the dashboard can call
+# it") — unlike the "until"/"before"/"then" shape above, this one only ever
+# follows a completion verb already named earlier in the same clause, so it
+# cannot also catch the fix's own completion elsewhere ("records a fault
+# until the merge fallback runs" has no leading "once"/"after" to anchor on).
+# A verdict's own prose can also name itself by the possessive "this
+# repository's <noun>" instead of "this"/"our"/"the remaining" ("this
+# repository's dashboard needs it before it can show the queue"), the same
+# modal-reaching-until/before shape as the enumerated nouns above. And a
+# subject tagged "in this repo" (instead of "here") can wait on the fix with
+# no until/before/once/after connector at all, just "wait(s) for" directly
+# ("the UI change in this repo has to wait for that release"). "Pending"
+# alone, without "until"/"before", is weaker (FIX_DEPENDENCY_PENDING_RE
+# below): it also matches the fix's own state ("a fix pending their next
+# release"), so it defers to FIX_PENDING_DESCRIBES_RE instead of counting
+# outright. The subject-modal shape's modal also reaches "has to"/"have to"
+# ("this issue has to wait until that change ships"), and a bare "first"
+# right after it counts the same as "until"/"before"/"after"/"once"/"when"
+# ("this issue still needs that endpoint to exist first") — the same cue
+# the "(land|merge|ship|deploy|release)(s|ed)? first" shape already gives a
+# named completion verb, generalized to the subject-modal shape's own reach
+# group (R3).
+FIX_DEPENDENCY_RE='(depends? on|blocked (by|on)|waits? (on|for)|waiting (on|for)) `?'"$CROSS_REPO_REF_RE"'|(land|merge|ship|deploy|release)(s|ed)? first|\b(this|our|the remaining) (part|item|issue|work)\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes|has to|have to)\b([^.;]|\.[^ ])*\b(until|before|after|once|when|first)\b|\bthis repository'\''s [a-z]+\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\b(until|before)\b|\b(until|before) (this|our|the remaining) (part|item|issue|work)\b|\b(until|before|then) (this|our|the remaining)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+)( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\b(this|our|the remaining|the [a-z]+)( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\bin this repo(sitory)?\b([^.;]|\.[^ ])*\bwaits? for\b'
+# FIX_DEPENDENCY_RE's own subject is one of four enumerated nouns ("part",
+# "item", "issue", "work"); that list cannot enumerate every noun a verdict
+# might use for this issue's own local work ("the dashboard here needs an API
+# change in another repository ... before the dashboard here can use it").
+# A bare "here" right after a "the "-prefixed noun (one or two words, "the
+# settle script here") is this issue's own local-work cue regardless of which
+# noun it names, so it stands in for the enumerated list in the same four
+# shapes FIX_DEPENDENCY_RE checks: the subject governing a modal verb that
+# reaches "until"/"before"/"after"/"once"/"when" or reaches "owes" with one
+# extra word allowed before it ("the settle script here still owes work
+# after it merges"), "until"/"before" followed by the subject,
+# "until"/"before"/"then" followed by the subject and a completion verb, and
+# — since "here" is as unambiguous an anchor as the enumerated nouns, this
+# one also allows the once/after shape FIX_DEPENDENCY_RE's own version
+# requires "it"/"that"/"the <word>" to open on — "once alexsiri7/lachesis#445
+# merges, the settle script here can call it".
+FIX_DEPENDENCY_HERE_RE='\bthe [a-z]+( [a-z]+)? here\b( [a-z]+)?[ ]*(cannot|can|needs?|must|waits?|is|stays|remains|owes)\b([^.;]|\.[^ ])*\b(until|before|after|once|when)\b|\b(until|before) the [a-z]+( [a-z]+)? here\b|\b(until|before|then) the [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b|\b(once|after) (it|that|the [a-z]+|'"$CROSS_REPO_REF_RE"')( [a-z]+)? (ships?|lands?|merges?|is (merged|released|deployed))\b([^.;]|\.[^ ])*\bthe [a-z]+( [a-z]+)? here( [a-z]+)? (can|ships?|lands?|merges?|proceeds?|runs?|starts?)\b'
+# The weaker "pending" cues: a subject this issue's own prose uses for itself
+# governing a modal verb that eventually reaches "pending" ("this part needs
+# the other fix, pending its release"), or the fix described as pending a
+# release/merge/fix/change. Checked only when FIX_DEPENDENCY_RE did not
+# already match, since a verdict naming a real dependency elsewhere should
+# count regardless of any "fix pending" phrasing sharing the same reason.
+FIX_DEPENDENCY_PENDING_RE='\b(this|our|the remaining) (part|item|issue|work)\b[ ]*(cannot|can|needs?|must|waits?)\b([^.;]|\.[^ ])*\bpending\b|\bpending (its|their|a|the)( [a-z]+)? (release|merge|fix|change)\b'
+# A verdict describing the fix itself as pending ("a fix pending their next
+# release") shares FIX_DEPENDENCY_PENDING_RE's bare "pending" cue, but names
+# the fix's own state, not this issue's remaining work — exclude it from
+# elsewhere_dependency so it falls through to being tracked there.
+FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # A plan-level stop naming a part that waits on another issue and should be
 # split off — the same scope call triage's own SPLIT_RE grammar answers, said
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
+
+# PLAN_STOP, outcome.ts's plan-level stop, lives in lib/ship-verdict.sh.
+
+# scope_stop — true when the verdict is a blocked or plan-level stop, the two
+# a scope call (land it here, fix elsewhere) can answer.
+scope_stop() {
+  [[ "$verdict" == "$VERDICT_BLOCKED"* || "$verdict" == "$PLAN_STOP"* ]]
+}
 
 # A fixed-grammar BLOCKED reason (#377 review R1-R4): triage.md tells the
 # model to use this exact form only once it has itself decided the fix would
@@ -423,11 +566,91 @@ accept_risk_stop() {
 
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
-  case "$verdict" in
-    "$VERDICT_BLOCKED"*|"Not done: planning stopped on calls only a person can make"*) ;;
-    *) return 1 ;;
-  esac
+  scope_stop || return 1
   grep -qiE "$LAND_HERE_RE" <<<"$verdict_block" && ! grep -qE "$CROSS_REPO_REF_RE" <<<"$verdict_block"
+}
+
+# other_repos — prints each other repository of this repository's owner named
+# in $1 (default: the whole verdict_block), lowercased, once.
+other_repos() {
+  local scope="${1:-$verdict_block}"
+  grep -oiE "(^|[^A-Za-z0-9_.-])${repo%%/*}/[A-Za-z0-9_.-]+" <<<"$scope" \
+    | sed -E 's#^[^A-Za-z0-9]*##; s#[.]+$##' | tr '[:upper:]' '[:lower:]' \
+    | grep -vxF "${repo,,}" | awk '!seen[$0]++'
+}
+
+# elsewhere_dependency — true when a blocked or plan-level stop names another
+# repository of this owner and says this issue's own work waits on a change
+# there. The blocked template's own "blocked on " is no cue: the reason after
+# it may open with the ref that already tracks the fix. FIX_DEPENDENCY_RE and
+# FIX_DEPENDENCY_HERE_RE's cues count outright, even alongside a "fix
+# pending" phrase describing the fix elsewhere in the same reason (an
+# explicit "depends on owner/repo#N" is a real dependency regardless). Only
+# the weaker FIX_DEPENDENCY_PENDING_RE cues, checked second, defer to
+# FIX_PENDING_DESCRIBES_RE: a verdict that describes the fix itself as
+# pending (FIX_PENDING_DESCRIBES_RE) is not this issue's own dependency even
+# when it trips FIX_DEPENDENCY_PENDING_RE's bare "pending" cue.
+elsewhere_dependency() {
+  scope_stop || return 1
+  [ -n "$(other_repos)" ] || return 1
+  local reason="${verdict_block#"$VERDICT_BLOCKED"}"
+  grep -qiE "$FIX_DEPENDENCY_RE" <<<"$reason" && return 0
+  grep -qiE "$FIX_DEPENDENCY_HERE_RE" <<<"$reason" && return 0
+  grep -qiE "$FIX_DEPENDENCY_PENDING_RE" <<<"$reason" || return 1
+  ! grep -qiE "$FIX_PENDING_DESCRIBES_RE" <<<"$reason"
+}
+
+# fix_elsewhere_target — prints the repository a blocked or plan-level stop
+# says the fix belongs in, and is true, when its prose says so and names
+# exactly one other repository of this repository's owner, and is not a
+# dependency on a change there. FIX_ELSEWHERE_NAMED_RE's "belongs in
+# owner/repo" can name this repository's own slug too ("the fix belongs in
+# alexsiri7/testproj"), which is not an elsewhere signal at all; the repo it
+# names must differ from $repo once a trailing sentence-ending period is
+# stripped the same way other_repos() strips one (R1) — without that strip,
+# "belongs in alexsiri7/testproj." (period) is not string-equal to
+# "alexsiri7/testproj" and the guard would wrongly let a same-owner repo
+# mentioned anywhere else in the block stand in as the target instead of
+# vetoing the self-reference. Because FIX_ELSEWHERE_NAMED_RE already names the
+# target directly, that name alone is the target — never a different repo
+# found by scanning the rest of the block (other_repos), which could be an
+# unrelated same-owner mention (R1).
+#
+# FIX_ELSEWHERE_GENERIC_RE's own phrase never names a repository (it only
+# ever says "a different/separate/another/other repository"), so the repo it
+# means has to be read from elsewhere in the verdict — but a same-owner repo
+# mention anywhere in the block (a stale precedent citation, an unrelated
+# cross-repo ref) is not necessarily the one the phrase is about (R1), and the
+# phrase itself can be negated ("the fix does not live in a different
+# repository" — R2, FIX_ELSEWHERE_NEG_RE). Both are checked against the same
+# bounded span the phrase matched in — the sentence containing it, using
+# FIX_DEPENDENCY_RE's own ([^.;]|\.[^ ])* idiom so the span does not cross a
+# sentence boundary — rather than the whole verdict_block.
+fix_elsewhere_target() {
+  scope_stop || return 1
+  if grep -qiE "$FIX_ELSEWHERE_GENERIC_RE" <<<"$verdict_block"; then
+    local scope
+    scope=$(grep -oiE "([^.;]|\\.[^ ])*${FIX_ELSEWHERE_GENERIC_RE}([^.;]|\\.[^ ])*" \
+      <<<"$verdict_block" | head -1)
+    grep -qiE "$FIX_ELSEWHERE_NEG_RE" <<<"$scope" && return 1
+    elsewhere_dependency && return 1
+    local -a named
+    mapfile -t named < <(other_repos "$scope")
+    [ "${#named[@]}" -eq 1 ] || return 1
+    echo "${named[0]}"
+    return 0
+  fi
+  local scope named_elsewhere
+  scope=$(grep -oiE "([^.;]|\\.[^ ])*${FIX_ELSEWHERE_NAMED_RE}([^.;]|\\.[^ ])*" \
+    <<<"$verdict_block" | head -1)
+  [ -n "$scope" ] || return 1
+  grep -qiE "$FIX_ELSEWHERE_NAMED_NEG_RE" <<<"$scope" && return 1
+  named_elsewhere=$(grep -oiE "$FIX_ELSEWHERE_NAMED_RE" <<<"$scope" \
+    | grep -oiE "${repo%%/*}"'/[A-Za-z0-9_.-]+' | head -1 | sed -E 's#[.]+$##')
+  [ -n "$named_elsewhere" ] || return 1
+  [[ "${named_elsewhere,,}" != "${repo,,}" ]] || return 1
+  elsewhere_dependency && return 1
+  echo "${named_elsewhere,,}"
 }
 
 # plan_split_stop — true when a plan-level stop (outcome.ts's catch-all, not
@@ -436,10 +659,7 @@ land_here_stop() {
 # "owner/repo#N" mentions are excluded when it is built), so this never fires
 # on a real dependency in another repository.
 plan_split_stop() {
-  case "$verdict" in
-    "Not done: planning stopped on calls only a person can make"*) ;;
-    *) return 1 ;;
-  esac
+  [[ "$verdict" == "$PLAN_STOP"* ]] || return 1
   grep -qiE "$PLAN_SPLIT_RE" <<<"$verdict_block" || return 1
   lookup_ref_kinds
   local ref
@@ -486,7 +706,12 @@ fi
 tier=$(severity_tier "$declared_tier" "$verdict_block"$'\n'"$title")
 [ "$health_filed" = 1 ] && tier=3
 owner_blocked=0
-[[ "$verdict" == "$VERDICT_BLOCKED"* ]] && owner_only_blocker "$verdict_block" && owner_blocked=1
+# PLAN_STOP's own fixed wording ("calls only a person can make") trips the
+# owner-blocker keyword floor by itself; check the free prose after it, not
+# the template.
+blocker_text="$verdict_block"
+[[ "$verdict" == "$PLAN_STOP"* ]] && blocker_text="${verdict_block#"$PLAN_STOP".}"
+scope_stop && owner_only_blocker "$blocker_text" && owner_blocked=1
 # A "Not done: blocked on" verdict naming a credential cue word beside an
 # UPPER_SNAKE variable or a third-party account is an owner-held secret even
 # when its wording misses the keyword floor above (#305 R2); the verdict
@@ -502,7 +727,8 @@ esac
 if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # A judgment close (precedent, spec, feedback) is vetoed on tier 3, on a
   # verdict that leaves what the project should be to the owner, on a scope
-  # call (#270), and on an owner-only blocker (#320): closing it is itself a
+  # call (#270, #370), on a dependency on another repository's change (#370),
+  # and on an owner-only blocker (#320): closing it is itself a
   # judgment call the factory would take with no question asked, exactly what
   # asking with no default (below) exists to avoid. The #259 stop cites
   # "precedent issue #212" for where its fix once landed, and closed #212
@@ -511,7 +737,8 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   [ "$tier" = 3 ] && fc_judge=0
   [ "$owner_blocked" = 1 ] && fc_judge=0
   grep -qiE "$FC_SPEC_DECISION_RE" <<<"$verdict_block" && fc_judge=0
-  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop; } && fc_judge=0
+  { [[ "$verdict" =~ $SPLIT_RE ]] || land_here_stop || fix_elsewhere_target >/dev/null || elsewhere_dependency; } \
+    && fc_judge=0
   [ "$accept_risk" = 1 ] && fc_judge=0
 
   # self-resolved: an alert pipeline-health filed whose condition is false now
@@ -750,6 +977,156 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# qualify_bare_refs — $1 with every bare "#N" (BARE_REF_BOUNDARY_RE above
+# excludes "owner/repo#N") rewritten to "$repo#N". Without this, a problem/fix
+# copied verbatim into a different repository's filed issue has every bare #N
+# silently resolve against the target's own issue numbering instead of this
+# repo's. Two shapes are left unrewritten as implausible issue references
+# (R2): a 5-or-more-digit run (a hex colour's #RRGGBB is 6 digits; every real
+# issue number in this project is under 1000) and a 1-to-4-digit run
+# immediately followed by a word a real issue reference is never followed by
+# directly — "background"/"colour" (a hex colour, "#333 background") or
+# "priority" (a ranked item, "#1 priority"). Both protect the digits behind a
+# sentinel no "#" survives to, so the rewrite below skips them, then restore
+# the original "#N" afterward.
+BARE_REF_NONISSUE_FOLLOW_RE='(background|colou?r|priority)\b'
+qualify_bare_refs() {
+  local sentinel='@@archon-bare-ref@@'
+  sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]{5,})#\\1${sentinel}\\2${sentinel}#g" <<<"$1" \
+    | sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]{1,4})( ${BARE_REF_NONISSUE_FOLLOW_RE})#\\1${sentinel}\\2${sentinel}\\3#g" \
+    | sed -E "s#(^|${BARE_REF_BOUNDARY_RE})\\#([0-9]+)#\\1${repo}\\#\\2#g" \
+    | sed -E "s#${sentinel}([0-9]+)${sentinel}#\\#\\1#g"
+}
+
+# settle_tracked_elsewhere — when the verdict says the fix belongs in another
+# repository Lachesis has registered (#370), files it there, or links the open
+# issue there that already tracks it, and closes this issue as tracked there,
+# asking nothing; exits 0. Returns, for the owner's question below, when any
+# check does not hold or a GitHub call fails. Tier 3 does not stop it: filing
+# elsewhere takes no dangerous action, and the target's own settle applies its
+# tiers to the fix — the filed issue carries archon:queued (R1), the same
+# label every other call site sets so issue-pickup-cron.sh's queue scan
+# reaches it. The filed issue carries archon-tracked-from, so a close that
+# fails falls through to the park/ask tail (R4) naming the target, and the
+# next settle links that issue instead of filing it again.
+settle_tracked_elsewhere() {
+  local target security state list num="" how n url problem fix repo_lc
+  local title="$title"
+  local -a named_nums open_nums=() labels=()
+  repo_lc="${repo,,}"
+  target=$(fix_elsewhere_target) || return 0
+  [ "$owner_blocked" = 1 ] && return 0
+  { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
+      || severity_owner_secret_sentence "$verdict_block"; } && return 0
+  comments_carry '<!-- archon-settle-tracked-elsewhere: ' && return 0
+  lookup_ref_kinds
+  [ "$all_refs_known" = 1 ] || return 0
+  for n in "${refs[@]}"; do
+    case "${kind[$n]:-}" in open-issue|pr) return 0 ;; esac
+  done
+  if ! lachesis_registered "$target"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — the fix belongs in $target, which is not registered with Lachesis (or Lachesis could not say); asking the owner"
+    return 0
+  fi
+  security=$(gh api "repos/$repo/issues/$issue" \
+    --jq 'any(.labels[]?; .name | ascii_downcase == "security")' 2>/dev/null)
+  if [ "$security" != true ] && [ "$security" != false ]; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its labels; not filed in $target"
+    return 0
+  fi
+
+  mapfile -t named_nums < <(grep -oiE "${target//./\\.}#[0-9]+" <<<"$verdict_block" \
+    | grep -oE '[0-9]+$' | awk '!seen[$0]++')
+  for n in "${named_nums[@]}"; do
+    if ! state=$(gh api "repos/$target/issues/$n" --jq 'if .pull_request then "pr" else .state end' 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not look up $target#$n; not filed there"
+      return 0
+    fi
+    [ "$state" = open ] && open_nums+=("$n")
+  done
+  [ "${#open_nums[@]}" -gt 1 ] && return 0
+  if [ "${#open_nums[@]}" -eq 1 ]; then
+    num=${open_nums[0]} how="the verdict names $target#$num, which is open"
+  else
+    # A target issue this settle path filed earlier carries the marker; one a
+    # human or another process filed to track the same fix carries no marker
+    # but names this issue as a fully-qualified ref ($repo#$issue, the same
+    # boundary bare refs use, so "alexsiri7/testproj#4770" is not read as
+    # naming #477) — #370's own example (alexsiri7/interstellarai.net#369,
+    # "From the Cosmic Match security audit (alexsiri7/cosmic-match#477,
+    # SEC-09…)") has neither a named_nums ref nor a marker (R2). An issue
+    # carrying a marker for a *different* original issue is excluded from the
+    # ref fallback even if its quoted problem/fix text also happens to
+    # mention this issue's ref in passing: that issue already tracks
+    # something else.
+    if ! list=$(gh issue list --repo "$target" --state open --limit 500 --json number,body 2>/dev/null) \
+        || ! num=$(jq -r --arg marker "<!-- archon-tracked-from: ${repo,,}#$issue -->" \
+                     --arg refRe "(^|${BARE_REF_BOUNDARY_RE})${repo_lc//./\\.}#${issue}(\$|${BARE_REF_BOUNDARY_RE})" \
+                     '[.[] | select(((.body // "") | ascii_downcase) as $b
+                       | ($b | contains($marker))
+                         or (($b | test($refRe)) and (($b | contains("<!-- archon-tracked-from:")) | not))
+                       ) | .number] | min // empty' \
+                     <<<"$list" 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not list $target's open issues to check for one already tracking it; not filed there"
+      return 0
+    fi
+    [ -n "$num" ] && how="$target#$num, which is open, links back to $repo#$issue"
+  fi
+
+  if [ -z "$num" ]; then
+    labels=(--label archon:queued)
+    if [ "$security" = true ]; then
+      gh label create security --repo "$target" --color B60205 --description "Security finding" >/dev/null 2>&1 || true
+      labels+=(--label security)
+    fi
+    problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
+    fix=$verdict_block
+    title=$(qualify_bare_refs "$title")
+    problem=$(qualify_bare_refs "$problem")
+    fix=$(qualify_bare_refs "$fix")
+    [ "${#problem}" -gt 30000 ] && problem="${problem:0:30000}…"
+    [ "${#fix}" -gt 8000 ] && fix="${fix:0:8000}…"
+    if ! url=$(gh issue create --repo "$target" --title "$title" "${labels[@]}" --body "Filed by the factory from $repo#$issue (alexsiri7/interstellarai.net#370): the run there found that the fix belongs in this repository.
+
+## Problem (from $repo#$issue)
+
+**${title}**
+
+${problem}
+
+## The fix, as the run there found it
+
+${fix}
+
+<!-- archon-tracked-from: $repo#$issue -->
+<!-- lachesis:automated -->" 2>/dev/null); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not file the fix in $target; asking the owner"
+      return 0
+    fi
+    num=${url##*/}
+    if ! [[ "$num" =~ ^[0-9]+$ ]]; then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — filing in $target printed no issue number; asking the owner"
+      return 0
+    fi
+    how="filed there as $target#$num"
+  fi
+
+  close_detail="Reason: the fix belongs in $target, which Lachesis has registered; $how. Decided without asking (#370)."
+  act_marker="<!-- archon-settle-tracked-elsewhere: $target#$num -->"
+  lachesis_pickup_enabled \
+    && act_note="Closed #$issue as tracked in $target#$num, where its fix belongs. Taken without asking (#370)."
+  close_as_done "tracked in $target#$num" --reason "not planned"
+  # close_as_done exits 0 on success, so reaching here means it failed: the
+  # fix is already filed in $target, so don't exit 1 (unstick_stale would read
+  # that as "nothing happened" and release or re-queue with a false "no run
+  # was found" comment, R4) — fall through to the same park/ask tail every
+  # other close_as_done failure in this file already uses, naming
+  # $target#$num so the question doesn't ask as if nothing had been filed.
+  act_marker="" act_note="" close_detail=""
+  tracked_elsewhere_close_failed="$target#$num"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — tracked in $target#$num, but the close failed; asking the owner to close it"
+}
+
 # settle_accept_risk — answers a MEDIUM or LOW security finding stopped only
 # on a requirement's trade-off (accept_risk_stop) with "accept and document",
 # releases the issue to run again with that as direction and exits 0 (#377).
@@ -784,6 +1161,7 @@ if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_plan_split
   settle_accept_risk
 fi
+[ "$health_filed" = 0 ] && settle_tracked_elsewhere
 
 stale_note=""
 # An owner-only blocker is not released with pickup on (#320): it is asked with
@@ -1073,6 +1451,12 @@ ${question}" ;;
     ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${run_log}" ;;
 esac
 
+# settle_tracked_elsewhere already filed the fix in $tracked_elsewhere_close_failed
+# before its close of #$issue failed (R4): settle_tracked_elsewhere returns
+# before filing on every other park/ask reason above (a secret blocker, an
+# unregistered target, ...), so this never competes with their question text.
+[ -n "$tracked_elsewhere_close_failed" ] \
+  && question="archon-ship finished on #$issue without a PR: its fix belongs in $tracked_elsewhere_close_failed, which Lachesis has registered; the fix is already filed there, but closing #$issue as tracked there failed. Close #$issue as tracked in $tracked_elsewhere_close_failed, or answer this question to let the factory try the close again."
 owner_conditions="" condition_markers=""
 if [ "$health_filed" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]]; then
   owner_conditions=$(oc_pending "$repo" "$verdict_block")
