@@ -116,7 +116,7 @@ case "$1" in
   read_fuel) echo '{"accounts":[{"name":"factory","used_percent":33},{"name":"main","used_percent":12}]}' ;;
 esac
 STUB
-    # ntfy-read: the topic's last 24h; two disk alerts, one morning pass, one open.
+    # ntfy-read: the topic's last 12h; two disk alerts, one morning pass, one open.
     cat > "$NTFY_READ_CMD" <<'STUB'
 #!/usr/bin/env bash
 echo '{"event":"open","time":1797400000}'
@@ -154,14 +154,22 @@ teardown() {
     [ ! -d "$MORNING_PASS_STATE/runs" ]
 }
 
-@test "the snapshot groups the last 24h of ntfy alerts by title, without the morning pass's own" {
+@test "the snapshot groups the last 12h of ntfy alerts by title, without the morning pass's own" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [[ "$output" == *"3 factory alerts in the last 24h"* ]]
-    [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%))"*": disk still >=85%"* ]]
+    [[ "$output" == *"3 factory alerts in the last 12h"* ]]
+    [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%)) [05:46Z..06:46Z]: disk still >=85%"* ]]
     [[ "$output" == *"1x Shipped: reli #1"* ]]
     [[ "$output" != *"Morning pass: needs you"* ]]
     ! grep -q '^curl ' "$T/argv"
+}
+
+@test "with no NTFY_READ_CMD override, the default path curls ntfy.sh for the last 12h" {
+    unset NTFY_READ_CMD
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    grep -qx "curl -s --fail -m 30 https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h" "$T/argv"
+    [[ "$output" == *"no factory alerts in the last 12h"* ]]
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {
