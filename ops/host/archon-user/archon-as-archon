@@ -47,7 +47,7 @@
 #   gh-probe                         gh auth + push access per factory repo
 #   worktree-trim [--dry-run] [--tmp-only]
 #                                    remove stale task worktrees (no open PR, idle 4h),
-#                                    cargo build dirs idle 2 days, /tmp Cargo build
+#                                    cargo build dirs idle 6h, /tmp Cargo build
 #                                    dirs idle 2d, and archon's own top-level entries
 #                                    in /tmp and ~/tmp idle 12h;
 #                                    --tmp-only: just the last (no gh calls, every tick)
@@ -592,12 +592,14 @@ verb_worktree_trim() {
     # Cargo build dirs ($ARCHON_HOME_DIR/.cargo/config.toml, written by
     # install.sh step 5: build-dir = .cache/cargo-build/{workspace-path-hash},
     # laid out <2 hex>/<rest of hash>/). Nothing else removes them; one nothing
-    # wrote to for 2 days goes, and cargo rebuilds it on demand.
+    # wrote to for 6 hours goes, and cargo rebuilds it on demand. Not 2 days:
+    # each musenmingle worktree builds 10-35 GB, and on 2026-12-16 a day of
+    # runs took the disk from 85% to 94% before any dir was 2 days old.
     local bd_root="$ARCHON_HOME_DIR/.cache/cargo-build" bd bd_removed=0 bd_mb=0
     for bd in "$bd_root"/*/*/; do
         [ -d "$bd" ] || continue
         bd=${bd%/}
-        recently_written "$bd" -mmin -2880 && continue
+        recently_written "$bd" -mmin -360 && continue
         size=$(du -sm "$bd" 2>/dev/null | cut -f1 || true); size=${size:-0}
         if [ "$dry" = 1 ]; then
             echo "autoclean: would remove cargo build dir $bd (${size}MB)"
