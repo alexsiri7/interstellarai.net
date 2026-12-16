@@ -30,6 +30,7 @@ setup() {
     export OPS_CHECKOUT="$T/live"
     export LACHESIS_CALL_CMD="$T/lachesis"
     export PIPELINE_STATUS="$T/pipeline-status"
+    export NTFY_READ_CMD="$T/ntfy-read"
     export SESSION_MSG="All quiet: 2 landed, no security problem found."
     export SESSION_STATUS="needs_owner=no"
     export SESSION_DONE=1
@@ -115,8 +116,17 @@ case "$1" in
   read_fuel) echo '{"accounts":[{"name":"factory","used_percent":33},{"name":"main","used_percent":12}]}' ;;
 esac
 STUB
+    # ntfy-read: the topic's last 12h; two disk alerts, one morning pass, one open.
+    cat > "$NTFY_READ_CMD" <<'STUB'
+#!/usr/bin/env bash
+echo '{"event":"open","time":1797400000}'
+echo '{"event":"message","time":1797400000,"title":"Disk warning: /mnt/ext-fast 85% (was 85%)","message":"disk still >=85%"}'
+echo '{"event":"message","time":1797403600,"title":"Disk warning: /mnt/ext-fast 93% (was 93%)","message":"disk still\n>=85%"}'
+echo '{"event":"message","time":1797403700,"title":"Morning pass: needs you","message":"own"}'
+echo '{"event":"message","time":1797403800,"title":"Shipped: reli #1","message":"deployed"}'
+STUB
     printf '#!/usr/bin/env bash\necho "REPO PRs ISSUES CI"\nprintf "reli 1 2 \\033[0;31mFAIL\\033[0m\\n"\n' > "$PIPELINE_STATUS"
-    chmod +x "$STUB_BIN"/* "$LACHESIS_CALL_CMD" "$PIPELINE_STATUS"
+    chmod +x "$STUB_BIN"/* "$LACHESIS_CALL_CMD" "$PIPELINE_STATUS" "$NTFY_READ_CMD"
     export PATH="$STUB_BIN:$PATH"
     : > "$T/argv"
 }
@@ -142,6 +152,24 @@ teardown() {
     ! grep -q '^claude ' "$T/argv"
     ! grep -q '^curl ' "$T/argv"
     [ ! -d "$MORNING_PASS_STATE/runs" ]
+}
+
+@test "the snapshot groups the last 12h of ntfy alerts by title, without the morning pass's own" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"3 factory alerts in the last 12h"* ]]
+    [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%)) [05:46Z..06:46Z]: disk still >=85%"* ]]
+    [[ "$output" == *"1x Shipped: reli #1"* ]]
+    [[ "$output" != *"Morning pass: needs you"* ]]
+    ! grep -q '^curl ' "$T/argv"
+}
+
+@test "with no NTFY_READ_CMD override, the default path curls ntfy.sh for the last 12h" {
+    unset NTFY_READ_CMD
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    grep -qx "curl -s --fail -m 30 https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h" "$T/argv"
+    [[ "$output" == *"no factory alerts in the last 12h"* ]]
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {
