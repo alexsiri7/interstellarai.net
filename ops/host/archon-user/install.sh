@@ -735,7 +735,7 @@ CLAUDE_BIN_PATH=$AH/.local/bin/claude
 # also covers `git worktree add /tmp/x && cargo test`, which the per-worktree
 # config (pipeline-health-cron.sh, #131) never reaches: /tmp is on the slow
 # root SSD (#133). A worktree's own .cargo/config.toml still wins. Final
-# binaries stay in ./target; worktree-trim drops build dirs idle 2 days.
+# binaries stay in ./target; worktree-trim drops build dirs idle 6 hours.
 write_ah_file "$AH/.cargo/config.toml" 0640 "# Managed by ops/host/archon-user/install.sh (step 5), issue #133.
 [build]
 build-dir = \"$AH/.cache/cargo-build/{workspace-path-hash}\"
