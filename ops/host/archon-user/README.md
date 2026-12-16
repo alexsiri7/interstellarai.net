@@ -105,8 +105,17 @@ This creates the user and tightens permissions (home 0750, secret dirs 0700, ACL
 every other mount entry, NTFS `umask=077`). It copies the toolchains (about 12 GB onto
 `/mnt/ext-fast`, a few minutes) and installs the wrapper, sudoers drop-in and system unit.
 The unit is installed but not started. It prints `already done` for anything already in
-place. Re-run it after adding a project or a top-level directory under `/mnt/ext-fast`,
-or to resync the toolchains.
+place. Re-run it to resync the toolchains, or after adding a directory under `/home` or
+a mount other than `/mnt/ext-fast` under `/mnt/*`. A project or other top-level directory
+created directly under `/mnt/ext-fast` (`mkdir`, a fresh clone) now inherits the archon
+deny automatically, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — but
+one moved or renamed in from elsewhere on the same mount keeps its old ACL and still
+needs a re-run. The same applies, more urgently, if `archon` (the engine checkout) or
+`lost+found` — entries archon can reach but does not own — is ever deleted and
+recreated: the instant it reappears it inherits the new deny from `/mnt/ext-fast`'s
+default ACL, silently locking archon out of its own engine checkout until the next
+`install.sh` run strips the stray entry. Re-run `install.sh` immediately after
+recreating either, not just "the next time it happens to run."
 
 It adds asiri to group `archon`, so asiri can read the factory's logs. Your running
 shells do not see the new group until you log out and back in, or run `newgrp archon` in
@@ -244,8 +253,8 @@ Removing it entirely:
 
 - `sudo rm /etc/sudoers.d/archon-user /usr/local/bin/archon-as-archon /etc/systemd/system/archon-serve.service`
 - `sudo rm -r /usr/local/sbin/archon-{user-install,host-install,ops-promote} /usr/local/lib/archon-ops`
+- `sudo setfacl -x u:archon <paths>` (or leave the ACLs; they name a user that no longer exists — but resolve the name *before* `userdel` below, since `setfacl -x u:archon` fails once the account is gone). `/mnt/ext-fast` itself also carries the *default* ACL step 3 sets (so a directory created under it inherits the deny without a re-run); plain `-x u:archon` does not remove that, so for it use `sudo setfacl -x u:archon,d:u:archon /mnt/ext-fast` (or `setfacl -k /mnt/ext-fast` to drop the whole default ACL) — also before `userdel`.
 - `sudo userdel archon` (its home `/mnt/ext-fast/archon-home` is kept until you delete it)
-- `sudo setfacl -x u:archon <paths>` (or leave the ACLs; they name a user that no longer exists)
 - `sudo rm /etc/apt/apt.conf.d/80-archon-user-docker-acl` (the hook that re-applies the docker ACL after every dpkg run)
 
 ## Living with it
@@ -328,7 +337,7 @@ until main's reset.
 - **Merging stays with asiri's gh** (`pr-maintenance-cron.sh`). The factory's PAT could merge as well, since contents and pull-requests write allow it; the ops-repo gates above are local for that reason.
 - **Home on `/mnt/ext-fast`.** `/` is small and was 100% full on 2026-09-26. Toolchains are non-snap copies (uv binary, Flutter SDK checkout): snaps refuse homes outside `/home` without `snap set system homedirs`, and fail under `no_new_privs`.
 - **NTFS `umask=077`.** Checked on 2026-09-26: no service user reads `/mnt/steam-*`. Ollama's models are in `/usr/share/ollama`, no dolt server is running, and the mounts hold the DB backups plus personal files. `uid=1000`, i.e. asiri, keeps full access.
-- **ACL deny (`u:archon:---`) rather than `chmod o-rwx`** on the mount entries. It shuts out exactly one user, changes nothing for asiri or anything else that reads those paths, and `setfacl -x u:archon` undoes it. `/mnt/ext-fast` itself becomes traverse-only for archon, so it cannot list names it was not told. The NTFS mounts (`fuseblk`, no ACLs) get `umask=077` in fstab instead.
+- **ACL deny (`u:archon:---`) rather than `chmod o-rwx`** on the mount entries. It shuts out exactly one user, and on every entry except `/mnt/ext-fast` itself it changes nothing for asiri or anything else that reads those paths, and `setfacl -x u:archon` undoes it. `/mnt/ext-fast` is the exception: step 3 also sets a *default* ACL there so a directory created under it later inherits the deny without a re-run, which means new entries created directly under `/mnt/ext-fast` take their group/other bits from that default ACL's `group::`/`other::` entries, copied from `/mnt/ext-fast`'s own access-ACL bits at the time `install.sh` ran (currently `r-x`/`r-x`) instead of from asiri's own umask, and undoing it needs `setfacl -x u:archon,d:u:archon /mnt/ext-fast` (or `setfacl -k /mnt/ext-fast`) — plain `setfacl -x u:archon` only removes the access entry. `/mnt/ext-fast` itself becomes traverse-only for archon, so it cannot list names it was not told. The NTFS mounts (`fuseblk`, no ACLs) get `umask=077` in fstab instead.
 - **No Docker for archon; the CLI is ACL-denied (#367).** The `docker` group is root-equivalent, so archon stays out of it, and an agent's `docker build` has never worked as archon: no verification image of an archon run can exist. The engine still tried to clean them up after every run and logged "verification image inventory failed", because it skips that cleanup only when `docker` does not resolve on `PATH`. `install.sh` step 3 therefore puts `u:archon:---` on `/usr/bin/docker`; `Bun.which` checks executability for the calling user, so the engine takes its silent skip branch for archon and nothing changes for anyone else. A `docker.io` upgrade replaces the binary and drops the ACL, so `/etc/apt/apt.conf.d/80-archon-user-docker-acl` re-applies it after every dpkg run (guarded, it never fails apt). `archon-serve` computes the check once per process: restart it after the first install. The selftest WARNs (not FAILs: it costs log noise, not access) when docker is executable again.
 
 ## Passwordless sudo
@@ -430,7 +439,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
   Delete what you no longer need by hand.
 - **An all-repositories token** (only after `install.sh --allow-all-repos-token`). It can write `alexsiri7/Archon` and any repo you create later. See (a).
-- **New directories under `/mnt/ext-fast` are world-readable by default.** Re-run `install.sh` after creating one. `verify.sh`'s sweep flags any it can read.
+- **New directories under `/home` or a mount other than `/mnt/ext-fast` under `/mnt/*` are world-readable by default.** Re-run `install.sh` after creating one there. `verify.sh`'s sweep flags any it can read. (A directory created directly under `/mnt/ext-fast` now inherits the archon deny immediately, via the default ACL `install.sh` sets on `/mnt/ext-fast` itself — no re-run needed for that case, but one moved or renamed into `/mnt/ext-fast` from elsewhere on the same mount keeps its old ACL and still needs one. If `archon` or `lost+found` is ever deleted and recreated, it too inherits the new deny the instant it reappears — re-run `install.sh` immediately, since nothing else strips that stray entry until the next run.)
 - **Process arguments are visible** to all users (`/proc` has no `hidepid`). No cron passes a secret on a command line (`lib/pg-backup.sh` uses the `PG*` environment).
 - **A local kernel exploit** is out of scope. `no_new_privs` removes setuid binaries as a route; this is not a VM.
 
