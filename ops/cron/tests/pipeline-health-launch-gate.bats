@@ -35,7 +35,7 @@ setup() {
     archon_branch_running_run() { return 1; }
     ASSIST="$STATE_DIR/assist"; : > "$ASSIST"
     nohup() { printf '%s\n' "$*" >> "$ASSIST"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     REQUESTS="$STATE_DIR/requests"; : > "$REQUESTS"
     build_drift_request() { printf '%s|%s|%s\n' "$@" >> "$REQUESTS"; }
     QUOTA_CALLS="$STATE_DIR/quota-calls"; : > "$QUOTA_CALLS"
