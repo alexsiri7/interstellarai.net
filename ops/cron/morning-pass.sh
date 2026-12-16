@@ -60,7 +60,8 @@
 # MORNING_PASS_TIMEOUT, MORNING_PASS_KEEP_SECONDS, MORNING_PASS_URL_WAIT,
 # MORNING_PASS_MODE (remote|print), MORNING_PASS_PROMPT (the fixed
 # instructions; default prompts/morning-pass.md), ARCHON_CRON_LOG_DIR,
-# PIPELINE_STATUS, MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live).
+# PIPELINE_STATUS, MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live),
+# NTFY_READ_CMD (prints the topic's last 24h as ntfy JSON lines; default curl).
 set -uo pipefail
 
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -238,6 +239,29 @@ snap_crontab() {
   [ -z "$variants" ] || printf '%s' "$variants"
 }
 
+# The factory's own ntfy alerts of the last 24h, one line per title: how many,
+# first and last time, and the newest body (titles differing only in numbers,
+# like "Disk warning: 85%" and "94%", are one line, with the first and the
+# newest title). The morning pass's own are left out.
+# Repeats show a problem that nothing fixed (disk 85% -> 94% over a day of
+# half-hourly "Disk warning"s on 2026-12-16, which no one read until the owner did).
+snap_ntfy() {
+  local raw
+  if [ -n "${NTFY_READ_CMD:-}" ]; then raw=$("$NTFY_READ_CMD")
+  elif [ -z "${NTFY_TOPIC:-}" ]; then echo "NTFY_TOPIC not set: could not read"; return
+  else raw=$(curl -s --fail -m 30 "https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=24h") \
+         || { echo "could not read the ntfy topic"; return; }
+  fi
+  jq -rs '
+    [ .[] | select(.event == "message") | select((.title // "") | startswith("Morning pass") | not) ]
+    | if length == 0 then "no factory alerts in the last 24h"
+      else "\(length) factory alerts in the last 24h",
+        ( group_by(.title // "" | gsub("[0-9]+"; "N")) | sort_by(-length) | .[]
+          | (sort_by(.time)) as $g
+          | "\($g | length)x \($g[-1].title // "(no title)")\(if ($g | length) > 1 and $g[0].title != $g[-1].title then " (first: \($g[0].title))" else "" end) [\($g[0].time | strftime("%H:%MZ"))..\($g[-1].time | strftime("%H:%MZ"))]: \($g[-1].message // "" | gsub("\n"; " ") | .[0:240])" )
+      end' <<<"$raw" 2>/dev/null || echo "could not parse the ntfy topic"
+}
+
 snap_pickup() {
   if lachesis_pickup_enabled; then echo "LACHESIS_PICKUP=on"; else echo "LACHESIS_PICKUP=off"; fi
 }
@@ -362,6 +386,7 @@ fi
   snap_fuel 2>&1 | section "Lachesis read_fuel"
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
+  snap_ntfy 2>&1 | section "factory ntfy alerts of the last 24h (grouped by title)"
 } > "$TMP/snapshot"
 
 build_prompt "$RUN_DIR" "$TMP/briefing" "$TMP/snapshot" > "$RUN_DIR/prompt.md"
