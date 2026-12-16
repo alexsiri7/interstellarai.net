@@ -115,11 +115,9 @@ STUB
     [ "$(grep -c -- "issue close" "$STATE_DIR/settle-gh-argv")" -eq 0 ]
 }
 
-# The launch runs as a background job nothing waits for, so poll for its record.
-# `command sleep`: setup() stubs sleep out. $1 is the log name's prefix; the
-# path is repo-relative so no argv carries the project's directory.
+# $1 is the log name's prefix; the path is repo-relative so no argv carries the
+# project's directory.
 assert_settled_launch() {
-    for _ in $(seq 1 100); do [ -s "$STATE_DIR/nohup-argv" ] && break; command sleep 0.05; done
     grep -qxF "$SCRIPT_DIR/lib/settle-ship-outcome.sh" "$STATE_DIR/nohup-argv"
     grep -qxF "test-project" "$STATE_DIR/nohup-argv"
     grep -qxF "bash" "$STATE_DIR/nohup-argv"
@@ -148,7 +146,7 @@ setup_main_ci_env() {
     SCRIPT_DIR="$STATE_DIR/scriptdir"
     # Records the settle wrapper's environment and argv; see assert_settled_launch.
     nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$@" > "$STATE_DIR/nohup-argv"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     load_tracked_labels
     load_fn find_tracked_issue
     load_fn sha_attempt_decide
@@ -927,7 +925,7 @@ setup_stuck_prs_env() {
     file_stuck_issue() { :; }
     archon() { :; }
     nohup() { printf '%s\n' "$@" >> "$STATE_DIR/nohup-argv"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     load_fn sha_attempt_decide
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
     load_fn check_stuck_prs
@@ -969,7 +967,6 @@ ARGV
 
     [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr1")" = "s1:1" ]
     [ "$(ls "$STATE_DIR/stuck-pr")" = "test-project-pr1" ]
-    for _ in $(seq 1 100); do [ -s "$STATE_DIR/nohup-argv" ] && break; command sleep 0.05; done
     grep -qxF "archon-pr-maintenance" "$STATE_DIR/nohup-argv"
     grep -qxF "PR #1" "$STATE_DIR/nohup-argv"
 }
@@ -1136,7 +1133,7 @@ setup_prod_deploy_env() {
     SCRIPT_DIR="$STATE_DIR/scriptdir"
     # Records the settle wrapper's environment and argv; see assert_settled_launch.
     nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$@" > "$STATE_DIR/nohup-argv"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     # HEAD "aaa" is hours old unless a case is about a fresh push.
     HEAD_FIXTURE='{"sha":"aaa","ts":"2026-01-01T00:00:00Z"}'
     # The listing leads with a stale run, which is what filed reli#1512.
@@ -1547,7 +1544,7 @@ setup_progress_env() {
     REPOS=("test-project")
     archon() { :; }
     nohup() { :; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     echo $(( $(date +%s) - 1800 )) > "$STATE_DIR/last-progress-ts"
     STALL_MARKER="$STATE_DIR/last-stall-diagnostic-ts"
     STALL_SET="$STATE_DIR/last-stall-diagnostic-set"

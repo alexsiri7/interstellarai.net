@@ -17,7 +17,7 @@ setup() {
     notify() { :; }
     archon() { :; }
     nohup() { :; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
 
     # The fake GitHub: open issues in issues.json, comments in comments.json,
     # one {"issue": N, "body": B} per comment.

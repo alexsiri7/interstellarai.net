@@ -400,7 +400,7 @@ load_trust() {
     archon_branch_running_run() { return 1; }
     ASSIST="$T/assist"; : > "$ASSIST"
     nohup() { printf '%s\n' "$*" >> "$ASSIST"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     red='"statusCheckRollup":[{"conclusion":"FAILURE"}]'
     export GH_PR_LIST="[$(pr 600 false BLOCKED alexsiri7 true archon/task-x | sed "s/}\$/,$red}/"), $(pr 601 false BLOCKED stranger false archon/task-y | sed "s/}\$/,$red}/"), $(pr 602 false BLOCKED alexsiri7 false archon/task-z | sed "s/}\$/,$red}/")]"
 
@@ -425,7 +425,7 @@ load_trust() {
     log() { echo "$*"; }
     ASSIST="$T/assist"; : > "$ASSIST"
     nohup() { printf '%s\n' "$*" >> "$ASSIST"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     archon_runs_known() { :; }
     archon_branch_running_run() { [ "$1" = archon/task-z ] && echo run-z; }
     red='"statusCheckRollup":[{"conclusion":"FAILURE"}]'
@@ -644,7 +644,7 @@ STUB
     log() { echo "$*"; }
     ASSIST="$T/assist"; : > "$ASSIST"
     nohup() { printf '%s\n' "$*" >> "$ASSIST"; }
-    disown() { :; }
+    disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     export GH_PR_LIST="[$(pr 610 false BLOCKED alexsiri7 false archon/a | jq -c '.labels=[{"name":"needs-owner-review"}] | .statusCheckRollup=[{"conclusion":"FAILURE","name":"CI"}]'), $(pr 611 false BLOCKED alexsiri7 false archon/b | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"unsafe-change"},{"conclusion":"SUCCESS","name":"CI"}]'), $(pr 612 false BLOCKED alexsiri7 false archon/c | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"safe-change"},{"conclusion":"SUCCESS","name":"CI"}]')]"
 
     check_pr_ci_retry proj || true
