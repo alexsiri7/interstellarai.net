@@ -1134,6 +1134,13 @@ parked run, `review_pr_merged` (only a readable `MERGED` state counts) over
 `gh_pr_state`, which `close_resolved_pr_escalations` also reads, and the per-tick
 `close_merged_reviews` sweep
 
+### `lib/check-runs.sh`
+
+`checks_green` / `failed_check_names` over `gh pr view --json statusCheckRollup`:
+groups runs by workflow and check name and judges each by its newest run only, so
+a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
+for the check (#414)
+
 ### `lib/secrets.sh`
 
 `secrets_load NAME...` / `secret_get NAME`: named keys from Doppler `factory/prd`
