@@ -407,3 +407,14 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls curl)" -eq 1 ]
     [ "$(calls 'gh pr merge')" -eq 0 ]
 }
+
+@test "checks_green reads only the newest run of each check, like pr_checks_green (#414)" {
+    source <(awk '/^checks_green\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON/ops-pr-review.sh")
+    checks_green '{"statusCheckRollup":[
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"CANCELLED"},
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"SUCCESS"}]}'
+    ! checks_green '{"statusCheckRollup":[
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"SUCCESS"},
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"FAILURE"}]}'
+    ! checks_green '{"statusCheckRollup":[]}'
+}

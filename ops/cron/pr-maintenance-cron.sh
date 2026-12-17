@@ -191,6 +191,15 @@ rebase_requested_for() {
   log "$PROJECT: PR #$1 already asked dependabot to rebase at ${2:0:7} — waiting for a new head"
 }
 
+# newest_check_runs — a jq definition: the PR view's statusCheckRollup with
+# only the newest run of each check, by workflow and name. A rerun, or a run
+# a newer push cancelled, leaves the earlier run in the rollup; only the
+# newest says how the check stands (#414).
+NEWEST_CHECK_RUNS_JQ='def newest_check_runs:
+  (.statusCheckRollup // [])
+  | group_by([.workflowName // "", .name // .context // ""])
+  | map(max_by(.startedAt // ""));'
+
 # failing_check_names <number> — the names of the PR's checks that concluded
 # failed, one per line, reduced to a safe character set: they go into an issue
 # body. Prints nothing when none failed; exit 1 when the checks cannot be read.
@@ -201,8 +210,8 @@ rebase_requested_for() {
 failing_check_names() {
   local view
   view=$(gh pr view "$1" --json statusCheckRollup 2>>"$LOG_DIR/pr-maintenance-errors.log") || return 1
-  printf '%s' "$view" | jq -r '
-    .statusCheckRollup[]?
+  printf '%s' "$view" | jq -r "$NEWEST_CHECK_RUNS_JQ"'
+    newest_check_runs[]
     | select((.conclusion // .state // "") | ascii_upcase
              | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))
     | (.name // .context // "")' 2>/dev/null \
@@ -669,16 +678,16 @@ held_review_merge_gate() {
 }
 
 # pr_checks_green <number> — exit 0 when the PR has at least one check and
-# every one concluded success, neutral or skipped: the rule the deliver tail's
-# check-ci applies, so a run resumed on it concludes instead of re-pausing.
-# Not mergeStateStatus CLEAN, which looks only at required checks. Exit 1 when
-# they are not all green, 2 when they could not be read or parsed: not green
-# either, but nothing is known about them.
+# the newest run of every one concluded success, neutral or skipped: the rule
+# the deliver tail's check-ci applies, so a run resumed on it concludes instead
+# of re-pausing. Not mergeStateStatus CLEAN, which looks only at required
+# checks. Exit 1 when they are not all green, 2 when they could not be read or
+# parsed: not green either, but nothing is known about them.
 pr_checks_green() {
   local view rc=0
   view=$(gh pr view "$1" --json statusCheckRollup 2>/dev/null) || return 2
-  printf '%s' "$view" | jq -e '
-    [.statusCheckRollup[]? | ((.conclusion // .state // "") | ascii_upcase)]
+  printf '%s' "$view" | jq -e "$NEWEST_CHECK_RUNS_JQ"'
+    [newest_check_runs[] | ((.conclusion // .state // "") | ascii_upcase)]
     | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1 || rc=$?
   case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
