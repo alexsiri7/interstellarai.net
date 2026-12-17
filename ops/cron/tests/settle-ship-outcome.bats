@@ -4514,6 +4514,25 @@ route_split_log() {
     assert_released 7 "--add-label archon:queued"
 }
 
+@test "route split: an earlier phase's open piece stays recorded beside the piece this answer files" {
+    route_split_log
+    ref 100 open-issue
+    printf '100\n' > "$T/fixtures/create-seq"
+    fixture sub-7 $'2\t2'
+    jq -nc '[{number: 99, title: "Phase one", state: "OPEN", body: "<!-- archon-split: 7 phase-one -->\n\nB"}]' \
+        > "$T/fixtures/issue-list"
+    export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"phase-two","title":"Phase two","body":"B"}],"comment":"Plan.","summary":"S"}}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -qx -- "- #99 Phase one" "$GH_ARGV"
+    grep -qx -- "- #100 Phase two" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: epic 100 99 -->" "$GH_ARGV"
+    assert_released 7 "--add-label archon:queued"
+}
+
 @test "route split: a settle already splitting the issue holds its lock, so this one leaves it untouched" {
     route_split_log
     mkdir -p "$ROUTE_SPLIT_LOCK_DIR"
