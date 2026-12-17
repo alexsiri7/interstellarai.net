@@ -37,6 +37,8 @@ QUOTA_HELD=0
 quota_may_launch "pr-maintenance" || QUOTA_HELD=1
 # shellcheck source=lib/ci-skip.sh
 source "$SCRIPT_DIR/lib/ci-skip.sh"
+# shellcheck source=lib/check-runs.sh
+source "$SCRIPT_DIR/lib/check-runs.sh"
 # shellcheck source=lib/archon-active-runs.sh
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 archon_runs_snapshot
@@ -191,15 +193,6 @@ rebase_requested_for() {
   log "$PROJECT: PR #$1 already asked dependabot to rebase at ${2:0:7} — waiting for a new head"
 }
 
-# newest_check_runs — a jq definition: the PR view's statusCheckRollup with
-# only the newest run of each check, by workflow and name. A rerun, or a run
-# a newer push cancelled, leaves the earlier run in the rollup; only the
-# newest says how the check stands (#414).
-NEWEST_CHECK_RUNS_JQ='def newest_check_runs:
-  (.statusCheckRollup // [])
-  | group_by([.workflowName // "", .name // .context // ""])
-  | map(max_by(.startedAt // ""));'
-
 # failing_check_names <number> — the names of the PR's checks that concluded
 # failed, one per line, reduced to a safe character set: they go into an issue
 # body. Prints nothing when none failed; exit 1 when the checks cannot be read.
@@ -210,11 +203,7 @@ NEWEST_CHECK_RUNS_JQ='def newest_check_runs:
 failing_check_names() {
   local view
   view=$(gh pr view "$1" --json statusCheckRollup 2>>"$LOG_DIR/pr-maintenance-errors.log") || return 1
-  printf '%s' "$view" | jq -r "$NEWEST_CHECK_RUNS_JQ"'
-    newest_check_runs[]
-    | select((.conclusion // .state // "") | ascii_upcase
-             | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))
-    | (.name // .context // "")' 2>/dev/null \
+  failed_check_names "$view" \
     | { tr -cd 'A-Za-z0-9 ._/():\n-' | grep -v '^ *$' | sort -u || true; }
 }
 
@@ -686,9 +675,7 @@ held_review_merge_gate() {
 pr_checks_green() {
   local view rc=0
   view=$(gh pr view "$1" --json statusCheckRollup 2>/dev/null) || return 2
-  printf '%s' "$view" | jq -e "$NEWEST_CHECK_RUNS_JQ"'
-    [newest_check_runs[] | ((.conclusion // .state // "") | ascii_upcase)]
-    | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1 || rc=$?
+  checks_green "$view" || rc=$?
   case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 

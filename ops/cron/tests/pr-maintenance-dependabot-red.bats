@@ -270,7 +270,7 @@ EOF
 
 check_readers() { # sources pr_checks_green and failing_check_names alone
     LOG_DIR="$T"
-    eval "$(sed -n "/^NEWEST_CHECK_RUNS_JQ=/,/;'\$/p" "$CRON_DIR/pr-maintenance-cron.sh")"
+    source "$CRON_DIR/lib/check-runs.sh"
     source <(awk '/^(failing_check_names|pr_checks_green)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pr-maintenance-cron.sh")
 }
 
@@ -318,6 +318,17 @@ check_readers() { # sources pr_checks_green and failing_check_names alone
     run pr_checks_green 1
     [ "$status" -eq 1 ]
     [ "$(failing_check_names 1)" = lint ]
+
+    # A rerun queued but not started (gh prints the zero time) is the newest run.
+    GH_PR_VIEW="{\"statusCheckRollup\":[$(run_of CI test 2026-12-10T11:55:21Z FAILURE),
+        {\"workflowName\":\"CI\",\"name\":\"test\",\"status\":\"QUEUED\",\"startedAt\":\"0001-01-01T00:00:00Z\",\"conclusion\":\"\"}]}"
+    run pr_checks_green 1
+    [ "$status" -eq 1 ]
+    [ -z "$(failing_check_names 1)" ]
+    GH_PR_VIEW="{\"statusCheckRollup\":[$(run_of CI test 2026-12-10T11:55:21Z SUCCESS),
+        {\"workflowName\":\"CI\",\"name\":\"test\",\"status\":\"IN_PROGRESS\",\"conclusion\":null}]}"
+    run pr_checks_green 1
+    [ "$status" -eq 1 ]
 
     # A job of the same name in another workflow is another check.
     GH_PR_VIEW="{\"statusCheckRollup\":[$(run_of CI test 2026-12-10T11:55:21Z FAILURE),

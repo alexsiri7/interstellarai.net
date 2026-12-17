@@ -59,6 +59,8 @@ source "$SCRIPT_DIR/lib/trust.sh"
 source "$SCRIPT_DIR/lib/deadlines.sh"
 # shellcheck source=lib/ci-skip.sh
 source "$SCRIPT_DIR/lib/ci-skip.sh"
+# shellcheck source=lib/check-runs.sh
+source "$SCRIPT_DIR/lib/check-runs.sh"
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
 # shellcheck source=lib/owner-paths.sh
@@ -172,17 +174,6 @@ ops_review_host_checks() {
     reduce (.host_checks // [])[] as $c ([];
       if any(.[]; .kind == $c.kind and .arg == $c.arg) then . else . + [$c] end)
     | .[] | [.kind, .arg, .claim] | map(tostring | gsub("[\u001f\n\r]"; " ")) | join("\u001f")')
-}
-
-# checks_green <view-json> — at least one check, the newest run of every one
-# success, neutral or skipped: pr_checks_green in pr-maintenance-cron.sh, on a
-# view already read.
-checks_green() {
-  printf '%s' "$1" | jq -e '
-    (.statusCheckRollup // [])
-    | group_by([.workflowName // "", .name // .context // ""])
-    | [.[] | max_by(.startedAt // "") | ((.conclusion // .state // "") | ascii_upcase)]
-    | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1
 }
 
 # decide <pr> <issue> <decision> <text> — the log line and the Lachesis note.
