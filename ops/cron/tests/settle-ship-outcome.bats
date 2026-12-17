@@ -26,7 +26,8 @@ setup() {
     # entry names, one per line). GH_COMMENT_RC fails `issue comment`.
     # GH_COMMENTS_FAIL_AFTER=<k>: the first k comment reads succeed and later
     # ones fail.
-    # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
+    # `issue create` prints the URL of the next issue number in the create-seq
+    # fixture (one per line), else GH_CREATE_NUM's (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
     # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
@@ -86,7 +87,9 @@ case "$*" in
                        exit "${GH_ISSUE_LIST_RC:-0}" ;;
   *"issue create"*)
     [ -n "${GH_CREATE_RC:-}" ] && exit "$GH_CREATE_RC"
-    echo "https://github.com/alexsiri7/testproj/issues/${GH_CREATE_NUM:-99}" ;;
+    n=${GH_CREATE_NUM:-99}
+    [ -s "$GH_FIXTURES/create-seq" ] && { n=$(head -n 1 "$GH_FIXTURES/create-seq"); sed -i 1d "$GH_FIXTURES/create-seq"; }
+    echo "https://github.com/alexsiri7/testproj/issues/$n" ;;
   *"issue view"*)
     [ -n "${GH_VIEW_RC:-}" ] && exit "$GH_VIEW_RC"
     n=$(sed -E 's/^issue view ([0-9]+).*/\1/' <<<"$*")
@@ -100,6 +103,18 @@ case "$*" in
 esac
 STUB
     chmod +x "$T/bin/gh"
+    # Stub claude (settle_route_split's slice, #421): records its argv and
+    # prompt, prints CLAUDE_OUT (one epic piece, key first) and exits CLAUDE_RC.
+    cat > "$T/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/claude-argv"
+cat > "$T/prompt"
+printf '%s\n' "$CLAUDE_OUT"
+exit "${CLAUDE_RC:-0}"
+STUB
+    chmod +x "$T/bin/claude"
+    export ROUTE_SPLIT_LOCK_DIR="$T/locks"
+    export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"first","title":"First","body":"B"}],"comment":"Plan.","summary":"S"}}'
     export PATH="$T/bin:$PATH"
     export GH_ARGV="$T/gh-argv"
     export GH_FIXTURES="$T/fixtures"
@@ -4374,4 +4389,156 @@ handoffs() {
     run "$SCRIPT" --recheck testproj 9 "$RUN_LOG"
     [ "$status" -eq 1 ]
     run ! grep -q '^add_note' "$LACHESIS_ARGV"
+}
+
+# ── A triage `split` route (#421) ───────────────────────────────────────────
+# archon-ship ends {delivered:false, reason:"split"}; settle slices the item
+# with the claude stub and files the pieces as sub-issues.
+
+route_split_log() {
+    v18_log split 'Too big for one run.'
+    ref 99 open-issue
+    fixture sub-7 $'1\t1'
+}
+
+@test "route split, epic: files the piece as a sub-issue, comments the plan and releases the issue without asking" {
+    lachesis_on
+    route_split_log
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -q -- "issue create --repo alexsiri7/testproj --title First --body <!-- archon-split: 7 first -->" "$GH_ARGV"
+    grep -qx -- "api --method POST repos/alexsiri7/testproj/issues/7/sub_issues -F sub_issue_id=1099" "$GH_ARGV"
+    grep -q -- "issue comment 7 --repo alexsiri7/testproj --body \*\*Split (factory, .*:\*\* Plan." "$GH_ARGV"
+    grep -qx -- "- #99 First" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+    assert_released 7
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    grep -q -- '--tools  --strict-mcp-config' "$T/claude-argv"
+    grep -q -- 'Too big for one run.' "$T/prompt"
+}
+
+@test "route split, pickup off: re-queues the issue behind its piece" {
+    route_split_log
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+    assert_released 7 "--add-label archon:queued"
+}
+
+@test "route split, bundle: files every task and closes the issue as completed" {
+    route_split_log
+    ref 100 open-issue
+    printf '99\n100\n' > "$T/fixtures/create-seq"
+    fixture sub-7 $'2\t2'
+    export CLAUDE_OUT='{"structured_output":{"kind":"bundle","issues":[{"key":"a","title":"A","body":"Task A"},{"key":"b","title":"B","body":"Task B"}],"comment":"Two tasks.","summary":"S"}}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 2 ]
+    [ "$(gh_calls 'sub_issue_id=')" -eq 2 ]
+    grep -qx -- "<!-- archon-settle-route-split: bundle 99 100 -->" "$GH_ARGV"
+    grep -q -- "issue close 7 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
+    grep -q -- "Closed as archon:done: split into #99, #100, a bundle" "$GH_ARGV"
+    grep -q -- "--add-label archon:done" "$GH_ARGV"
+    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
+}
+
+@test "route split: a failed or unusable slice files nothing and asks the owner as before" {
+    lachesis_on
+    for case in rc no-output bad-key duplicate-key; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        route_split_log
+        export CLAUDE_RC=0 CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"first","title":"First","body":"B"}],"comment":"Plan.","summary":"S"}}'
+        case "$case" in
+            rc) export CLAUDE_RC=1 ;;
+            no-output) export CLAUDE_OUT='{"is_error":true,"result":"limit"}' ;;
+            bad-key) export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"Bad Key","title":"T","body":"B"}],"comment":"P","summary":"S"}}' ;;
+            duplicate-key) export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"a","title":"T","body":"B"},{"key":"a","title":"U","body":"C"}],"comment":"P","summary":"S"}}' ;;
+        esac
+
+        run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'issue create')" -eq 0 ] || { echo "case $case created"; return 1; }
+        [ "$(gh_calls 'archon-settle-route-split')" -eq 0 ] || { echo "case $case commented"; return 1; }
+        assert_parked 7
+        grep -q '^ask_question' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
+@test "route split: no open piece holding the issue parks it instead of releasing it" {
+    route_split_log
+    fixture sub-7 $'1\t0'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-route-split')" -eq 0 ]
+    assert_parked 7
+}
+
+@test "route split: a piece already filed from the issue is listed for the model and not filed again" {
+    route_split_log
+    jq -nc '[{number: 99, title: "First", state: "OPEN", body: "<!-- archon-split: 7 first -->\n\nB"},
+             {number: 98, title: "Other", state: "OPEN", body: "<!-- archon-split-from: 7 -->"}]' \
+        > "$T/fixtures/issue-list"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    grep -qx -- '- first → #99 (open)' "$T/prompt"
+    [ "$(grep -c '#98' "$T/prompt")" -eq 0 ]
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+    assert_released 7 "--add-label archon:queued"
+}
+
+@test "route split: a split this run already commented skips the model and finishes the release" {
+    route_split_log
+    fixture comments-7 "**Split (factory, 2026-12-17):** Plan.
+
+Run log: \`${RUN_LOG##*/}\`
+
+<!-- archon-settle-route-split: epic 99 -->"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+    assert_released 7 "--add-label archon:queued"
+}
+
+@test "route split: a failed comment after filing exits 1 without releasing" {
+    route_split_log
+
+    GH_COMMENT_RC=1 run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+}
+
+@test "route split: never on a pipeline-health issue or tier 3" {
+    for case in health tier3; do
+        : > "$GH_ARGV"; rm -f "$T/fixtures/"* "$T/claude-argv"
+        route_split_log
+        case "$case" in
+            health) fixture body-7 'Auto-filed by `pipeline-health-cron.sh`' ;;
+            tier3) v18_log split 'Moves the billing accounts.' ;;
+        esac
+
+        run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ ! -e "$T/claude-argv" ] || { echo "case $case called claude"; return 1; }
+        assert_parked 7
+    done
 }

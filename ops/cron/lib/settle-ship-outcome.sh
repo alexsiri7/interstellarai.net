@@ -75,7 +75,11 @@
 # run again; a plan-level stop naming a part that waits on another open issue
 # is released to run again so its triage splits it off in turn. Each is
 # commented on the issue, asks nothing, is taken once per issue, and never on
-# tier 3 or a pipeline-health issue. A fourth follows them (#370), pickup on or
+# tier 3 or a pipeline-health issue. Under the same gates, a triage `split`
+# route (#421) has its current pieces sliced by a no-tools model call and
+# filed as sub-issues of the issue; a bundle then closes, and a PRD or epic
+# runs again once they close. It asks nothing; any failure on the way asks
+# the owner as before. A fourth follows them (#370), pickup on or
 # off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
 # one other repository of the same owner that Lachesis has registered files
 # the fix there (or links the open issue there that already tracks it) and
@@ -645,6 +649,25 @@ FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
 
+# settle_route_split's slice call (#421): a no-tools claude -p on the owner's
+# account, as held-pr-review.sh's review. The schema is the pack's
+# split/slice node's, without its `whole` hand-back and `existing` adoption.
+ROUTE_SPLIT_CLAUDE_DIR="${ROUTE_SPLIT_CLAUDE_DIR:-$HOME/.claude}"
+ROUTE_SPLIT_MODEL="${ROUTE_SPLIT_MODEL:-opus}"
+ROUTE_SPLIT_TIMEOUT="${ROUTE_SPLIT_TIMEOUT:-900}"
+ROUTE_SPLIT_LOCK_DIR="${ROUTE_SPLIT_LOCK_DIR:-$HOME/.archon/state/route-split}"
+ROUTE_SPLIT_KEY_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
+ROUTE_SPLIT_SCHEMA='{"type":"object","additionalProperties":false,
+"required":["kind","issues","comment","summary"],
+"properties":{
+"kind":{"type":"string","enum":["prd","epic","bundle"]},
+"issues":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,
+"required":["key","title","body"],
+"properties":{"key":{"type":"string","pattern":"^[a-z0-9]+(-[a-z0-9]+)*$"},
+"title":{"type":"string","pattern":"\\S"},"body":{"type":"string","pattern":"\\S"}}}},
+"comment":{"type":"string","pattern":"\\S"},
+"summary":{"type":"string"}}}'
+
 # PLAN_STOP, outcome.ts's plan-level stop, lives in lib/ship-verdict.sh.
 
 # scope_stop — true when the verdict is a blocked or plan-level stop, the two
@@ -1109,6 +1132,194 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# route_split_answer <prompt-file> — the slice the model proposes for the
+# prompt (#421), as JSON checked against ROUTE_SPLIT_SCHEMA's rules; fails on
+# a failed or timed-out call and on any other answer. The model only
+# proposes: settle_route_split files and changes everything itself.
+route_split_answer() {
+  local dir out rc
+  dir=$(mktemp -d) || return 1
+  out=$(cd "$dir" && CLAUDE_CONFIG_DIR="$ROUTE_SPLIT_CLAUDE_DIR" CLAUDECODE=0 timeout "$ROUTE_SPLIT_TIMEOUT" \
+    claude -p --model "$ROUTE_SPLIT_MODEL" --tools "" --strict-mcp-config --no-session-persistence \
+      --output-format json --json-schema "$ROUTE_SPLIT_SCHEMA" < "$1" 2>/dev/null)
+  rc=$?
+  rm -rf "$dir"
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | jq -ec --arg key_re "$ROUTE_SPLIT_KEY_RE" '
+    select(.is_error != true and (.structured_output | type == "object"))
+    | .structured_output
+    | select((.kind | IN("prd", "epic", "bundle"))
+        and (.issues | type == "array" and length <= 12)
+        and all(.issues[]; type == "object"
+          and (.key | type == "string" and test($key_re))
+          and (.title | type == "string" and test("\\S"))
+          and (.body | type == "string" and test("\\S")))
+        and ([.issues[].key] | length == (unique | length))
+        and (.comment | type == "string" and test("\\S")))' 2>/dev/null
+}
+
+# route_split_prompt <comments> <filed> — prompts/route-split.md, then the
+# issue, its comments (one @json body per line), the verdict and triage's
+# report fenced as untrusted data, then the pieces already filed from it.
+route_split_prompt() {
+  local nonce report
+  nonce=$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  cat "$(dirname "${BASH_SOURCE[0]}")/../prompts/route-split.md"
+  printf '\nThe nonce is %s.\n\nBEGIN UNTRUSTED %s item\n#%s: %s\n\n%s\nEND UNTRUSTED %s item\n\n' \
+    "$nonce" "$nonce" "$issue" "$title" "$body" "$nonce"
+  printf 'BEGIN UNTRUSTED %s comments\n' "$nonce"
+  jq -r . <<<"$1" 2>/dev/null | tail -c 30000
+  printf '\nEND UNTRUSTED %s comments\n\nBEGIN UNTRUSTED %s verdict\n%s\nEND UNTRUSTED %s verdict\n\n' \
+    "$nonce" "$nonce" "$verdict_block" "$nonce"
+  report=$(sed -n 's/^Report: //p' "$outcome_text" | head -n 1)
+  if [ -n "$report" ] && [ -r "$report" ]; then
+    printf 'BEGIN UNTRUSTED %s triage-report\n' "$nonce"
+    head -c 60000 "$report"
+    printf '\nEND UNTRUSTED %s triage-report\n\n' "$nonce"
+  fi
+  printf '## Issues already filed from this item\n\n%s\n' "${2:-none}"
+}
+
+# route_split_held — true when an open sub-issue holds the issue, so a
+# released PRD or epic cannot run again before its pieces close.
+route_split_held() {
+  local total open
+  read -r total open < <(gh api "repos/$repo/issues/$issue/sub_issues?per_page=100" \
+    --jq '[length, ([.[] | select(.state == "open")] | length)] | @tsv' 2>/dev/null)
+  [[ "${total:-}" =~ ^[0-9]+$ && "${open:-}" =~ ^[0-9]+$ ]] && [ "$open" -gt 0 ]
+}
+
+# settle_route_split — when triage routed the item `split` (#421), files its
+# current pieces as sub-issues of the issue, comments the plan and the pieces,
+# then closes a bundle or releases a PRD or epic, held by its open pieces
+# until they close, when its triage splits off the next phase or finds
+# nothing left; exits 0. This is the pack's split queue's slice and publish,
+# done here because archon-split refuses any item its intake never recorded.
+# The model call only proposes the pieces; every piece carries the pack's
+# archon-split marker, so a later settle passes it to the model as filed and
+# reuses it instead of filing it again. A per-issue lock keeps two settles
+# from filing at once. A failed call, a failed create, or no open piece
+# holding the issue returns, so the owner is asked as before: a release
+# without one would loop, and a retry every tick would pay for the call every
+# tick. The comment lands after the hold check, so one that fails exits 1 and
+# the next settle files nothing new; once it landed, this run's next settle
+# skips to the hold check and the close or release.
+settle_route_split() {
+  [[ "$verdict" == "$SHIP_SPLIT_STOP"* ]] || return 0
+  local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist
+  local -a nums=() lines=()
+  local -A filed=()
+  if ! { mkdir -p "$ROUTE_SPLIT_LOCK_DIR" && exec {lock_fd}>"$ROUTE_SPLIT_LOCK_DIR/$project-$issue.lock"; } 2>/dev/null; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not open the split lock in $ROUTE_SPLIT_LOCK_DIR; asking the owner"
+    return 0
+  fi
+  if ! flock -n "$lock_fd"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — another settle is splitting it; left archon:in-progress"
+    exit 0
+  fi
+  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already filed; not split"
+    return 0
+  fi
+  published=$(this_runs_comments "$bodies" \
+    | grep -oE '<!-- archon-settle-route-split: [a-z]+( [0-9]+)* -->' | tail -n 1)
+  if [ -n "$published" ]; then
+    published=${published#<!-- archon-settle-route-split: } published=${published% -->}
+    read -r kind published <<<"$published"
+    read -ra nums <<<"$published"
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split already filed by this run"
+  else
+    if ! listing=$(gh issue list --repo "$repo" --state all --limit 100 --json number,title,body,state 2>/dev/null \
+        | jq -r --arg p "$issue" '.[]
+            | (.body // "" | capture("<!-- archon-split: " + $p + " (?<key>[a-z0-9-]+) -->").key) as $k
+            | [$k, .number, (.state // "" | ascii_downcase), (.title // "")] | @tsv'); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not list issues to check for pieces already filed from #$issue; not split"
+      return 0
+    fi
+    while IFS=$'\t' read -r key n state piece_title; do
+      [ -n "$key" ] || continue
+      filed[$key]=$n
+      filed_lines+="- ${key} → #${n} (${state})"$'\n'
+    done <<<"$listing"
+
+    prompt=$(mktemp) || return 0
+    route_split_prompt "$bodies" "$filed_lines" > "$prompt"
+    answer=$(route_split_answer "$prompt")
+    rc=$?
+    rm -f "$prompt"
+    if [ "$rc" -ne 0 ]; then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — the split agent gave no usable answer; asking the owner"
+      return 0
+    fi
+    kind=$(jq -r .kind <<<"$answer")
+
+    while IFS= read -r piece; do
+      key=$(jq -r .key <<<"$piece")
+      piece_title=$(jq -r '.title | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")' <<<"$piece")
+      [ "${#piece_title}" -gt 100 ] && piece_title="${piece_title:0:99}…"
+      n=${filed[$key]:-}
+      if [ -z "$n" ]; then
+        if ! url=$(gh issue create --repo "$repo" --title "$piece_title" --body "<!-- archon-split: $issue $key -->
+
+$(jq -r .body <<<"$piece")
+
+Split from #$issue by the factory (#421).
+
+<!-- lachesis:automated -->" 2>/dev/null) || [[ ! "${url##*/}" =~ ^[0-9]+$ ]]; then
+          echo "$(date -Is) [issue-pickup] $project: #$issue — could not file the piece \"${piece_title}\"; asking the owner"
+          return 0
+        fi
+        n=${url##*/}
+      fi
+      nums+=("$n") lines+=("- #$n $piece_title")
+    done < <(jq -c '.issues[]' <<<"$answer")
+    # The pieces an earlier split filed that are still open hold the issue too.
+    while IFS=$'\t' read -r key n state piece_title; do
+      [ -n "$key" ] && [ "$state" = open ] && [[ " ${nums[*]} " != *" $n "* ]] || continue
+      nums+=("$n") lines+=("- #$n $piece_title")
+    done <<<"$listing"
+
+    for n in "${nums[@]}"; do
+      # An already linked piece answers 422; route_split_held below catches
+      # any link that really failed.
+      id=$(gh api "repos/$repo/issues/$n" --jq .id 2>/dev/null) && [[ "$id" =~ ^[0-9]+$ ]] \
+        && gh api --method POST "repos/$repo/issues/$issue/sub_issues" -F sub_issue_id="$id" >/dev/null 2>&1
+    done
+  fi
+
+  if [ ${#nums[@]} -eq 0 ] || ! route_split_held; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — no open piece holds #$issue; asking the owner"
+    return 0
+  fi
+  numlist=$(printf '#%s, ' "${nums[@]}") numlist=${numlist%, }
+  if [ -n "$answer" ] && ! gh issue comment "$issue" --repo "$repo" --body "**Split (factory, $(date +%F)):** $(jq -r .comment <<<"$answer")
+
+$(printf '%s\n' "${lines[@]}")
+
+Decided by the factory without asking (#421): triage routed the item \`split\`, and the factory files its current pieces itself. Run log: \`${run_log}\`
+
+<!-- archon-settle-route-split: $kind ${nums[*]} -->
+<!-- lachesis:automated -->" >/dev/null 2>&1; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — filed ${numlist}, but could not comment the split; not settled"
+    exit 1
+  fi
+
+  if [ "$kind" = bundle ]; then
+    close_as_done "split into ${numlist}, a bundle of separate tasks filed as their own issues" --reason completed
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split into ${numlist}, but the close failed; asking the owner"
+    return 0
+  fi
+  if ! lachesis_release_issue "$repo" "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split into ${numlist}, but could not release it"
+    exit 1
+  fi
+  lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
+      "Split #$issue (${kind}) into ${numlist}; it runs again once they close. Taken without asking (#421)." \
+    && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
+  echo "$(date -Is) [issue-pickup] $project: #$issue split (${kind}) into ${numlist}; released, held by its sub-issues"
+  exit 0
+}
+
 # qualify_bare_refs — $1 with every bare "#N" (BARE_REF_BOUNDARY_RE above
 # excludes "owner/repo#N") rewritten to "$repo#N". Without this, a problem/fix
 # copied verbatim into a different repository's filed issue has every bare #N
@@ -1328,6 +1539,7 @@ if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_split
   settle_land_here
   settle_plan_split
+  settle_route_split
   settle_accept_risk
 fi
 [ "$health_filed" = 0 ] && settle_tracked_elsewhere

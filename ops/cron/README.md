@@ -177,7 +177,7 @@ The lists come from the ~500 newest issues and PRs of every repo in `archon-proj
 
 Otherwise it is not:
 - triaged, queued, promoted or re-queued;
-- picked for `archon-ship` — launched as `archon-ship-block` once the engine ships it (Archon v0.12+, `lib/ship-workflow.sh`, decided from `/mnt/ext-fast/archon` on every launch so the archon-update swap and a rollback switch it). From v0.12 `archon-ship` pauses on an attention item whenever it ends where only a person can take it forward, with no timeout, which would hold the project's ship slot and freeze its PR; `archon-ship-block` is the same graph without that pause, and `lib/settle-ship-outcome.sh` settles its no-PR endings (`No delivery needed:` may close; `Not done:`, `No work owed in this repository:` and the older `No delivery started:` park, except a deferral to PRs that cannot merge, which is released, #211, and a split, a plan-level stop naming a part blocked on another open issue, or a stop on where to land the change, each of which the factory decides itself and runs again, #270, and a stop saying the fix belongs in another registered repository, filed there and closed as tracked, #370). Every matcher accepts both names, so runs from before the swap are still seen;
+- picked for `archon-ship` — launched as `archon-ship-block` once the engine ships it (Archon v0.12+, `lib/ship-workflow.sh`, decided from `/mnt/ext-fast/archon` on every launch so the archon-update swap and a rollback switch it). From v0.12 `archon-ship` pauses on an attention item whenever it ends where only a person can take it forward, with no timeout, which would hold the project's ship slot and freeze its PR; `archon-ship-block` is the same graph without that pause, and `lib/settle-ship-outcome.sh` settles its no-PR endings (`No delivery needed:` may close; `Not done:`, `No work owed in this repository:` and the older `No delivery started:` park, except a deferral to PRs that cannot merge, which is released, #211, and a split, a plan-level stop naming a part blocked on another open issue, or a stop on where to land the change, each of which the factory decides itself and runs again, #270, a triage `split` route, whose current pieces it files as sub-issues, #421, and a stop saying the fix belongs in another registered repository, filed there and closed as tracked, #370). Every matcher accepts both names, so runs from before the swap are still seen;
 - counted as pending work by `check_progress`.
 
 `dedupe_sentry` and `settle_parked` start no archon run, so they check the author only.
@@ -568,7 +568,16 @@ and splits the part off itself; a `Not done:` stop on where to land the change (
 in a shared repository) is answered "land it here" in a comment and run again. Each asks
 nothing, is taken once per issue (an
 `archon-settle-split`/`archon-settle-plan-split`/`archon-settle-land-here` comment
-marker) and never on tier 3 or a pipeline-health issue. A fourth follows them, pickup
+marker) and never on tier 3 or a pipeline-health issue. Under the same gates, an
+`archon-ship` run that triage routed `split` (#421) has its current pieces sliced by a
+no-tools `claude -p` (the instructions in `prompts/route-split.md`; `ROUTE_SPLIT_MODEL`,
+default opus, on the account in `ROUTE_SPLIT_CLAUDE_DIR`, default `~/.claude`, within
+`ROUTE_SPLIT_TIMEOUT`, default 900 s, under a per-issue lock in `ROUTE_SPLIT_LOCK_DIR`),
+each filed once (an `archon-split: <issue> <key>` body marker) as a sub-issue of the
+issue, with the plan and the pieces commented (an `archon-settle-route-split` marker); a
+bundle then closes, and a PRD or epic is released, held by its open sub-issues until its
+triage splits off the next phase or finds nothing left. A failed call or create, or no
+open piece holding the issue, asks the owner as before. A fourth follows them, pickup
 on or off and on tier 3 too (#370): a `Not done: blocked on` or plan-level stop whose
 prose says the fix lives in a different/separate repository (or "belongs in
 `owner/repo`") and names exactly one other repository of the same owner, which
