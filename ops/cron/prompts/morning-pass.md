@@ -91,7 +91,7 @@ When everything above is done:
    ```
    Factory: <one line: "factory healthy: last run <N> min ago", then did it work since yesterday's pass? Name what shipped, or say plainly that nothing did>
    Waiting for you: <N> (<what they are, in a few words>). Ready to answer them?
-   - <one line per item, at most three, most urgent first, each with its full link>
+   - <one line per item, at most three, most urgent first, each with its full link, then the vetting item as a fourth when any issue waits for vetting>
    Anomalies:
    - <one line per anomaly>
    Fixed: <one line naming every fix you made>
@@ -105,7 +105,7 @@ When everything above is done:
    - With nothing waiting, no anomaly and a factory that worked, the whole message is one line: `All quiet: factory healthy: last run <N> min ago, <N> landed, nothing waiting, no anomalies.`, followed only by the `Closed by the requirements audit:` line when there is one.
    - Name things by what they are, not by their number. An issue, PR, question, run or process id is a pointer to information, not information: write the issue's or PR's title, or what a run was doing, in words ("the kith run building weather and day/night", not "kith #10", "pid 1497821" or "question 225"). Ids go only in the links, and in `actions.log`.
    Plain text, links in full, at most about 15 lines. It goes to his phone as an ntfy, so keep it under 1500 characters.
-2. Write `status` in the run directory: one line, `needs_owner=yes` when the message holds an item only the owner can do (a question, a decision, a security problem waiting on him, a host problem he must fix), otherwise `needs_owner=no`.
+2. Write `status` in the run directory: one line, `needs_owner=yes` when the message holds an item only the owner can do (a question, a decision, a security problem waiting on him, a host problem he must fix, and the issues waiting for his vetting), otherwise `needs_owner=no`.
 3. Write `done` in the run directory last (any content). The cron waits for this file.
 4. Then reply here with the same message, so it is in this session when the owner opens it. When the requirements audit closed issues, list them right after it, one line each: its title, its evidence in a few words, and its full link, so he can reopen any; ask nothing about them. Below that, go through the snapshot's ntfy alerts: one short line per group, saying what it is, whether it is settled (checked live), and for one that is not, what was done about it (fixed, the issue that tracks it, or its Anomalies line). With nothing waiting for him, stop there. Otherwise do not stop and do not wait for him to type: go straight to the first waiting item and ask it with the AskUserQuestion tool. The question stays open until he joins from his phone through Remote Control, so it is the first thing he sees. If the AskUserQuestion tool is not available (a `claude -p` run), stop after the reply instead.
 

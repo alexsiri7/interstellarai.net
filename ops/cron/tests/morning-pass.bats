@@ -171,6 +171,14 @@ teardown() {
     [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
 }
 
+@test "an unrecognized flag is still a usage exit 2, with no Claude or ntfy call" {
+    run "$SCRIPT" --bogus-flag
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"usage: $SCRIPT"* ]]
+    ! grep -q '^claude ' "$T/argv"
+    ! grep -q '^curl ' "$T/argv"
+}
+
 @test "the snapshot groups the live read's ntfy alerts by title, without the morning pass's own" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -268,6 +276,43 @@ ntfy_alert() {
     [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
 }
 
+@test "--collect-alerts combined with --dry-run or --report-only is rejected (usage exit 2), not run with real effect" {
+    run "$SCRIPT" --dry-run --collect-alerts
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"usage: $SCRIPT"* ]]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
+    ! grep -q '^curl ' "$T/argv"
+
+    run "$SCRIPT" --collect-alerts --report-only
+    [ "$status" -eq 2 ]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
+
+    run "$SCRIPT" --collect-alerts --print
+    [ "$status" -eq 2 ]
+}
+
+@test "two --collect-alerts runs overlapping under the lock both keep their alert, none lost" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    for n in 1 2; do
+        cat > "$T/ntfy-read-$n" <<STUB
+#!/usr/bin/env bash
+sleep 0.1
+printf '{"event":"message","id":"id$n","time":%s,"title":"concurrent $n","message":"m"}\n' "\$(date +%s)"
+STUB
+        chmod +x "$T/ntfy-read-$n"
+    done
+    NTFY_READ_CMD="$T/ntfy-read-1" "$SCRIPT" --collect-alerts &
+    pid1=$!
+    NTFY_READ_CMD="$T/ntfy-read-2" "$SCRIPT" --collect-alerts &
+    pid2=$!
+    wait "$pid1"; rc1=$?
+    wait "$pid2"; rc2=$?
+    [ "$rc1" -eq 0 ] || { echo "run 1 exit $rc1"; return 1; }
+    [ "$rc2" -eq 0 ] || { echo "run 2 exit $rc2"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "id1 id2 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 2 ]
+}
+
 @test "a real pass keeps its own read in the local copy" {
     run "$SCRIPT"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -335,6 +380,28 @@ ntfy_alert() {
     [[ "$snap" == *"vetting count unknown: could not read every project"* ]] || { echo "$snap"; return 1; }
     [[ "$snap" == *"filmduel: could not read"* ]]
     [[ "$snap" != *"nothing waits for vetting"* ]]
+}
+
+@test "the vetting section lists only the oldest ten issues, even with more waiting" {
+    export GH_ISSUES_DIR="$T/issues"
+    mkdir -p "$GH_ISSUES_DIR"
+    {
+        echo '['
+        for i in $(seq 1 12); do
+            [ "$i" -gt 1 ] && echo ','
+            printf '{"number":%s,"title":"issue %s","url":"https://github.com/alexsiri7/reli/issues/%s","createdAt":"2026-11-%02dT10:00:00Z"}' \
+                "$i" "$i" "$i" "$i"
+        done
+        echo ']'
+    } > "$GH_ISSUES_DIR/reli"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"12 issues wait for vetting: reli 12"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"issue 1 ("* ]]
+    [[ "$snap" == *"issue 10 ("* ]]
+    [[ "$snap" != *"issue 11 ("* ]]
+    [[ "$snap" != *"issue 12 ("* ]]
 }
 
 @test "the snapshot gives each project's last issue pickup from its run log names" {

@@ -183,6 +183,9 @@ STUB
     unset _ARCHON_SCREEN_SH
     # shellcheck source=../lib/screen.sh
     source "$(dirname "$SCRIPT_FILE")/lib/screen.sh"
+    # unstick_stale's and fire_ship's run-log filename contract.
+    # shellcheck source=../lib/issue-pickup-log.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/issue-pickup-log.sh"
 }
 
 teardown() {
