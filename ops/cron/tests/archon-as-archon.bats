@@ -562,6 +562,63 @@ STUB
     [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
 }
 
+# #417: ensure_clone's origin still names alexsiri7/filmduel after the move, and
+# archon's PAT cannot list the repo's PRs at either path; the App can.
+@test "worktree-trim lists a moved repo's open PRs through the GitHub App, every page; no listing, nothing trimmed" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    printf 'filmduel\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/alexsiri7/filmduel.git
+    printf '#!/usr/bin/env bash\necho "GraphQL: forbids access" >&2; exit 1\n' > "$T/home/.local/bin/gh"
+    cat > "$T/home/.local/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+grep -q '^Authorization: Bearer ghs_apptoken$' || exit 22
+case "$*" in
+  *"/repos/Alex-Siri-ltd/filmduel/git/refs"*) printf 422 ;;
+  *"/repos/Alex-Siri-ltd/filmduel/pulls?state=open&per_page=100&page=1"*)
+    [ -e PAGE_ONE_FAILS ] && exit 22
+    printf '['; for i in $(seq 1 99); do printf '{"head":{"ref":"dependabot/%d"}},' "$i"; done
+    printf '{"head":{"ref":"archon/task-archon-ship-2"}}]' ;;
+  *"/repos/Alex-Siri-ltd/filmduel/pulls?state=open&per_page=100&page=2"*)
+    printf '[{"head":{"ref":"archon/task-archon-ship-3"}}]' ;;
+  *) exit 22 ;;
+esac
+STUB
+    sed -i "s#PAGE_ONE_FAILS#$T/page-one-fails#" "$T/home/.local/bin/curl"   # curl runs with archon's env only
+    wt="$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon"
+    mkdir -p "$wt/task-archon-ship-1" "$wt/task-archon-ship-2" "$wt/task-archon-ship-3"
+    touch -d '5 hours ago' "$wt"/task-archon-ship-*
+    touch "$T/page-one-fails"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh pr list failed for filmduel — skipping its worktrees"* ]]
+    [ -d "$wt/task-archon-ship-1" ]
+    rm "$T/page-one-fails"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"failed for filmduel"* && "$output" != *ghs_apptoken* ]]
+    [ ! -e "$wt/task-archon-ship-1" ]
+    [ -d "$wt/task-archon-ship-2" ] && [ -d "$wt/task-archon-ship-3" ]
+}
+
+@test "worktree-trim with App mode off skips a repo the PAT cannot list, trimming nothing" {
+    stub_moved_repo
+    printf 'filmduel\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/alexsiri7/filmduel.git
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$T/home/.local/bin/gh"
+    wt="$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1"
+    mkdir -p "$wt"; touch -d '5 hours ago' "$wt"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh pr list failed for filmduel — skipping its worktrees"* ]]
+    [ -d "$wt" ]
+}
+
 @test "worktree-trim keeps whatever find cannot vouch for" {
     echo notcloned > "$T/noprojects"
     export ARCHON_AS_PROJECTS_FILE="$T/noprojects"

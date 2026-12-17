@@ -493,6 +493,26 @@ app_write_owner() {
     return 1
 }
 
+# app_open_pr_heads <project> — the head branch of every open PR of a factory
+# repo that moved off $GH_OWNER, read through the App installation
+# app_write_owner finds: the PAT cannot list them at the old path or the new
+# one (#417). Fails unless every page was read — a short list would delete the
+# worktrees of the PRs it missed.
+app_open_pr_heads() {
+    local p="$1" o tok page=1 body
+    o=$(app_write_owner "$p") || return 1
+    tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$o" 2>/dev/null) || return 1
+    [ -n "$tok" ] || return 1
+    while :; do
+        body=$(printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -fsS -H @- \
+            -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API/repos/$o/$p/pulls?state=open&per_page=100&page=$page" 2>/dev/null) || return 1
+        jq -r '.[].head.ref' <<<"$body" 2>/dev/null || return 1
+        [ "$(jq length <<<"$body")" -eq 100 ] || return 0
+        page=$((page + 1))
+    done
+}
+
 verb_gh_probe() {
     [ "$#" -eq 0 ] || refuse "gh-probe takes no arguments"
     local rc=0 p st tok via
@@ -577,7 +597,8 @@ verb_worktree_trim() {
         fi
         repo=${repo#https://github.com/}; repo=${repo%.git}
         if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$repo" --state open --limit 200 \
-                --json headRefName --jq '.[].headRefName' 2>/dev/null); then
+                --json headRefName --jq '.[].headRefName' 2>/dev/null) \
+           && ! open=$(app_open_pr_heads "$p"); then
             echo "autoclean: gh pr list failed for $p — skipping its worktrees"; continue
         fi
         removed=0
