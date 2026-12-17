@@ -1282,8 +1282,9 @@ Split from #$issue by the factory (#421).
     done < <(jq -c '.issues[]' <<<"$answer")
     # The pieces an earlier split filed that are still open hold the issue too.
     while IFS=$'\t' read -r key n state piece_title; do
-      [ -n "$key" ] && [ "$state" = open ] && [[ " ${nums[*]} " != *" $n "* ]] || continue
-      nums+=("$n") lines+=("- #$n $piece_title")
+      if [ -n "$key" ] && [ "$state" = open ] && [[ " ${nums[*]} " != *" $n "* ]]; then
+        nums+=("$n") lines+=("- #$n $piece_title")
+      fi
     done <<<"$listing"
 
     for n in "${nums[@]}"; do
