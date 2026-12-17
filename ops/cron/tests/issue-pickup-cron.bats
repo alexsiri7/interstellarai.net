@@ -691,13 +691,17 @@ recheck() { recheck_owner_conditions testproj "$(cat "$T/fixtures/skipped.json")
     [ "$SUMMARY_STALE" -eq 0 ]
 }
 
+moved_to_other_org() {
+    rm -rf "$T/base/testproj/.git"
+    git init -q "$T/base/testproj"
+    git -C "$T/base/testproj" remote add origin https://github.com/Other-Org/testproj.git
+}
+
 # #424, 2026-12-16: filmduel moved to Alex-Siri-ltd and its ship run for #984
 # died at launch. The sweep's label search at alexsiri7/filmduel listed nothing,
 # so #984 (also carrying the factory's archon:skipped park) stayed in-progress.
 @test "unstick_stale releases a moved repo's dead launch at the owner its clone names, archon:skipped and all" {
-    rm -rf "$T/base/testproj/.git"
-    git init -q "$T/base/testproj"
-    git -C "$T/base/testproj" remote add origin https://github.com/Other-Org/testproj.git
+    moved_to_other_org
     LACHESIS_PICKUP_ON=1
     echo '[{"number":75,"labels":[{"name":"archon:skipped"},{"name":"security"},{"name":"archon:in-progress"}]}]' > "$T/fixtures/in-progress.json"
     echo '2026-01-01T00:00:00Z' > "$T/fixtures/events-75"
@@ -712,6 +716,27 @@ recheck() { recheck_owner_conditions testproj "$(cat "$T/fixtures/skipped.json")
     [ "$(gh_calls 'alexsiri7/testproj')" -eq 0 ]
     [ "$(gh_calls 'archon:queued')" -eq 0 ]
     [ "$SUMMARY_STALE" -eq 1 ]
+}
+
+@test "unstick_stale parks and re-queues a moved repo's stale issues at the owner its clone names" {
+    moved_to_other_org
+    echo '[{"number":76},{"number":77}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-01T00:00:00Z' > "$T/fixtures/events-76"
+    echo '2026-01-01T00:00:00Z' > "$T/fixtures/events-77"
+    echo '["bug","factory-gap","archon:in-progress"]' > "$T/fixtures/labels-76"
+    echo '["bug","archon:in-progress"]' > "$T/fixtures/labels-77"
+    load_fn unstick_stale
+
+    unstick_stale testproj
+
+    grep -q -- "issue view 76 --repo Other-Org/testproj" "$GH_ARGV"
+    grep -q -- "issue edit 76 --repo Other-Org/testproj --remove-label archon:in-progress --add-label archon:skipped" "$GH_ARGV"
+    grep -q -- "issue comment 76 --repo Other-Org/testproj" "$GH_ARGV"
+    grep -q -- "issue view 77 --repo Other-Org/testproj" "$GH_ARGV"
+    grep -q -- "issue edit 77 --repo Other-Org/testproj --remove-label archon:in-progress --add-label archon:queued" "$GH_ARGV"
+    grep -q -- "issue comment 77 --repo Other-Org/testproj" "$GH_ARGV"
+    [ "$(gh_calls 'alexsiri7/testproj')" -eq 0 ]
+    [ "$SUMMARY_STALE" -eq 2 ]
 }
 
 # ── auto_queue ───────────────────────────────────────────────────────────────

@@ -272,7 +272,7 @@ Removing it entirely:
   5. The wrapper clones its own copy for archon on first use.
 - **Moving a project to another owner** (filmduel to Alex-Siri-ltd, #424).
   1. Install the factory GitHub App on the new owner with the repo selected. Check: `sudo -n -u archon /usr/local/bin/archon-as-archon gh-probe` prints "writable through the factory GitHub App" for it.
-  2. Point the owner's clone at the new URL: `git -C /mnt/ext-fast/<repo> remote set-url origin https://github.com/<owner>/<repo>.git`. issue-pickup's stale sweep and pipeline-health's autoclean read the owner from it.
+  2. Point the owner's clone at the new URL: `git -C /mnt/ext-fast/<repo> remote set-url origin https://github.com/<owner>/<repo>.git`. issue-pickup's stale sweep reads the owner from it. pipeline-health's worktree autoclean does not yet: it still lists PRs at `alexsiri7/<repo>` (#417), so check the moved project's worktrees by hand until that is fixed.
   3. With no run of that project live, point archon's clone and its codebase record at the new URL together. Every launch refuses a clone whose remotes do not match the record, and the App token is looked up from the record's URL. archon has no command for this, so edit the one column; keep the project's name, which archon's workspace paths use:
      `sudo -n -u archon -H bash -c "git -C ~/repos/<repo> remote set-url origin https://github.com/<owner>/<repo>.git && sqlite3 ~/.archon/archon.db \"UPDATE remote_agent_codebases SET repository_url = 'https://github.com/<owner>/<repo>.git' WHERE default_cwd = '/mnt/ext-fast/archon-home/repos/<repo>';\""`
      If archon's clone is ever deleted, the wrapper re-clones it from `alexsiri7/<repo>`; repeat the `remote set-url` then.
