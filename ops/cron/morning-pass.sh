@@ -60,8 +60,9 @@
 # MORNING_PASS_TIMEOUT, MORNING_PASS_KEEP_SECONDS, MORNING_PASS_URL_WAIT,
 # MORNING_PASS_MODE (remote|print), MORNING_PASS_PROMPT (the fixed
 # instructions; default prompts/morning-pass.md), ARCHON_CRON_LOG_DIR,
-# PIPELINE_STATUS, MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live),
-# NTFY_READ_CMD (prints the topic's last 12h as ntfy JSON lines; default curl).
+# PIPELINE_STATUS (default ops/bin/pipeline-status in this checkout),
+# MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live), NTFY_READ_CMD
+# (prints the topic's last 12h as ntfy JSON lines; default curl).
 set -uo pipefail
 
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -90,7 +91,7 @@ MORNING_PASS_KEEP_SECONDS="${MORNING_PASS_KEEP_SECONDS:-21600}"
 MORNING_PASS_URL_WAIT="${MORNING_PASS_URL_WAIT:-90}"
 MORNING_PASS_MODE="${MORNING_PASS_MODE:-remote}"
 MORNING_PASS_POLL="${MORNING_PASS_POLL:-10}"
-PIPELINE_STATUS="${PIPELINE_STATUS:-$HOME/bin/pipeline-status}"
+PIPELINE_STATUS="${PIPELINE_STATUS:-$SCRIPT_DIR/../bin/pipeline-status}"
 TMUX_SOCKET=morning-pass
 TMUX_SESSION=morning-pass
 GH_ARCHON_HOME="${GH_FACTORY_HOME:-/mnt/ext-fast/archon-home}"

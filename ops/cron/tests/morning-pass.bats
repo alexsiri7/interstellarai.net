@@ -2,9 +2,10 @@
 # Tests for ops/cron/morning-pass.sh: the owner's daily morning pass. The real
 # script end to end, with claude, gh, sudo, crontab, curl and tmux stubbed in
 # $HOME/.local/bin (each records its argv), Lachesis replaced by
-# LACHESIS_CALL_CMD and pipeline-status by PIPELINE_STATUS. The claude stub
-# plays the session: it reads the prompt path it is given and writes the run
-# directory's message.md / status / done as SESSION_* say.
+# LACHESIS_CALL_CMD and pipeline-status by PIPELINE_STATUS (or a stub beside a
+# copy of the script, for its default). The claude stub plays the session: it
+# reads the prompt path it is given and writes the run directory's message.md /
+# status / done as SESSION_* say.
 #
 # Run: npx bats@1.13.0 ops/cron/tests/morning-pass.bats
 
@@ -170,6 +171,19 @@ teardown() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     grep -qx "curl -s --fail -m 30 https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h" "$T/argv"
     [[ "$output" == *"no factory alerts in the last 12h"* ]]
+}
+
+@test "with no PIPELINE_STATUS override, the snapshot runs ops/bin/pipeline-status beside the script" {
+    unset PIPELINE_STATUS
+    mkdir -p "$T/tree/ops/cron" "$T/tree/ops/bin"
+    cp "$SCRIPT" "$T/tree/ops/cron/"
+    ln -s "$CRON/lib" "$CRON/prompts" "$CRON/archon-projects.txt" "$T/tree/ops/cron/"
+    printf '#!/usr/bin/env bash\necho "DEFAULT-PIPELINE-STATUS-MARKER"\n' > "$T/tree/ops/bin/pipeline-status"
+    chmod +x "$T/tree/ops/bin/pipeline-status"
+    run "$T/tree/ops/cron/morning-pass.sh" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"DEFAULT-PIPELINE-STATUS-MARKER"* ]]
+    [[ "$output" != *"No such file or directory"* ]]
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {
