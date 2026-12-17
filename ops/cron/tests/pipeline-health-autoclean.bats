@@ -282,7 +282,9 @@ make_worktree_sandbox() {
     export HOME="$STATE_DIR/home"
     export BASE_DIR="$STATE_DIR/base"
     export GH_CALLS="$STATE_DIR/gh-calls"; : > "$GH_CALLS"
+    REPOS=(reli)
     git init -q "$BASE_DIR/reli"
+    git -C "$BASE_DIR/reli" remote add origin https://github.com/alexsiri7/reli.git
     export LEGACY="$BASE_DIR/.archon/worktrees/ext-fast/reli/archon"
     export MODERN="$HOME/.archon/workspaces/alexsiri7/reli/worktrees/archon"
     local old="5 hours ago"
@@ -300,6 +302,7 @@ make_worktree_sandbox() {
     export -f gh
     load_fn archon_workspace_dirs
     load_fn archon_project_worktrees
+    load_fn github_repo_of
     load_fn autoclean_stale_worktrees
 }
 
@@ -337,6 +340,44 @@ make_worktree_sandbox() {
     [[ "$output" != *"pruned"* ]]
     local total; total=$(printf '%s\n' "$output" | sed -n 's/.*dry run — 2 stale worktrees, \([0-9]*\)MB total.*/\1/p')
     [ -n "$total" ] && [ "$total" -ge 7 ]
+}
+
+@test "autoclean_stale_worktrees asks gh about the repo the checkout's origin names, not a fixed owner" {
+    make_worktree_sandbox
+    REPOS=(reli filmduel)
+    git init -q "$BASE_DIR/filmduel"
+    git -C "$BASE_DIR/filmduel" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    local fd="$HOME/.archon/workspaces/alexsiri7/filmduel/worktrees/archon"
+    mkdir -p "$fd/task-archon-ship-7"; touch -d "5 hours ago" "$fd/task-archon-ship-7"
+    run autoclean_stale_worktrees
+    [ "$status" -eq 0 ]
+    grep -q '^gh pr list --repo Alex-Siri-ltd/filmduel ' "$GH_CALLS"
+    grep -q '^gh pr list --repo alexsiri7/reli ' "$GH_CALLS"
+    [ ! -e "$fd/task-archon-ship-7" ]
+    [[ "$output" == *"pruned 1 stale worktrees for filmduel"* ]]
+}
+
+@test "autoclean_stale_worktrees leaves a checkout that is not a registered project alone, silently" {
+    make_worktree_sandbox
+    git init -q "$BASE_DIR/personal-ops"
+    local wt="$BASE_DIR/.archon/worktrees/ext-fast/personal-ops/archon/task-archon-ship-5"
+    mkdir -p "$wt"; touch -d "5 hours ago" "$wt"
+    run autoclean_stale_worktrees
+    [ "$status" -eq 0 ]
+    [ -d "$wt" ]
+    [ "$(grep -c '^gh ' "$GH_CALLS")" -eq 1 ]
+    [[ "$output" != *personal-ops* ]]
+}
+
+@test "autoclean_stale_worktrees skips a project whose origin names no GitHub repo" {
+    make_worktree_sandbox
+    git -C "$BASE_DIR/reli" remote set-url origin git@example.com:reli.git
+    run autoclean_stale_worktrees
+    [ "$status" -eq 0 ]
+    [ -d "$LEGACY/task-archon-ship-1" ]
+    [ -d "$MODERN/task-archon-ship-4" ]
+    [ ! -s "$GH_CALLS" ]
+    [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
 }
 
 @test "autoclean_stale_worktrees skips a project whose gh pr list fails" {

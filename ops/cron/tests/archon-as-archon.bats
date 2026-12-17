@@ -519,7 +519,9 @@ STUB
 
 @test "worktree-trim started from a directory find cannot work in removes nothing fresh" {
     echo testproj > "$T/projects"
-    mkdir -p "$T/home/repos/testproj/.git" "$T/no-entry"
+    git init -q "$T/home/repos/testproj"
+    git -C "$T/home/repos/testproj" remote add origin https://github.com/alexsiri7/testproj.git
+    mkdir -p "$T/no-entry"
     wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon"
     mkdir -p "$wt/task-archon-ship-1" "$wt/task-archon-ship-2"
     touch -d '5 hours ago' "$wt/task-archon-ship-1"
@@ -536,6 +538,28 @@ STUB
     [ ! -e "$wt/task-archon-ship-1" ]      # idle 5h: still trimmed
     [ -d "$wt/task-archon-ship-2" ]        # fresh: a live run's
     [ -d "$bd/cd/new1" ]
+}
+
+@test "worktree-trim asks gh about the repo the clone's origin names; no GitHub origin, nothing trimmed" {
+    printf 'filmduel\nreli\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel" "$T/home/repos/reli"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    git init -q "$T/home/repos/reli"
+    git -C "$T/home/repos/reli" remote add origin git@example.com:reli.git
+    local p
+    for p in filmduel reli; do
+        mkdir -p "$T/home/.archon/workspaces/alexsiri7/$p/worktrees/archon/task-archon-ship-1"
+        touch -d '5 hours ago' "$T/home/.archon/workspaces/alexsiri7/$p/worktrees/archon/task-archon-ship-1"
+    done
+    printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh-calls" > "$T/home/.local/bin/gh"; chmod +x "$T/home/.local/bin/gh"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    grep -q '^pr list --repo Alex-Siri-ltd/filmduel ' "$T/gh-calls"
+    [ "$(wc -l < "$T/gh-calls")" -eq 1 ]
+    [ ! -e "$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1" ]
+    [ -d "$T/home/.archon/workspaces/alexsiri7/reli/worktrees/archon/task-archon-ship-1" ]
+    [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
 }
 
 @test "worktree-trim keeps whatever find cannot vouch for" {

@@ -412,16 +412,25 @@ verb_validate() {
     run_in "$dir" "$ARCHON_BIN" validate "$sub" "${OUT[@]}"
 }
 
+# github_origin <dir> — <dir>'s origin URL, only when it is a plain
+# https://github.com/<owner>/<repo>[.git] URL, so nothing else can reach a
+# JSON request or a gh argv. The origin, not $GH_OWNER, names a factory repo:
+# filmduel moved to Alex-Siri-ltd (#399, #417).
+github_origin() {
+    local url
+    url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
+    [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+    printf '%s\n' "$url"
+}
+
 verb_forge_check() {
     parse "--cwd" "" 0 0 name "$@"
     local dir url; dir=$(resolve_dir "$CWD_ARG" 0)
     # v0.15+ reads "remote" as a git remote URL, not a remote name: "origin"
     # names no forge host and answers no_plugin_for_host (forge.md, "Check
-    # forge access"). Pass the clone's own origin URL, and only a plain GitHub
-    # https URL, so nothing else can reach the JSON request.
-    url=$(git -C "$dir" remote get-url origin 2>/dev/null) || die 1 "no origin remote in $dir"
-    [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
-        || die 1 "origin of $dir is not a plain https://github.com/<owner>/<repo> URL"
+    # forge access"). Pass the clone's own origin URL.
+    url=$(github_origin "$dir") \
+        || die 1 "origin of $dir is missing or not a plain https://github.com/<owner>/<repo> URL"
     run_in "$dir" "$ARCHON_BIN" forge check --json \
         --data "{\"remote\":\"$url\",\"operations\":[\"pr.view\",\"pr.create\",\"pr.merge\"]}"
 }
@@ -560,10 +569,14 @@ verb_worktree_trim() {
     # A directory archon can always enter (see recently_written).
     cd "$ARCHON_HOME_DIR" 2>/dev/null || cd / || exit 1
     if [ "$tmp_only" = 1 ]; then trim_tmp "$dry"; return 0; fi
-    local p open wt_base wt_path name removed candidates=0 total=0 size d
+    local p repo open wt_base wt_path name removed candidates=0 total=0 size d
     for p in "${PROJECTS[@]}"; do
         [ -d "$REPOS_DIR/$p/.git" ] || continue
-        if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$GH_OWNER/$p" --state open --limit 200 \
+        if ! repo=$(github_origin "$REPOS_DIR/$p"); then
+            echo "autoclean: no GitHub origin for $p — skipping its worktrees"; continue
+        fi
+        repo=${repo#https://github.com/}; repo=${repo%.git}
+        if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$repo" --state open --limit 200 \
                 --json headRefName --jq '.[].headRefName' 2>/dev/null); then
             echo "autoclean: gh pr list failed for $p — skipping its worktrees"; continue
         fi
