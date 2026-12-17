@@ -4347,6 +4347,38 @@ route_split_log() {
     assert_released 7 "--add-label archon:queued"
 }
 
+@test "route split: an earlier phase's open piece holds the issue when this answer files nothing" {
+    route_split_log
+    jq -nc '[{number: 99, title: "Phase one", state: "OPEN", body: "<!-- archon-split: 7 phase-one -->\n\nB"}]' \
+        > "$T/fixtures/issue-list"
+    export CLAUDE_OUT='{"structured_output":{"kind":"prd","issues":[],"comment":"Phase one is still open.","summary":"S"}}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    grep -qx -- "- #99 Phase one" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: prd 99 -->" "$GH_ARGV"
+    assert_released 7 "--add-label archon:queued"
+}
+
+@test "route split: a settle already splitting the issue holds its lock, so this one leaves it untouched" {
+    route_split_log
+    mkdir -p "$ROUTE_SPLIT_LOCK_DIR"
+    ( flock 9; sleep 3 ) 9>"$ROUTE_SPLIT_LOCK_DIR/testproj-7.lock" &
+    sleep 0.5
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+    wait
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ "$(gh_calls 'issue comment')" -eq 0 ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+}
+
 @test "route split: a split this run already commented skips the model and finishes the release" {
     route_split_log
     fixture comments-7 "**Split (factory, 2026-12-17):** Plan.
