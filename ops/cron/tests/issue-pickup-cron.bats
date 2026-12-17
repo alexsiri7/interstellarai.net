@@ -1311,8 +1311,9 @@ JSON
 # Lachesis stands in as a stub: next_issue prints fixtures/next.json (or fails
 # with LACHESIS_NEXT_RC), ask_question records its arguments and answers {}
 # (or fails with LACHESIS_ASK_RC), list_open_questions prints
-# fixtures/questions.json (or fails with LACHESIS_LIST_RC), and answer_question
-# fails with LACHESIS_ANSWER_RC.
+# fixtures/questions.json (or fails with LACHESIS_LIST_RC), answer_question
+# fails with LACHESIS_ANSWER_RC, and get_backlog prints fixtures/backlog.json
+# (or fails with LACHESIS_BACKLOG_RC).
 # shellcheck disable=SC2034  # read by the functions under test
 lachesis_on() {
     LACHESIS_PICKUP_ON=1
@@ -1332,6 +1333,8 @@ case "$1" in
   list_open_questions) [ -n "${LACHESIS_LIST_RC:-}" ] && exit "$LACHESIS_LIST_RC"
                        cat "$GH_FIXTURES/questions.json" 2>/dev/null ;;
   answer_question) exit "${LACHESIS_ANSWER_RC:-0}" ;;
+  get_backlog)  [ -n "${LACHESIS_BACKLOG_RC:-}" ] && exit "$LACHESIS_BACKLOG_RC"
+                cat "$GH_FIXTURES/backlog.json" ;;
 esac
 STUB
     chmod +x "$T/bin/lachesis"
@@ -1349,6 +1352,9 @@ STUB
     load_fn lachesis_issue_for
     load_fn lachesis_why_none
     load_fn lachesis_pick
+    load_fn lachesis_try
+    load_fn lachesis_fall_through
+    load_fn lachesis_backlog_walk
     load_fn lachesis_may_triage
     load_fn settle_defaulted
     load_fn lachesis_hold_blocked
@@ -1541,7 +1547,7 @@ issue_json() {
     grep -q "#42 — parked by the ship circuit breaker" "$LOGGED"
 }
 
-@test "lachesis: factory-gap and requirements-gap labels gate nothing" {
+@test "lachesis: human-intent labels on the issue view alone gate nothing; claim_ok's fresh read does" {
     lachesis_on
     next_offers alexsiri7/testproj 42
     issue_json 42 alexsiri7 '["factory-gap","requirements-gap","manual-review"]'
@@ -1549,6 +1555,182 @@ issue_json() {
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "pickup #42" ]
+}
+
+# backlog_of <N[:in_progress|:blocked|:waiting]>... — get_backlog's answer for
+# testproj, in that backlog order.
+backlog_of() {
+    jq -n '[$ARGS.positional | to_entries[] | (.value | split(":")) as $e
+      | {number: ($e[0] | tonumber), position: .key, tier: "age",
+         in_progress: ($e[1] == "in_progress"), blocked: ($e[1] == "blocked"),
+         waiting_on_author: ($e[1] == "waiting")}]' --args "$@" > "$T/fixtures/backlog.json"
+}
+
+# listed_labels <N>=<label,label>... — the repo's open issues as `gh issue list`
+# lists them, with those labels.
+listed_labels() {
+    jq -n '[$ARGS.positional[] | split("=") | {number: (.[0] | tonumber),
+      labels: (.[1] | split(",") | map(select(. != "") | {name: .}))}]' --args "$@" > "$T/fixtures/open.json"
+}
+
+pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"; }
+
+@test "lachesis: an issue reserved for the owner is passed for the next eligible one, in the same tick (#428)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 45
+    claim_fixture 42 open '["factory-gap"]'
+    backlog_of 42 43 44:in_progress 45
+    listed_labels 42=factory-gap 43=requirements-gap 44= 45=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #45" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 1 ]
+    grep -q -- "issue edit 45 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(grep -c '^next_issue' "$LACHESIS_ARGV")" -eq 1 ]
+    [ "$(grep -c '^get_backlog' "$LACHESIS_ARGV")" -eq 1 ]
+    [ "$(pickup_status refused_since)" = 0 ]
+}
+
+@test "lachesis: a backlog reserved for the owner launches nothing and says how many (#428)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["factory-gap"]'
+    backlog_of 42 43 44
+    listed_labels 42=factory-gap 43=requirements-gap 44=manual-review,bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    grep -q "testproj: every issue left is reserved for the owner: 3" "$LOGGED"
+    [ "$(gh_calls -- 'issues/43 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issues/44 ')" -eq 0 ]
+    [ "$(pickup_status refused_since)" = 0 ]
+}
+
+@test "lachesis: a human-intent label added since the listing is still refused, and the walk goes on" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 45
+    issue_json 46
+    claim_fixture 42 open '["factory-gap"]'
+    claim_fixture 45 open '["requirements-gap"]'
+    backlog_of 42 45 46
+    listed_labels 42=factory-gap 45= 46=
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #46" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 1 ]
+    grep -q -- "issue edit 46 " "$GH_ARGV"
+}
+
+@test "lachesis: past a reserved issue, an issue refused otherwise stops the walk; nothing further is launched" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["factory-gap"]'
+    claim_fixture 43 open '["bug","archon:skipped"]'
+    backlog_of 42 43 44
+    listed_labels 42=factory-gap 43=bug 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(gh_calls -- 'issues/44 ')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+}
+
+@test "lachesis: past a reserved issue, a held one stops the walk and the tick is still recorded as a refusal" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["factory-gap"]'
+    blocked_verdict_at 43 '-10 minutes' true
+    backlog_of 42 43 44
+    listed_labels 42=factory-gap 43=bug 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+    [ "$(pickup_status refused_since)" -gt 0 ]
+}
+
+@test "lachesis: past a reserved security issue only security work is taken" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 44
+    claim_fixture 42 open '["security","factory-gap"]'
+    backlog_of 42 43 44
+    listed_labels 42=security,factory-gap 43=bug 44=security
+
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "pickup #44" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 1 ]
+
+    : > "$GH_ARGV"
+    SUMMARY_ACTION="none"
+    backlog_of 42 43
+    listed_labels 42=security,factory-gap 43=bug
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+}
+
+@test "lachesis: a backlog Lachesis cannot read, or one without the offered issue, launches nothing" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    claim_fixture 42 open '["factory-gap"]'
+    listed_labels 42=factory-gap 43=
+    export LACHESIS_BACKLOG_RC=1
+
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(pickup_status refusals)" = 1 ]
+
+    unset LACHESIS_BACKLOG_RC
+    backlog_of 41 43
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 2 ]
+}
+
+@test "lachesis: an owner-skipped offer holds the repo and is recorded as a refusal; a launch ends the streak" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(grep -c '^get_backlog' "$LACHESIS_ARGV")" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+    [ "$(pickup_status refused_since)" -gt 0 ]
+    [ "$(pickup_status reason)" = "#42 not claimed: it is labelled archon:skipped" ]
+
+    rm "$T/fixtures/claim-42"
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    [ "$(pickup_status refusals)" = 0 ]
+    [ "$(pickup_status refused_since)" = 0 ]
 }
 
 @test "lachesis: triage waits while Lachesis holds work for budget or pace" {

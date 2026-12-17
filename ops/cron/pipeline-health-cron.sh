@@ -3748,6 +3748,40 @@ check_lachesis_next_issue() {
 }
 
 # ----------------------------------------------------------------------------
+# Check 9i: a repo whose Lachesis pickup keeps refusing. issue-pickup records
+#   each repo's outcome (lib/lachesis.sh lachesis_pickup_record); a repo whose
+#   ticks have ended on a refused claim for LACHESIS_PICKUP_STALL_H (24) hours
+#   launches nothing while eligible work may remain (#428: interstellarai.net
+#   sat on one refused issue for six days). ntfy once per episode per repo,
+#   log when it launches again or runs out of work. The alert is marked sent
+#   only once ntfy took it.
+# ----------------------------------------------------------------------------
+check_lachesis_pickup_stalls() {
+  local f project marker
+  for f in "$LACHESIS_STATE_DIR"/pickup-*; do
+    [ -f "$f" ] || continue
+    project=${f##*/pickup-}
+    marker="$STATE_DIR/lachesis-pickup-stalled-$project"
+    if ! lachesis_pickup_stalled "$f"; then
+      if [ -f "$marker" ]; then
+        rm -f "$marker"
+        log "lachesis-pickup: $project recovered — its pickup is no longer refused every tick"
+      fi
+      continue
+    fi
+    log "lachesis-pickup: $LACHESIS_PICKUP_PROBLEM"
+    [ -f "$marker" ] && continue   # alert once per episode
+    if notify_checked "Issue pickup stalled: $project" \
+      "$LACHESIS_PICKUP_PROBLEM. Check $LOG_DIR/issue-pickup.log: the issue named holds the repo's pickup until it is closed, unlabelled or released." \
+      high warning; then
+      touch "$marker"
+    else
+      log "lachesis-pickup: $project ntfy not delivered — retrying next tick"
+    fi
+  done
+}
+
+# ----------------------------------------------------------------------------
 # Check 10: Paused archon runs nothing will resume. reconcile_zombies reaps
 # stale `running` rows and deliberately leaves `paused` ones to the server's
 # continuation scheduler; this is the other half — the runs that scheduler has
@@ -3968,6 +4002,7 @@ antigravity_daily
 antigravity_quota_report
 check_gh_factory
 check_lachesis_next_issue
+check_lachesis_pickup_stalls
 check_doppler_token
 check_progress
 check_deadlines

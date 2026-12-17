@@ -188,13 +188,30 @@ lachesis_ask_once() {
 LACHESIS_NEXT_STATUS="${LACHESIS_NEXT_STATUS:-$LACHESIS_STATE_DIR/next-issue-status}"
 LACHESIS_NEXT_FAIL_MAX="${LACHESIS_NEXT_FAIL_MAX:-3}"
 
-# lachesis_next_status_get <key> — a field of the status file, empty if none.
-lachesis_next_status_get() {
-  sed -n "s/^$1=\([0-9]*\)\$/\1/p" "$LACHESIS_NEXT_STATUS" 2>/dev/null | tail -n 1
+# lachesis_status_get <status-file> <key> — a field of a key=value status
+# file, empty if none.
+lachesis_status_get() {
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
 }
 
-# lachesis_next_record ok|failed — this tick's read of next_issue. Best effort:
-# a status file that cannot be written must never cost the tick its pickup.
+# lachesis_status_write <status-file> <key=value>... — replace the file with
+# these fields. Best effort: a status file that cannot be written must never
+# cost the tick its pickup.
+lachesis_status_write() {
+  local file="$1"; shift
+  {
+    mkdir -p "$(dirname "$file")" &&
+      printf '%s\n' "$@" > "$file.tmp" &&
+      mv "$file.tmp" "$file"
+  } 2>/dev/null || true
+}
+
+# lachesis_next_status_get <key> — a field of the status file, empty if none.
+lachesis_next_status_get() {
+  lachesis_status_get "$LACHESIS_NEXT_STATUS" "$1"
+}
+
+# lachesis_next_record ok|failed — this tick's read of next_issue.
 lachesis_next_record() {
   local now failures last_ok last_failed
   now=$(date +%s)
@@ -206,12 +223,8 @@ lachesis_next_record() {
   else
     failures=$(( ${failures:-0} + 1 )) last_failed=$now
   fi
-  {
-    mkdir -p "$(dirname "$LACHESIS_NEXT_STATUS")" &&
-      printf 'failures=%s\nlast_ok=%s\nlast_failed=%s\n' \
-        "$failures" "${last_ok:-0}" "${last_failed:-0}" > "$LACHESIS_NEXT_STATUS.tmp" &&
-      mv "$LACHESIS_NEXT_STATUS.tmp" "$LACHESIS_NEXT_STATUS"
-  } 2>/dev/null || true
+  lachesis_status_write "$LACHESIS_NEXT_STATUS" "failures=$failures" \
+    "last_ok=${last_ok:-0}" "last_failed=${last_failed:-0}"
 }
 
 # shellcheck disable=SC2034  # LACHESIS_NEXT_PROBLEM is read by its callers
@@ -227,5 +240,55 @@ lachesis_next_failing() {
   since="never recorded"
   [ "${last_ok:-0}" -gt 0 ] && since=$(date -d "@$last_ok" '+%F %H:%M' 2>/dev/null || echo "?")
   LACHESIS_NEXT_PROBLEM="Lachesis next_issue could not be read on $failures issue-pickup ticks in a row (last read: $since)"
+  return 0
+}
+
+# Each repo's Lachesis pickup outcomes (lachesis_pickup_record), so that a repo
+# whose ticks keep ending on a refused claim while eligible work may remain is
+# a visible fault: interstellarai.net launched nothing from 2026-12-11 to
+# 2026-12-17, every tick refusing the one issue next_issue offered it (#428).
+#   $LACHESIS_STATE_DIR/pickup-<project>
+#   refused_since=<epoch the streak began, 0 for none>
+#   refusals=<ticks in the streak>   last_refused=<epoch of the last one>
+#   reason=<the last refusal, one line>
+# A streak of LACHESIS_PICKUP_STALL_H (default 24) hours that is still refusing
+# is a stall.
+LACHESIS_PICKUP_STALL_H="${LACHESIS_PICKUP_STALL_H:-24}"
+
+# lachesis_pickup_record <project> picked|idle|refused [reason] — this tick's
+# pickup on <project>: it launched, there was nothing eligible to launch, or
+# the tick ended on a refused claim. A launch or nothing to launch ends a
+# streak. Best effort, as lachesis_next_record.
+lachesis_pickup_record() {
+  local file="$LACHESIS_STATE_DIR/pickup-$1" now since=0 refusals=0 last=0 reason=""
+  now=$(date +%s)
+  if [ "$2" = refused ]; then
+    since=$(lachesis_status_get "$file" refused_since)
+    [ "${since:-0}" -gt 0 ] || since=$now
+    refusals=$(lachesis_status_get "$file" refusals)
+    refusals=$(( ${refusals:-0} + 1 ))
+    last=$now reason=$(tr '\n' ' ' <<<"${3:-}")
+  fi
+  lachesis_status_write "$file" "refused_since=$since" "refusals=$refusals" \
+    "last_refused=$last" "reason=${reason% }"
+}
+
+# shellcheck disable=SC2034  # LACHESIS_PICKUP_PROBLEM is read by its callers
+# lachesis_pickup_stalled <status-file> — true when the file's repo has had no
+# launch for LACHESIS_PICKUP_STALL_H hours because every tick refused a claim,
+# and its last tick (within 2 hours) still did. A streak left behind by a
+# switch turned off or a project dropped is not one. Sets
+# LACHESIS_PICKUP_PROBLEM to say so.
+lachesis_pickup_stalled() {
+  local project="${1##*/pickup-}" since refusals last now
+  since=$(lachesis_status_get "$1" refused_since)
+  last=$(lachesis_status_get "$1" last_refused)
+  now=$(date +%s)
+  LACHESIS_PICKUP_PROBLEM=""
+  [ "${since:-0}" -gt 0 ] \
+    && [ $(( now - since )) -ge $(( LACHESIS_PICKUP_STALL_H * 3600 )) ] \
+    && [ $(( now - ${last:-0} )) -le 7200 ] || return 1
+  refusals=$(lachesis_status_get "$1" refusals)
+  LACHESIS_PICKUP_PROBLEM="$project: no issue picked up for $(( (now - since) / 3600 ))h: ${refusals:-?} ticks in a row ended on a refused claim (last: $(lachesis_status_get "$1" reason))"
   return 0
 }
