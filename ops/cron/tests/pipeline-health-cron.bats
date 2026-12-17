@@ -1785,7 +1785,7 @@ load_trust() {
     LOG_DIR="$STATE_DIR/logs"
     check_cron_heartbeats
     [ "$(cat "$STATE_DIR/watched")" = "$(printf 'issue-pickup 15\npr-maintenance 15')" ]
-    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 10 ]
+    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 11 ]
     grep -qx "pr-review 5 $STATE_DIR/logs/pr-review.log" "$STATE_DIR/watched-mtime"
     grep -qx "ops-self-update 10 $HOME/.local/state/archon-cron/ops-self-update/last-tick" "$STATE_DIR/watched-mtime"
 }
