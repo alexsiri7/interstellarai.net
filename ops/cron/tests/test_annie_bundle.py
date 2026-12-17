@@ -38,11 +38,12 @@ class WriteBundleTest(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def run_bundle(self, files: list[dict]) -> list[str]:
+    def run_bundle(self, files: list[dict], *models_dir: str) -> list[str]:
         bundle = Path(self.tmp.name) / "bundle.json"
         bundle.write_text(json.dumps({"files": files, "warnings": []}))
         out = io.StringIO()
-        with mock.patch.object(sys, "argv", ["annie_bundle.py", str(bundle), str(self.repo)]), redirect_stdout(out):
+        argv = ["annie_bundle.py", str(bundle), str(self.repo), *models_dir]
+        with mock.patch.object(sys, "argv", argv), redirect_stdout(out):
             ab.main()
         return out.getvalue().splitlines()
 
@@ -91,6 +92,22 @@ class WriteBundleTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_bundle([bundle_file("content/acts.json", {"acts": []})])
         self.assertTrue((outside / "victim.json").exists())
+
+    def registry(self, *files: str) -> dict:
+        return bundle_file("assets/models.json", {"models": [
+            {"id": f"m{i}", "kind": "object", "model3d": {"file": file}} for i, file in enumerate(files)]})
+
+    def test_a_model_file_the_registry_names_and_the_repo_lacks_is_listed_missing(self):
+        self.put("web/public/models/objects/cup.glb", "glb")
+        out = self.run_bundle([self.registry(
+            "models/objects/cup.glb", "models/objects/lute.glb", "../../../etc/passwd")], "web/public")
+        self.assertEqual([line for line in out if line.startswith("missing ")],
+                         ["missing ../../../etc/passwd", "missing models/objects/lute.glb"])
+        self.assertIn("web/models.json", out)
+
+    def test_without_a_models_dir_no_model_is_checked(self):
+        out = self.run_bundle([self.registry("models/objects/lute.glb")])
+        self.assertEqual(out, ["web/models.json"])
 
 
 if __name__ == "__main__":

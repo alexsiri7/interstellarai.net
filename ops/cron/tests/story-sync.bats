@@ -396,6 +396,35 @@ annotations_json() {
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
 }
 
+@test "bundle mode: a model file the repo lacks is listed on the sync PR, which still opens" {
+    printf 'proj1 alexsiri7/game bundle web/public\n' > "$STORY_SYNC_CONFIG"
+    echo 'ANNIE_GAME_EXPORT_TOKEN=annie_pat_export' >> "$ARCHON_CRON_SECRETS"
+    seed="$TEST_TMP/seed"
+    mkdir -p "$seed/web/public/models/objects"
+    echo glb > "$seed/web/public/models/objects/cup.glb"
+    git -C "$seed" add -A
+    git -C "$seed" -c user.name=t -c user.email=t@t commit -q -m 'cup model'
+    git -C "$seed" push -q "$ORIGIN" main
+    echo '{"files":[{"path":"assets/models.json","encoding":"utf8","content":"{\"models\":[{\"id\":\"object/cup\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/cup.glb\"}},{\"id\":\"object/lute\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/lute.glb\"}}]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    git -C "$ORIGIN" show story/annie-sync:web/models.json | grep -q lute
+    create=$(sed -n '/^pr create/,$p' "$HOME/gh-calls")
+    grep -qF -- '- `models/objects/lute.glb`' <<<"$create"
+    [[ "$create" != *cup.glb* ]]
+    # Annie changes again while the PR is open: the PR gets the list as a comment.
+    export PR_OPEN=1
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    rm "$HOME/gh-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    run grep -q 'pr create' "$HOME/gh-calls"
+    [ "$status" -ne 0 ]
+    comment=$(sed -n '/^pr comment/,$p' "$HOME/gh-calls")
+    grep -q 'pull/7 --repo alexsiri7/game' <<<"$comment"
+    grep -qF -- '- `models/objects/harp.glb`' <<<"$comment"
+}
+
 # A room, as Annie holds it: identified by the slug of the location's name
 # ("The Attic" -> "the-attic") — not the location's internal id (deliberately
 # cuid-shaped here, "cm4b7xk2a0001", never slug-shaped), and not the name
