@@ -80,6 +80,7 @@ case "$1 $2" in
     "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
         [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
+    "pr comment") exit "${GH_COMMENT_EXIT:-0}" ;;
     "issue list")
         [ -z "${GH_LIST_FAIL_SEARCH:-}" ] || [[ " $* " != *" --search ${GH_LIST_FAIL_SEARCH} in:body "* ]] || exit 1
         echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
@@ -423,6 +424,46 @@ annotations_json() {
     comment=$(sed -n '/^pr comment/,$p' "$HOME/gh-calls")
     grep -q 'pull/7 --repo alexsiri7/game' <<<"$comment"
     grep -qF -- '- `models/objects/harp.glb`' <<<"$comment"
+}
+
+bundle_with_lute_missing() {
+    printf 'proj1 alexsiri7/game bundle web/public\n' > "$STORY_SYNC_CONFIG"
+    echo 'ANNIE_GAME_EXPORT_TOKEN=annie_pat_export' >> "$ARCHON_CRON_SECRETS"
+    echo '{"files":[{"path":"assets/models.json","encoding":"utf8","content":"{\"models\":[{\"id\":\"object/lute\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/lute.glb\"}}]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    export PR_OPEN=1
+    rm "$HOME/gh-calls" "$HOME/curl-calls"
+}
+
+@test "bundle mode: a model whose art reached main while the sync PR is open is not listed as missing" {
+    bundle_with_lute_missing
+    local art="$TEST_TMP/art"
+    git clone -q "$ORIGIN" "$art"
+    mkdir -p "$art/web/public/models/objects"
+    echo glb > "$art/web/public/models/objects/lute.glb"
+    git -C "$art" add -A
+    git -C "$art" -c user.name=t -c user.email=t@t commit -q -m 'lute model'
+    git -C "$art" push -q origin main
+    sed -i 's#"models/objects/lute.glb#"models/objects/harp.glb\\"}},{\\"id\\":\\"object/lute\\",\\"kind\\":\\"object\\",\\"model3d\\":{\\"file\\":\\"models/objects/lute.glb#' "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    comment=$(sed -n '/^pr comment/,$p' "$HOME/gh-calls")
+    grep -qF -- '- `models/objects/harp.glb`' <<<"$comment"
+    [[ "$comment" != *lute.glb* ]]
+    git -C "$ORIGIN" cat-file -e story/annie-sync:web/models.json
+    run git -C "$ORIGIN" cat-file -e story/annie-sync:web/public/models/objects/lute.glb
+    [ "$status" -ne 0 ]
+}
+
+@test "bundle mode: a missing-models comment that cannot be posted fails the sync with an ntfy carrying the list" {
+    bundle_with_lute_missing
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    GH_COMMENT_EXIT=1 run "$SCRIPT"
+    [ "$status" -ne 0 ]
+    grep -q 'harp.glb' "$HOME/curl-calls"
+    run grep -q 'Story synced' "$HOME/curl-calls"
+    [ "$status" -ne 0 ]
 }
 
 # A room, as Annie holds it: identified by the slug of the location's name

@@ -826,10 +826,12 @@ commits on it survive; otherwise the branch starts afresh from main). A refused 
 (lint errors) is reported by ntfy once per distinct refusal, and nothing is pushed.
 The bundle names its models' files (`model3d.file` in `assets/models.json`) but does not
 carry them; with a fourth field on the line, the repo directory those paths are relative
-to (Punland's `frontend/public`), each one not there is listed in the sync PR's body, or
-in a comment on a PR already open, and the PR is opened all the same, so the art can be
-filed. Instead of being handed to an LLM, each open annotation becomes one GitHub issue in the
-repo before it is marked `sent`: titled `Room <room>: <the note's first 60 characters>`,
+to (Punland's `frontend/public`), each one not there (neither on main nor on an open sync
+PR's branch) is listed in the sync PR's body, or in a comment on a PR already open, and the
+PR is opened all the same, so the art can be filed. A comment that cannot be posted fails
+the sync with an ntfy carrying the list. Instead of being handed to an LLM, each open
+annotation becomes one GitHub issue in the repo before it is marked `sent`: titled
+`Room <room>: <the note's first 60 characters>`,
 its body names the room (the slug of the Annie location's name, the same id the game and
 Annie's room editor use), the thing the note is on
 (key, name, kind), the region, the snapshot build and sha256 and a link to the room in Annie, quotes
