@@ -1573,7 +1573,7 @@ listed_labels() {
       labels: (.[1] | split(",") | map(select(. != "") | {name: .}))}]' --args "$@" > "$T/fixtures/open.json"
 }
 
-pickup_status() { lachesis_pickup_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"; }
+pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"; }
 
 @test "lachesis: an issue reserved for the owner is passed for the next eligible one, in the same tick (#428)" {
     lachesis_on
@@ -1628,6 +1628,44 @@ pickup_status() { lachesis_pickup_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
     [ "$SUMMARY_ACTION" = "pickup #46" ]
     [ "$(gh_calls -- 'issue edit')" -eq 1 ]
     grep -q -- "issue edit 46 " "$GH_ARGV"
+}
+
+@test "lachesis: past a reserved issue, an issue refused otherwise stops the walk; nothing further is launched" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["factory-gap"]'
+    claim_fixture 43 open '["bug","archon:skipped"]'
+    backlog_of 42 43 44
+    listed_labels 42=factory-gap 43=bug 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(gh_calls -- 'issues/44 ')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+}
+
+@test "lachesis: past a reserved issue, a held one stops the walk and the tick is still recorded as a refusal" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["factory-gap"]'
+    blocked_verdict_at 43 '-10 minutes' true
+    backlog_of 42 43 44
+    listed_labels 42=factory-gap 43=bug 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+    [ "$(pickup_status refused_since)" -gt 0 ]
 }
 
 @test "lachesis: past a reserved security issue only security work is taken" {

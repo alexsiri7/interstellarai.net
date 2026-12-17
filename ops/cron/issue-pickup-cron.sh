@@ -1346,15 +1346,16 @@ lachesis_try() {
 # gates each one tried). get_backlog does not apply next_issue's sprint
 # budget, pace or estimate fit, which hold only non-security work: an offer
 # that is not a security issue proves budget and pace admit work this tick,
-# while past a security offer only security issues are taken. Returns
-# lachesis_try's code for the first issue that is not refused for a
-# human-intent label, 3 when nothing past <offered> could be tried (the
-# backlog unreadable, or eligible issues held for the budget's sake), 4 when
-# every issue left is reserved for the owner.
+# while past a security offer only security issues are taken. The walk stops
+# at the first issue tried that is not refused for a human-intent label:
+# 0 when it launched, 3 when it was refused otherwise or held (the tick still
+# ended on <offered>'s refusal), or when nothing past <offered> could be tried
+# (the backlog unreadable, or eligible issues held for the budget's sake); 4
+# when every issue left is reserved for the owner.
 lachesis_fall_through() {
   local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_HUMAN_LABEL"
   local refused="$SUMMARY_NOTE" backlog listed lines kind n rc
-  local -a walk=() reserved=("$offered") held=() passed=()
+  local -a walk=() reserved=("$offered") held=()
   if ! backlog=$(lachesis_call get_backlog "$(jq -nc --arg r "$repo" '{repo: $r}')" 2>/dev/null) \
       || ! listed=$(gh issue list --repo "$repo" --state open --limit 1000 --json number,labels 2>/dev/null) \
       || ! lines=$(lachesis_backlog_walk "$offered" "$listed" <<<"$backlog" 2>/dev/null); then
@@ -1371,13 +1372,18 @@ lachesis_fall_through() {
   for kind in "${walk[@]}"; do
     n=${kind#*$'\t'} kind=${kind%%$'\t'*}
     case "$kind" in
-      reserved) reserved+=("$n"); passed+=("#$n"); continue ;;
+      reserved) reserved+=("$n"); continue ;;
       held) held+=("#$n"); continue ;;
     esac
-    log "$project: #$offered is reserved for the owner ($label); trying #$n, next in backlog order${passed[*]:+ past ${#passed[@]} more reserved (${passed[*]})}"
-    rc=0; lachesis_try "$project" "$n" || rc=$?
-    [ "$rc" = 2 ] || return "$rc"
-    reserved+=("$n"); passed+=("#$n")
+    log "$project: #$offered is reserved for the owner ($label); trying #$n, next in backlog order${reserved[1]:+ past $(( ${#reserved[@]} - 1 )) more reserved ($(printf '#%s ' "${reserved[@]:1}" | sed 's/ $//'))}"
+    rc=0; SUMMARY_NOTE=""; lachesis_try "$project" "$n" || rc=$?
+    case "$rc" in
+      2) reserved+=("$n") ;;
+      0) [[ "$SUMMARY_ACTION" == "pickup #"* ]] && return 0
+         SUMMARY_NOTE="$refused; #$n past it is held${SUMMARY_NOTE:+ ($SUMMARY_NOTE)}"
+         return 3 ;;
+      *) return "$rc" ;;
+    esac
   done
   if [ "${#held[@]}" -gt 0 ]; then
     log "$project: past security issue #$offered only security work is taken; ${#held[@]} eligible issues wait (${held[*]})"

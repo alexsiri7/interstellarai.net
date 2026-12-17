@@ -256,17 +256,17 @@ backdate_pickup() {
 
 @test "lachesis_pickup_record counts refused ticks in a row; a launch or nothing eligible ends the streak" {
     lachesis_pickup_record testproj refused "#313 not claimed: it is labelled archon:skipped"
-    since=$(lachesis_pickup_get "$(pickup_file)" refused_since)
+    since=$(lachesis_status_get "$(pickup_file)" refused_since)
     lachesis_pickup_record testproj refused $'#313 not claimed:\nsecond'
-    [ "$(lachesis_pickup_get "$(pickup_file)" refusals)" = 2 ]
-    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = "$since" ]
-    [ "$(lachesis_pickup_get "$(pickup_file)" reason)" = "#313 not claimed: second" ]
+    [ "$(lachesis_status_get "$(pickup_file)" refusals)" = 2 ]
+    [ "$(lachesis_status_get "$(pickup_file)" refused_since)" = "$since" ]
+    [ "$(lachesis_status_get "$(pickup_file)" reason)" = "#313 not claimed: second" ]
     lachesis_pickup_record testproj picked
-    [ "$(lachesis_pickup_get "$(pickup_file)" refusals)" = 0 ]
-    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = 0 ]
+    [ "$(lachesis_status_get "$(pickup_file)" refusals)" = 0 ]
+    [ "$(lachesis_status_get "$(pickup_file)" refused_since)" = 0 ]
     lachesis_pickup_record testproj refused x
     lachesis_pickup_record testproj idle
-    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = 0 ]
+    [ "$(lachesis_status_get "$(pickup_file)" refused_since)" = 0 ]
 }
 
 @test "lachesis_pickup_stalled: 24 hours of refusals still going on is a stall" {

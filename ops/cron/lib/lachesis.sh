@@ -188,13 +188,30 @@ lachesis_ask_once() {
 LACHESIS_NEXT_STATUS="${LACHESIS_NEXT_STATUS:-$LACHESIS_STATE_DIR/next-issue-status}"
 LACHESIS_NEXT_FAIL_MAX="${LACHESIS_NEXT_FAIL_MAX:-3}"
 
-# lachesis_next_status_get <key> — a field of the status file, empty if none.
-lachesis_next_status_get() {
-  sed -n "s/^$1=\([0-9]*\)\$/\1/p" "$LACHESIS_NEXT_STATUS" 2>/dev/null | tail -n 1
+# lachesis_status_get <status-file> <key> — a field of a key=value status
+# file, empty if none.
+lachesis_status_get() {
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
 }
 
-# lachesis_next_record ok|failed — this tick's read of next_issue. Best effort:
-# a status file that cannot be written must never cost the tick its pickup.
+# lachesis_status_write <status-file> <key=value>... — replace the file with
+# these fields. Best effort: a status file that cannot be written must never
+# cost the tick its pickup.
+lachesis_status_write() {
+  local file="$1"; shift
+  {
+    mkdir -p "$(dirname "$file")" &&
+      printf '%s\n' "$@" > "$file.tmp" &&
+      mv "$file.tmp" "$file"
+  } 2>/dev/null || true
+}
+
+# lachesis_next_status_get <key> — a field of the status file, empty if none.
+lachesis_next_status_get() {
+  lachesis_status_get "$LACHESIS_NEXT_STATUS" "$1"
+}
+
+# lachesis_next_record ok|failed — this tick's read of next_issue.
 lachesis_next_record() {
   local now failures last_ok last_failed
   now=$(date +%s)
@@ -206,12 +223,8 @@ lachesis_next_record() {
   else
     failures=$(( ${failures:-0} + 1 )) last_failed=$now
   fi
-  {
-    mkdir -p "$(dirname "$LACHESIS_NEXT_STATUS")" &&
-      printf 'failures=%s\nlast_ok=%s\nlast_failed=%s\n' \
-        "$failures" "${last_ok:-0}" "${last_failed:-0}" > "$LACHESIS_NEXT_STATUS.tmp" &&
-      mv "$LACHESIS_NEXT_STATUS.tmp" "$LACHESIS_NEXT_STATUS"
-  } 2>/dev/null || true
+  lachesis_status_write "$LACHESIS_NEXT_STATUS" "failures=$failures" \
+    "last_ok=${last_ok:-0}" "last_failed=${last_failed:-0}"
 }
 
 # shellcheck disable=SC2034  # LACHESIS_NEXT_PROBLEM is read by its callers
@@ -242,11 +255,6 @@ lachesis_next_failing() {
 # is a stall.
 LACHESIS_PICKUP_STALL_H="${LACHESIS_PICKUP_STALL_H:-24}"
 
-# lachesis_pickup_get <status-file> <key> — a field of the file, empty if none.
-lachesis_pickup_get() {
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
-}
-
 # lachesis_pickup_record <project> picked|idle|refused [reason] — this tick's
 # pickup on <project>: it launched, there was nothing eligible to launch, or
 # the tick ended on a refused claim. A launch or nothing to launch ends a
@@ -255,18 +263,14 @@ lachesis_pickup_record() {
   local file="$LACHESIS_STATE_DIR/pickup-$1" now since=0 refusals=0 last=0 reason=""
   now=$(date +%s)
   if [ "$2" = refused ]; then
-    since=$(lachesis_pickup_get "$file" refused_since)
+    since=$(lachesis_status_get "$file" refused_since)
     [ "${since:-0}" -gt 0 ] || since=$now
-    refusals=$(lachesis_pickup_get "$file" refusals)
+    refusals=$(lachesis_status_get "$file" refusals)
     refusals=$(( ${refusals:-0} + 1 ))
     last=$now reason=$(tr '\n' ' ' <<<"${3:-}")
   fi
-  {
-    mkdir -p "$LACHESIS_STATE_DIR" &&
-      printf 'refused_since=%s\nrefusals=%s\nlast_refused=%s\nreason=%s\n' \
-        "$since" "$refusals" "$last" "${reason% }" > "$file.tmp" &&
-      mv "$file.tmp" "$file"
-  } 2>/dev/null || true
+  lachesis_status_write "$file" "refused_since=$since" "refusals=$refusals" \
+    "last_refused=$last" "reason=${reason% }"
 }
 
 # shellcheck disable=SC2034  # LACHESIS_PICKUP_PROBLEM is read by its callers
@@ -277,14 +281,14 @@ lachesis_pickup_record() {
 # LACHESIS_PICKUP_PROBLEM to say so.
 lachesis_pickup_stalled() {
   local project="${1##*/pickup-}" since refusals last now
-  since=$(lachesis_pickup_get "$1" refused_since)
-  last=$(lachesis_pickup_get "$1" last_refused)
+  since=$(lachesis_status_get "$1" refused_since)
+  last=$(lachesis_status_get "$1" last_refused)
   now=$(date +%s)
   LACHESIS_PICKUP_PROBLEM=""
   [ "${since:-0}" -gt 0 ] \
     && [ $(( now - since )) -ge $(( LACHESIS_PICKUP_STALL_H * 3600 )) ] \
     && [ $(( now - ${last:-0} )) -le 7200 ] || return 1
-  refusals=$(lachesis_pickup_get "$1" refusals)
-  LACHESIS_PICKUP_PROBLEM="$project: no issue picked up for $(( (now - since) / 3600 ))h: ${refusals:-?} ticks in a row ended on a refused claim (last: $(lachesis_pickup_get "$1" reason))"
+  refusals=$(lachesis_status_get "$1" refusals)
+  LACHESIS_PICKUP_PROBLEM="$project: no issue picked up for $(( (now - since) / 3600 ))h: ${refusals:-?} ticks in a row ended on a refused claim (last: $(lachesis_status_get "$1" reason))"
   return 0
 }
