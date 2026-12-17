@@ -95,6 +95,8 @@ source "$SCRIPT_DIR/lib/human-labels.sh"
 # comment counts as the requirements audit's own evidence, #430).
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/issue-pickup-log.sh
+source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 STATE="${MORNING_PASS_STATE:-$HOME/.local/state/archon-cron/morning-pass}"
@@ -117,16 +119,23 @@ PROJECTS_ROOT="${MORNING_PASS_PROJECTS_ROOT:-/mnt/ext-fast}"
 # (ops/host/archon-user/workflows/archon-requirements-audit.yaml) writes.
 REQUIREMENTS_AUDIT_SETTLED_MARKER='<!-- requirements-audit:settled -->'
 
-DRY_RUN=0 REPORT_ONLY=0 COLLECT_ALERTS=0
+DRY_RUN=0 REPORT_ONLY=0 COLLECT_ALERTS=0 PRINT_FLAG=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --report-only) REPORT_ONLY=1 ;;
-    --print) MORNING_PASS_MODE=print ;;
+    --print) MORNING_PASS_MODE=print; PRINT_FLAG=1 ;;
     --collect-alerts) COLLECT_ALERTS=1 ;;
     *) echo "usage: $0 [--dry-run] [--report-only] [--print] | --collect-alerts" >&2; exit 2 ;;
   esac
 done
+# --collect-alerts is its own mode (see the flag's doc comment above): it
+# never shares a run with --dry-run, --report-only or --print, so none of
+# their guarantees (dry-run's "no state written" included) has to hold inside it.
+if [ "$COLLECT_ALERTS" -eq 1 ] && { [ "$DRY_RUN" -eq 1 ] || [ "$REPORT_ONLY" -eq 1 ] || [ "$PRINT_FLAG" -eq 1 ]; }; then
+  echo "usage: $0 [--dry-run] [--report-only] [--print] | --collect-alerts" >&2
+  exit 2
+fi
 
 log() { echo "$(date -Is) [morning-pass] $*"; }
 
@@ -284,7 +293,7 @@ ntfy_keep() {
   mkdir -p "$NTFY_DIR" || return 1
   (
     flock -w 30 9 || exit 1
-    { cat "$NTFY_DIR/alerts.jsonl" 2>/dev/null; cat "$1"; } \
+    { [ ! -e "$NTFY_DIR/alerts.jsonl" ] || cat "$NTFY_DIR/alerts.jsonl" 2>/dev/null || exit 1; cat "$1"; } \
       | jq -cs --argjson cut "$cut" "$NTFY_JQ_DEDUP"'
           [ .[] | select(.event == "message" and .time >= $cut) ] | dedup | .[]' \
         > "$NTFY_DIR/alerts.jsonl.new" \
@@ -370,7 +379,7 @@ snap_pickup_ages() {
   while IFS= read -r p; do
     if [ ! -d "$PROJECTS_ROOT/$p/.archon-logs" ]; then echo "$p: no run logs"; continue; fi
     newest=$(find "$PROJECTS_ROOT/$p/.archon-logs" -maxdepth 1 -name 'cron-issue-*.log' -printf '%f\n' 2>/dev/null \
-      | sed -nE 's/^cron-issue-([0-9]+)-([0-9]{8})-([0-9]{6})\.log$/\2\3 \1/p' | sort | tail -n 1)
+      | while IFS= read -r f; do issue_pickup_log_parse "$f"; done | sort | tail -n 1)
     find_rc=${PIPESTATUS[0]}
     if [ -z "$newest" ]; then
       if [ "$find_rc" -ne 0 ]; then echo "$p: could not check"; else echo "$p: no run logs"; fi

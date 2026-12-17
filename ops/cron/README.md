@@ -464,6 +464,7 @@ everything, one section.
 | `lib/gh-factory.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `sweep-audits.sh`, `ops/bin/pipeline-status` | can the factory's GitHub identity open PRs? |
 | `lib/heartbeat.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | notices a cron that stopped ticking |
 | `lib/human-labels.sh` | sourced by `issue-pickup-cron.sh`, `morning-pass.sh`, `sweep-audits.sh`, `screen-bridge-issues.sh` and three libs | the human-intent labels |
+| `lib/issue-pickup-log.sh` | sourced by `issue-pickup-cron.sh`, `morning-pass.sh` | the pickup run log's filename, built and parsed in one place |
 | `lib/factory-close.sh` | sourced by `lib/settle-ship-outcome.sh` and `pipeline-health-cron.sh` (its label only) | the closes the factory takes without the owner |
 | `lib/screen.sh` | sourced by `issue-pickup-cron.sh`, `screen-bridge-issues.sh` | screening of bridge-filed issues |
 | `screen-bridge-issues.sh` | manual | dry run of the screening over past issues (`--days N`), no GitHub writes |
@@ -1155,6 +1156,14 @@ Markers in `~/.archon/pipeline-health-state/heartbeat/` (`HEARTBEAT_STATE_DIR`)
 `HUMAN_LABELS`, the human-intent labels issue-pickup never triages or ingests, and
 `HUMAN_NEEDED_LABEL`, the one of them the cron scripts file their own human-only issues
 under
+
+### `lib/issue-pickup-log.sh`
+
+`issue_pickup_log_name <issue>` (the writer's filename, `.archon-logs/cron-issue-<issue>-
+<YYYYmmdd-HHMMSS>.log`), `issue_pickup_log_glob <issue>` (a reader's glob for one issue's
+logs) and `issue_pickup_log_parse <filename>` (a sortable `<timestamp> <issue>` off that
+filename, or exit 1): the one place that knows the shape, so a future change to it moves
+every reader at once instead of drifting silently
 
 ### `lib/factory-close.sh`
 
