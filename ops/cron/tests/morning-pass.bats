@@ -241,6 +241,20 @@ ntfy_alert() {
     [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]
 }
 
+@test "an alert the local copy and the live read both have is counted once, not twice" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    # Same id as the live stub's "d1" — the overlap a collector tick and the
+    # following live read produce on an ordinary day (both are 12h reads 6h
+    # apart, so their windows always share 6h).
+    ntfy_alert d1 3600 "Disk warning: /mnt/ext-fast 85% (was 85%)" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"3 factory alerts in the last 24h"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"2x Disk warning"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"3x Disk warning"* ]]
+}
+
 @test "--collect-alerts keeps one copy of each alert and each read, without the pass's lock, Claude or ntfy" {
     mkdir -p "$MORNING_PASS_STATE"
     exec 8>"$MORNING_PASS_STATE/lock"
@@ -252,8 +266,10 @@ ntfy_alert() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "d1 d2 m1 s1 " ]
     [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 2 ]
-    ! grep -q '^claude ' "$T/argv"
-    ! grep -q '^curl ' "$T/argv"
+    run grep -q '^claude ' "$T/argv"
+    [ "$status" -eq 1 ]
+    run grep -q '^curl ' "$T/argv"
+    [ "$status" -eq 1 ]
 }
 
 @test "--collect-alerts drops alerts and reads older than 48h, and fails when it cannot read" {
@@ -262,7 +278,8 @@ ntfy_alert() {
     echo $(( $(date +%s) - 50 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
     run "$SCRIPT" --collect-alerts
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    ! grep -q '"stale"' "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    run grep -q '"stale"' "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    [ "$status" -eq 1 ]
     [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
 
     printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
@@ -327,6 +344,19 @@ ntfy_alert() {
     [[ "$output" == *"nothing waits for vetting"* ]]
 }
 
+@test "when the only project with waiting issues fails to read, the count is unknown, not zero" {
+    export GH_ISSUES_DIR="$T/issues" GH_FAIL_PROJECT=filmduel
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"vetting count unknown: could not read every project"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"filmduel: could not read"* ]]
+    [[ "$snap" != *"nothing waits for vetting"* ]]
+}
+
 @test "the snapshot gives each project's last issue pickup from its run log names" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
@@ -346,6 +376,17 @@ ntfy_alert() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"DEFAULT-PIPELINE-STATUS-MARKER"* ]]
     [[ "$output" != *"No such file or directory"* ]]
+}
+
+@test "a project directory that exists but cannot be read is 'could not check', not 'no run logs'" {
+    mkdir -p "$T/projects/filmduel/.archon-logs"
+    chmod 000 "$T/projects/filmduel/.archon-logs"
+    run "$SCRIPT" --dry-run
+    chmod 755 "$T/projects/filmduel/.archon-logs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"filmduel: could not check"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"filmduel: no run logs"* ]]
 }
 
 @test "a project's last pickup is its newest run log, not its highest issue number" {
