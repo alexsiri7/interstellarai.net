@@ -76,7 +76,9 @@ echo "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
     "repo clone")
         br=(); [[ " $* " == *" --branch story/annie-sync "* ]] && br=(--branch story/annie-sync)
-        git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
+        git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t
+        # Fetches from the clone fail, its pushes still land.
+        [ -z "${CLONE_FETCH_FAILS:-}" ] || { git -C "$4" remote set-url origin "$HOME/unreachable.git" && git -C "$4" remote set-url --push origin "$ORIGIN"; } ;;
     "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
         [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
@@ -458,11 +460,26 @@ bundle_with_lute_missing() {
 
 @test "bundle mode: a missing-models comment that cannot be posted fails the sync with an ntfy carrying the list" {
     bundle_with_lute_missing
+    local state="$HOME/.archon/story-sync-state/game.sha" before
+    before=$(cat "$state")
     sed -i 's/lute/harp/g' "$BUNDLE_JSON"
     GH_COMMENT_EXIT=1 run "$SCRIPT"
     [ "$status" -ne 0 ]
     grep -q 'harp.glb' "$HOME/curl-calls"
     run grep -q 'Story synced' "$HOME/curl-calls"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$state")" = "$before" ]
+}
+
+@test "bundle mode: with the sync PR open, main that cannot be fetched fails the sync before anything is pushed or listed" {
+    bundle_with_lute_missing
+    local branch
+    branch=$(git -C "$ORIGIN" rev-parse story/annie-sync)
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    CLONE_FETCH_FAILS=1 run "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [ "$(git -C "$ORIGIN" rev-parse story/annie-sync)" = "$branch" ]
+    run grep -q 'pr comment' "$HOME/gh-calls"
     [ "$status" -ne 0 ]
 }
 
