@@ -333,6 +333,19 @@ STUB
     cmp "$T/reads-before" "$MORNING_PASS_STATE/ntfy/reads"
 }
 
+@test "--collect-alerts aborts and leaves the store untouched when it cannot read the local copy (R2)" {
+    [ "$(id -u)" -ne 0 ] || skip "running as root"
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert old 3600 "Disk warning: 80%" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    chmod 000 "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    run "$SCRIPT" --collect-alerts
+    chmod 600 "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not update the local copy of the alerts"* ]] || { echo "$output"; return 1; }
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+}
+
 @test "the snapshot counts the issues waiting for vetting by project, oldest first" {
     export GH_ISSUES_DIR="$T/issues"
     mkdir -p "$GH_ISSUES_DIR"
@@ -443,6 +456,18 @@ STUB
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
     [[ "$snap" == *"reli: last pickup "*"h ago (#3, 2026-11-10 09:30)"* ]] || { echo "$snap"; return 1; }
+}
+
+@test "issue_pickup_log_name round-trips through issue_pickup_log_glob and issue_pickup_log_parse (R3)" {
+    # shellcheck source=../lib/issue-pickup-log.sh
+    source "$CRON/lib/issue-pickup-log.sh"
+    mkdir -p "$T/logs-rt"
+    name=$(issue_pickup_log_name 42)
+    : > "$T/logs-rt/$name"
+    found=$(find "$T/logs-rt" -maxdepth 1 -name "$(issue_pickup_log_glob 42)" -printf '%f\n')
+    [ "$found" = "$name" ] || { echo "$found"; return 1; }
+    parsed=$(issue_pickup_log_parse "$name")
+    [ "${parsed#* }" = "42" ] || { echo "$parsed"; return 1; }
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {
