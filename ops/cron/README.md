@@ -1128,9 +1128,10 @@ under
 
 `issue_pickup_log_name <issue>` (the writer's filename, `.archon-logs/cron-issue-<issue>-
 <YYYYmmdd-HHMMSS>.log`), `issue_pickup_log_glob <issue>` (a reader's glob for one issue's
-logs) and `issue_pickup_log_parse <filename>` (a sortable `<timestamp> <issue>` off that
-filename, or exit 1): the one place that knows the shape, so a future change to it moves
-every reader at once instead of drifting silently
+logs), `issue_pickup_log_glob_all` (a reader's glob for every issue's logs) and
+`issue_pickup_log_parse <filename>` (a sortable `<timestamp> <issue>` off that filename, or
+exit 1): the one place that knows the shape, so a future change to it moves every reader at
+once instead of drifting silently
 
 ### `lib/factory-close.sh`
 

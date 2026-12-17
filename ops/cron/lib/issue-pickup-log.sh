@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # issue-pickup-log.sh — the one place that knows the shape of a pickup run
 # log's filename (.archon-logs/cron-issue-<issue>-<YYYYmmdd-HHMMSS>.log), so
-# the writer (issue-pickup-cron.sh) and the readers that call into this lib
-# (issue-pickup-cron.sh's own stale check, morning-pass.sh's snap_pickup_ages)
+# the writer (issue-pickup-cron.sh) and every reader that calls into this lib
 # stay in sync if it ever changes.
 
 # issue_pickup_log_name <issue> — the writer's filename for a new run log,

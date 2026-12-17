@@ -179,6 +179,38 @@ teardown() {
     ! grep -q '^curl ' "$T/argv"
 }
 
+@test "a run log still counts as failed when grep matches before tail finishes writing it (R2)" {
+    # Regression for the SC2337 pipefail fix (snap_failed_runs,
+    # morning-pass.sh): with the old `tail -n 3 "$f" | grep -qiE ...` form,
+    # grep -q can exit as soon as it matches the first of the three lines,
+    # SIGPIPE-ing a tail that is still writing the other two; under `set -o
+    # pipefail` that nonzero tail exit makes the whole `if` false, so a real
+    # failure gets counted as fine. This stub tail writes slowly enough to
+    # open that window, and only for this test's own fixture file.
+    mkdir -p "$T/projects/racecond/.archon-logs"
+    printf 'Authored outcome: failed\nunrelated line B\nunrelated line C\n' \
+        > "$T/projects/racecond/.archon-logs/cron-issue-99-20261217-000000.log"
+    cat > "$STUB_BIN/tail" <<'STUB'
+#!/usr/bin/env bash
+file="${*: -1}"
+if [[ "$file" == *racecond* ]]; then
+    n="$2"
+    /usr/bin/tail -n "$n" "$file" | while IFS= read -r line; do
+        printf '%s\n' "$line"
+        sleep 0.3
+    done
+else
+    exec /usr/bin/tail "$@"
+fi
+STUB
+    chmod +x "$STUB_BIN/tail"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### archon run logs of the last 24h/,/^### /p" <<<"$output")
+    [[ "$snap" == *"== $T/projects/racecond/.archon-logs/cron-issue-99-20261217-000000.log"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"2 run logs written in the last 24h, 2 ended in a failure"* ]] || { echo "$snap"; return 1; }
+}
+
 @test "the snapshot groups the live read's ntfy alerts by title, without the morning pass's own" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
