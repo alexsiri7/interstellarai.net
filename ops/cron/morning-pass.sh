@@ -351,7 +351,9 @@ snap_vetting() {
     | jq -rs '
         [ .[] | select(.failed) | "\(.failed): could not read" ] as $failed
         | [ .[] | select(.failed | not) ] as $issues
-        | if ($issues | length) == 0 then "nothing waits for vetting"
+        | if ($issues | length) == 0 then
+            (if ($failed | length) == 0 then "nothing waits for vetting"
+             else "vetting count unknown: could not read every project" end)
           else "\($issues | length) issues wait for vetting: \($issues | group_by(.project) | sort_by(-length) | map("\(.[0].project) \(length)") | join(", "))",
             "oldest first:",
             ( $issues | sort_by(.createdAt) | .[0:10][] | "\(.project): \(.title) (since \(.createdAt[0:10])) \(.url)" )
@@ -362,12 +364,17 @@ snap_vetting() {
 # Each project's newest issue pickup: the launch time issue-pickup-cron.sh
 # writes into its run log's name (cron-issue-<n>-<YYYYmmdd-HHMMSS>.log).
 snap_pickup_ages() {
-  local p newest ts now
+  local p newest ts now find_rc
   now=$(date +%s)
   while IFS= read -r p; do
+    if [ ! -d "$PROJECTS_ROOT/$p/.archon-logs" ]; then echo "$p: no run logs"; continue; fi
     newest=$(find "$PROJECTS_ROOT/$p/.archon-logs" -maxdepth 1 -name 'cron-issue-*.log' -printf '%f\n' 2>/dev/null \
       | sed -nE 's/^cron-issue-([0-9]+)-([0-9]{8})-([0-9]{6})\.log$/\2\3 \1/p' | sort | tail -n 1)
-    if [ -z "$newest" ]; then echo "$p: no run logs"; continue; fi
+    find_rc=${PIPESTATUS[0]}
+    if [ -z "$newest" ]; then
+      if [ "$find_rc" -ne 0 ]; then echo "$p: could not check"; else echo "$p: no run logs"; fi
+      continue
+    fi
     ts=${newest% *}
     printf '%s: last pickup %sh ago (#%s, %s-%s-%s %s:%s)\n' "$p" \
       $(( (now - $(date -d "${ts:0:8} ${ts:8:2}:${ts:10:2}:${ts:12:2}" +%s)) / 3600 )) "${newest#* }" \
