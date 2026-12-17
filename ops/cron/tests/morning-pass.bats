@@ -83,6 +83,7 @@ STUB
 printf 'gh %s\n' "$*" >> "$T/argv"
 case "$1 $2" in
   "issue list") repo=$(sed -E 's/.*--repo ([^ ]+).*/\1/' <<<"$*")
+    [ "$repo" = "alexsiri7/${GH_FAIL_PROJECT:-}" ] && { echo "HTTP 502" >&2; exit 1; }
     [ -n "${GH_ISSUES_DIR:-}" ] && cat "$GH_ISSUES_DIR/${repo#alexsiri7/}" 2>/dev/null ;;
   "run list") echo '[{"databaseId":5,"workflowName":"CI","status":"completed","conclusion":"failure","headSha":"abcdef0123456789","createdAt":"x","url":"https://github.com/alexsiri7/reli/actions/runs/5"}]' ;;
 esac
@@ -277,6 +278,19 @@ ntfy_alert() {
     [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
 }
 
+@test "a pass whose live read fails leaves the local copy and its reads as they were" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert day 72000 "Main CI still red: kith" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    echo $(( $(date +%s) - 6 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    cp "$MORNING_PASS_STATE/ntfy/reads" "$T/reads-before"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    cmp "$T/reads-before" "$MORNING_PASS_STATE/ntfy/reads"
+}
+
 @test "the snapshot counts the issues waiting for vetting by project, oldest first" {
     export GH_ISSUES_DIR="$T/issues"
     mkdir -p "$GH_ISSUES_DIR"
@@ -291,6 +305,20 @@ ntfy_alert() {
     [[ "$snap" == *"3 issues wait for vetting: cosmic-match 2, filmduel 1"* ]] || { echo "$snap"; return 1; }
     [ "$(grep -o 'https://github.com/[^ ]*' <<<"$snap" | head -n 1)" = "https://github.com/alexsiri7/filmduel/issues/2" ]
     grep -q -- '--repo alexsiri7/cosmic-match --label requirements-gap --state open' "$T/argv"
+}
+
+@test "a project whose issues could not be read is named, not counted as none" {
+    export GH_ISSUES_DIR="$T/issues" GH_FAIL_PROJECT=filmduel
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":4,"title":"Daily streak","url":"https://github.com/alexsiri7/cosmic-match/issues/4","createdAt":"2026-11-02T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/cosmic-match"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"1 issues wait for vetting: cosmic-match 1"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"filmduel: could not read"* ]]
 }
 
 @test "with no issue waiting, the vetting section says so" {
@@ -318,6 +346,15 @@ ntfy_alert() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"DEFAULT-PIPELINE-STATUS-MARKER"* ]]
     [[ "$output" != *"No such file or directory"* ]]
+}
+
+@test "a project's last pickup is its newest run log, not its highest issue number" {
+    : > "$T/projects/reli/.archon-logs/cron-issue-3-20261110-093000.log"
+    : > "$T/projects/reli/.archon-logs/cron-issue-15-20261101-120000.log"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"reli: last pickup "*"h ago (#3, 2026-11-10 09:30)"* ]] || { echo "$snap"; return 1; }
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {
