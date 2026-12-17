@@ -494,23 +494,19 @@ app_write_owner() {
 }
 
 # app_open_pr_heads <project> — the head branch of every open PR of a factory
-# repo that moved off $GH_OWNER, read through the App installation
+# repo that moved off $GH_OWNER, listed through the App installation
 # app_write_owner finds: the PAT cannot list them at the old path or the new
-# one (#417). Fails unless every page was read — a short list would delete the
-# worktrees of the PRs it missed.
+# one (#417). The token is minted and used inside one shell, so it never
+# reaches an argv.
 app_open_pr_heads() {
-    local p="$1" o tok page=1 body
+    local p="$1" o
     o=$(app_write_owner "$p") || return 1
-    tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$o" 2>/dev/null) || return 1
-    [ -n "$tok" ] || return 1
-    while :; do
-        body=$(printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -fsS -H @- \
-            -H 'Accept: application/vnd.github+json' \
-            "$GITHUB_API/repos/$o/$p/pulls?state=open&per_page=100&page=$page" 2>/dev/null) || return 1
-        jq -r '.[].head.ref' <<<"$body" 2>/dev/null || return 1
-        [ "$(jq length <<<"$body")" -eq 100 ] || return 0
-        page=$((page + 1))
-    done
+    # shellcheck disable=SC2016  # expanded by the sub_in'd shell
+    sub_in "$ARCHON_HOME_DIR" bash -c \
+        't=$("$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
+         GH_TOKEN=$t exec gh pr list --repo "$2/$3" --state open --limit 200 \
+             --json headRefName --jq ".[].headRefName" 2>/dev/null' \
+        _ "$APP_MINTER" "$o" "$p"
 }
 
 verb_gh_probe() {
