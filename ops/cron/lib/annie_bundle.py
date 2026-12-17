@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write an Annie game bundle (the JSON of GET /api/projects/<id>/game/export) into a game repo.
 
-Usage: annie_bundle.py <bundle.json> <repo-dir>
+Usage: annie_bundle.py <bundle.json> <repo-dir> [<models-dir>]
 
 The repo says where each part of the bundle lives in its `.annie-bundle` file, one
 `<bundle-prefix> <repo-path>` pair per line (`#` comments allowed), for example:
@@ -17,11 +17,17 @@ A directory mapping (a prefix ending in `/`) is the bundle's: a file in its repo
 the bundle no longer has is deleted, so a character or room removed in Annie leaves the game too.
 Only files of the kinds the bundle writes (its file extensions, `.json`) are deleted, so the
 repo's own code beside them (an `index.ts`) stays. Prints one `deleted <path>` line per deletion.
+
+The bundle names its models' files (`model3d.file` in its registry, assets/models.json) but does
+not carry them: they stay in the repo. Given the repo directory those paths are relative to (the
+game's web root), every one that is not a file there is printed as a `missing <file>` line.
 """
 
 import json
 import os
 import sys
+
+REGISTRY = "assets/models.json"
 
 
 def load_map(repo):
@@ -80,10 +86,26 @@ def prune(repo, pairs, written, extensions):
     return sorted(deleted)
 
 
+def missing_models(repo, files, models_dir):
+    """The model files the bundle's registry names that are not in `models_dir` of the repo."""
+    registry = next((entry["content"] for entry in files if entry["path"] == REGISTRY), None)
+    if registry is None:
+        return []
+    named = {(model.get("model3d") or {}).get("file") for model in json.loads(registry).get("models", [])}
+    named.discard(None)
+
+    def present(file):
+        path = inside(repo, os.path.join(models_dir, file))
+        return path is not None and os.path.isfile(path)
+
+    return sorted(file for file in named if not present(file))
+
+
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         raise SystemExit(__doc__)
     bundle_file, repo = sys.argv[1], os.path.realpath(sys.argv[2])
+    models_dir = sys.argv[3] if len(sys.argv) == 4 else None
     with open(bundle_file, encoding="utf-8") as f:
         bundle = json.load(f)
     files = bundle.get("files")
@@ -110,6 +132,9 @@ def main():
     extensions.discard("")
     for rel in prune(repo, pairs, written, extensions):
         print(f"deleted {rel}")
+    if models_dir is not None:
+        for file in missing_models(repo, files, models_dir):
+            print(f"missing {file}")
 
 
 if __name__ == "__main__":

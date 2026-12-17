@@ -32,7 +32,10 @@
 # opens or updates one PR from the branch story/annie-sync (built on while its PR
 # is open, so fix-up commits survive; started afresh from main otherwise). No LLM runs: the
 # game gets exactly what was authored. A refused export (lint errors) is
-# reported once per distinct refusal, and nothing is pushed. With no sync PR open, every
+# reported once per distinct refusal, and nothing is pushed. A fourth field on the config line
+# names the repo directory the bundle's model paths are relative to (the bundle names model files
+# but does not carry them): a model file missing there, on main and on an open sync PR's branch,
+# does not stop the PR, which lists it, so the art work can be filed. With no sync PR open, every
 # run compares main with Annie's export (one shallow clone), so content a closed,
 # unmerged sync PR carried is offered again. Before an open
 # annotation is marked sent, it becomes one issue in the repo (its body carries
@@ -273,11 +276,11 @@ find_clone() {
 
 BUNDLE_BRANCH="story/annie-sync"
 
-# sync_bundle <name> <project> <owner/repo> <export-dir> — bundle mode (see the header).
+# sync_bundle <name> <project> <owner/repo> <export-dir> [<models-dir>] — bundle mode (see the header).
 # The export dir holds the story bible mirror in annie/. Returns 0 when the game
 # matches Annie or a PR carries the difference.
 sync_bundle() {
-  local name="$1" project="$2" repo="$3" dir="$4" bundle code reason rhash hash work pr
+  local name="$1" project="$2" repo="$3" dir="$4" models_dir="${5:-}" bundle code reason rhash hash work pr missing
   if [ -z "${ANNIE_GAME_EXPORT_TOKEN:-}" ]; then
     log "$name: bundle mode needs ANNIE_GAME_EXPORT_TOKEN"
     notify "Story sync: $name" "Bundle mode needs ANNIE_GAME_EXPORT_TOKEN (a game-export token from Annie)" high warning
@@ -320,7 +323,13 @@ sync_bundle() {
     log "$name: could not clone $repo"
     return 1
   fi
-  if ! python3 -I "$SCRIPT_DIR/lib/annie_bundle.py" "$bundle" "$work" > "$dir/written" 2> "$dir/bundle-error"; then
+  # The open PR's branch can lag main, where a model's art may have merged since: a model is
+  # missing only when neither has it.
+  if [ -n "$pr" ] && [ -n "$models_dir" ] && ! git -C "$work" fetch -q --depth 1 origin main 2>/dev/null; then
+    log "$name: could not fetch main of $repo"
+    return 1
+  fi
+  if ! python3 -I "$SCRIPT_DIR/lib/annie_bundle.py" "$bundle" "$work" ${models_dir:+"$models_dir"} > "$dir/written" 2> "$dir/bundle-error"; then
     log "$name: could not write the bundle: $(head -c 300 "$dir/bundle-error")"
     notify "Story sync failed: $name" "Could not write the bundle: $(head -c 300 "$dir/bundle-error")" high x
     return 1
@@ -339,22 +348,36 @@ sync_bundle() {
     log "$name: could not push $BUNDLE_BRANCH"
     return 1
   fi
+  local file nmissing=0
+  missing=""
+  while read -r file; do
+    if [ -n "$pr" ] && git -C "$work" cat-file -e "FETCH_HEAD:$models_dir/$file" 2>/dev/null; then continue; fi
+    missing+=$'\n'"- \`$file\`"
+    nmissing=$((nmissing + 1))
+  done < <(sed -n 's/^missing //p' "$dir/written")
+  [ -z "$missing" ] || missing="Models the bundle names that are not in \`$models_dir/\` yet, so the game cannot load them until their art is made:$missing"
   if [ -z "$pr" ]; then
     pr=$(gh pr create --repo "$repo" --head "$BUNDLE_BRANCH" --base main --title "Story sync from Annie" \
-      --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync adds Annie's latest on top while this PR is open, so commits that fix tests for the new story are kept." 2>/dev/null) || {
+      --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync adds Annie's latest on top while this PR is open, so commits that fix tests for the new story are kept.${missing:+
+
+$missing}" 2>/dev/null) || {
       log "$name: pushed $BUNDLE_BRANCH but could not open a PR"
       return 1
     }
+  elif [ -n "$missing" ] && ! gh pr comment "$pr" --repo "$repo" --body "$missing" >/dev/null 2>&1; then
+    log "$name: pushed to $pr but could not list the missing models on it"
+    notify "Story sync failed: $name" "Pushed to $pr but could not comment the missing models on it. $missing" high x
+    return 1
   fi
   echo "$hash" > "$STATE_DIR/$name.sha"
-  log "$name: STORY_SYNC_PR: $pr ($(grep -vc '^deleted ' "$dir/written") bundle files, $(grep -c '^deleted ' "$dir/written") deleted)"
+  log "$name: STORY_SYNC_PR: $pr ($(grep -vEc '^(deleted|missing) ' "$dir/written") bundle files, $(grep -c '^deleted ' "$dir/written") deleted, $nmissing models missing)"
   notify "Story synced: $name" "Annie's game changed: $pr" default books
   return 0
 }
 
 [ -r "$CONFIG" ] || { log "no config at $CONFIG"; exit 0; }
 failed=0
-while read -r project repo mode _; do
+while read -r project repo mode models _; do
   [ -z "${project:-}" ] || [[ "$project" == \#* ]] && continue
   name=$(basename "$repo")
   # The export dir must be readable by the user archon runs agents as.
@@ -368,7 +391,7 @@ while read -r project repo mode _; do
   fi
   chmod -R a+rX "$export_dir"
   if [ "${mode:-}" = bundle ]; then
-    if sync_bundle "$name" "$project" "$repo" "$export_dir"; then
+    if sync_bundle "$name" "$project" "$repo" "$export_dir" "${models:-}"; then
       hand_over_annotations "$name" "$project" "$json" "$export_dir/rooms.json" "$repo" || failed=1
     else
       failed=1

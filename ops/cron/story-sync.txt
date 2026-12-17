@@ -1,3 +1,4 @@
 # story-sync.sh: Annie project id -> game repo whose story/ it feeds.
-# One per line: <annie-project-id> <owner/repo>
-cmvm5pb99000101qux1zltyfa alexsiri7/punland bundle
+# One per line: <annie-project-id> <owner/repo> [bundle [<models-dir>]]
+# <models-dir>: the repo directory the bundle's model paths are relative to.
+cmvm5pb99000101qux1zltyfa alexsiri7/punland bundle frontend/public

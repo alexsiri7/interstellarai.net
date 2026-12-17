@@ -76,10 +76,13 @@ echo "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
     "repo clone")
         br=(); [[ " $* " == *" --branch story/annie-sync "* ]] && br=(--branch story/annie-sync)
-        git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t ;;
+        git clone -q "${br[@]}" "$ORIGIN" "$4" && git -C "$4" config user.name t && git -C "$4" config user.email t@t
+        # Fetches from the clone fail, its pushes still land.
+        [ -z "${CLONE_FETCH_FAILS:-}" ] || { git -C "$4" remote set-url origin "$HOME/unreachable.git" && git -C "$4" remote set-url --push origin "$ORIGIN"; } ;;
     "pr list") [ -z "${GH_PR_LIST_EXIT:-}" ] || exit "$GH_PR_LIST_EXIT"
         [ -z "${PR_OPEN:-}" ] || echo "https://github.com/alexsiri7/game/pull/7" ;;
     "pr create") echo "https://github.com/alexsiri7/game/pull/7" ;;
+    "pr comment") exit "${GH_COMMENT_EXIT:-0}" ;;
     "issue list")
         [ -z "${GH_LIST_FAIL_SEARCH:-}" ] || [[ " $* " != *" --search ${GH_LIST_FAIL_SEARCH} in:body "* ]] || exit 1
         echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
@@ -394,6 +397,90 @@ annotations_json() {
     git -C "$ORIGIN" show story/annie-sync:test-fix.txt | grep -qx ok
     git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '\[1\]'
     ! grep -q 'pr create' <(tail -1 "$HOME/gh-calls")
+}
+
+@test "bundle mode: a model file the repo lacks is listed on the sync PR, which still opens" {
+    printf 'proj1 alexsiri7/game bundle web/public\n' > "$STORY_SYNC_CONFIG"
+    echo 'ANNIE_GAME_EXPORT_TOKEN=annie_pat_export' >> "$ARCHON_CRON_SECRETS"
+    seed="$TEST_TMP/seed"
+    mkdir -p "$seed/web/public/models/objects"
+    echo glb > "$seed/web/public/models/objects/cup.glb"
+    git -C "$seed" add -A
+    git -C "$seed" -c user.name=t -c user.email=t@t commit -q -m 'cup model'
+    git -C "$seed" push -q "$ORIGIN" main
+    echo '{"files":[{"path":"assets/models.json","encoding":"utf8","content":"{\"models\":[{\"id\":\"object/cup\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/cup.glb\"}},{\"id\":\"object/lute\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/lute.glb\"}}]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    git -C "$ORIGIN" show story/annie-sync:web/models.json | grep -q lute
+    create=$(sed -n '/^pr create/,$p' "$HOME/gh-calls")
+    grep -qF -- '- `models/objects/lute.glb`' <<<"$create"
+    [[ "$create" != *cup.glb* ]]
+    # Annie changes again while the PR is open: the PR gets the list as a comment.
+    export PR_OPEN=1
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    rm "$HOME/gh-calls"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    run grep -q 'pr create' "$HOME/gh-calls"
+    [ "$status" -ne 0 ]
+    comment=$(sed -n '/^pr comment/,$p' "$HOME/gh-calls")
+    grep -q 'pull/7 --repo alexsiri7/game' <<<"$comment"
+    grep -qF -- '- `models/objects/harp.glb`' <<<"$comment"
+}
+
+bundle_with_lute_missing() {
+    printf 'proj1 alexsiri7/game bundle web/public\n' > "$STORY_SYNC_CONFIG"
+    echo 'ANNIE_GAME_EXPORT_TOKEN=annie_pat_export' >> "$ARCHON_CRON_SECRETS"
+    echo '{"files":[{"path":"assets/models.json","encoding":"utf8","content":"{\"models\":[{\"id\":\"object/lute\",\"kind\":\"object\",\"model3d\":{\"file\":\"models/objects/lute.glb\"}}]}\n"}],"warnings":[]}' > "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    export PR_OPEN=1
+    rm "$HOME/gh-calls" "$HOME/curl-calls"
+}
+
+@test "bundle mode: a model whose art reached main while the sync PR is open is not listed as missing" {
+    bundle_with_lute_missing
+    local art="$TEST_TMP/art"
+    git clone -q "$ORIGIN" "$art"
+    mkdir -p "$art/web/public/models/objects"
+    echo glb > "$art/web/public/models/objects/lute.glb"
+    git -C "$art" add -A
+    git -C "$art" -c user.name=t -c user.email=t@t commit -q -m 'lute model'
+    git -C "$art" push -q origin main
+    sed -i 's#"models/objects/lute.glb#"models/objects/harp.glb\\"}},{\\"id\\":\\"object/lute\\",\\"kind\\":\\"object\\",\\"model3d\\":{\\"file\\":\\"models/objects/lute.glb#' "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    comment=$(sed -n '/^pr comment/,$p' "$HOME/gh-calls")
+    grep -qF -- '- `models/objects/harp.glb`' <<<"$comment"
+    [[ "$comment" != *lute.glb* ]]
+    git -C "$ORIGIN" cat-file -e story/annie-sync:web/models.json
+    run git -C "$ORIGIN" cat-file -e story/annie-sync:web/public/models/objects/lute.glb
+    [ "$status" -ne 0 ]
+}
+
+@test "bundle mode: a missing-models comment that cannot be posted fails the sync with an ntfy carrying the list" {
+    bundle_with_lute_missing
+    local state="$HOME/.archon/story-sync-state/game.sha" before
+    before=$(cat "$state")
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    GH_COMMENT_EXIT=1 run "$SCRIPT"
+    [ "$status" -ne 0 ]
+    grep -q 'harp.glb' "$HOME/curl-calls"
+    run grep -q 'Story synced' "$HOME/curl-calls"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$state")" = "$before" ]
+}
+
+@test "bundle mode: with the sync PR open, main that cannot be fetched fails the sync before anything is pushed or listed" {
+    bundle_with_lute_missing
+    local branch
+    branch=$(git -C "$ORIGIN" rev-parse story/annie-sync)
+    sed -i 's/lute/harp/g' "$BUNDLE_JSON"
+    CLONE_FETCH_FAILS=1 run "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [ "$(git -C "$ORIGIN" rev-parse story/annie-sync)" = "$branch" ]
+    run grep -q 'pr comment' "$HOME/gh-calls"
+    [ "$status" -ne 0 ]
 }
 
 # A room, as Annie holds it: identified by the slug of the location's name
