@@ -220,7 +220,7 @@ snap_failed_runs() {
       [ "$n" -le 30 ] || continue
       { echo "== $f"; cut -c1-240 <<<"$tail3"; } >> "$TMP/runs"
     fi
-  done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name 'cron-issue-*.log' -mmin -1440 2>/dev/null \
+  done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name "$(issue_pickup_log_glob_all)" -mmin -1440 2>/dev/null \
            | xargs -r ls -t 2>/dev/null)
   echo "$total run logs written in the last 24h, $failed ended in a failure${n:+ (the newest $(( n < 30 ? n : 30 )) below)}"
   cat "$TMP/runs"
