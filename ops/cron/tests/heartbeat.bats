@@ -195,11 +195,14 @@ touch_aged() { touch -d "@$(( $(date +%s) - $2 ))" "$1"; }
     [ "$(grep -cx 'check_cron_heartbeats' "$SCRIPT_DIR/pipeline-health-cron.sh")" -eq 1 ]
 }
 
-# cron_period <minute> <hour> <dom> <month> <dow> — minutes between firings.
+# cron_period <minute> <hour> <dom> <month> <dow> — minutes between firings;
+# for a list of hours, the longest gap between two of them.
 cron_period() {
     if [ "$5" != "*" ]; then echo 10080
     elif [[ "$2" == \*/* ]]; then echo $(( ${2#*/} * 60 ))
-    elif [ "$2" != "*" ]; then echo 1440
+    elif [ "$2" != "*" ]; then
+        tr , '\n' <<<"$2" | sort -n | awk 'NR == 1 { first = $1 } NR > 1 && $1 - prev > gap { gap = $1 - prev }
+            { prev = $1 } END { if (first + 24 - prev > gap) gap = first + 24 - prev; print gap * 60 }'
     elif [[ "$1" == \*/* ]]; then echo "${1#*/}"
     else echo $(( 60 / $(tr , '\n' <<<"$1" | grep -c .) ))
     fi
