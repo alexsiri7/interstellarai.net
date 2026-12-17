@@ -141,6 +141,8 @@ STUB
     source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN)_SECONDS=|^SHIP_INPUT_MAX=' "$SCRIPT_FILE")
     # shellcheck source=../lib/human-labels.sh
     source "$(dirname "$SCRIPT_FILE")/lib/human-labels.sh"
+    # shellcheck source=../lib/archon-projects.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/archon-projects.sh"
     # shellcheck source=../lib/ship-verdict.sh
     source "$(dirname "$SCRIPT_FILE")/lib/ship-verdict.sh"
     load_fn has_open_blockers
@@ -687,6 +689,29 @@ recheck() { recheck_owner_conditions testproj "$(cat "$T/fixtures/skipped.json")
 
     [ "$(gh_calls 'issue edit')" -eq 0 ]
     [ "$SUMMARY_STALE" -eq 0 ]
+}
+
+# #424, 2026-12-16: filmduel moved to Alex-Siri-ltd and its ship run for #984
+# died at launch. The sweep's label search at alexsiri7/filmduel listed nothing,
+# so #984 (also carrying the factory's archon:skipped park) stayed in-progress.
+@test "unstick_stale releases a moved repo's dead launch at the owner its clone names, archon:skipped and all" {
+    rm -rf "$T/base/testproj/.git"
+    git init -q "$T/base/testproj"
+    git -C "$T/base/testproj" remote add origin https://github.com/Other-Org/testproj.git
+    LACHESIS_PICKUP_ON=1
+    echo '[{"number":75,"labels":[{"name":"archon:skipped"},{"name":"security"},{"name":"archon:in-progress"}]}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-01T00:00:00Z' > "$T/fixtures/events-75"
+    load_fn unstick_stale
+
+    unstick_stale testproj
+
+    grep -q -- "issue list --repo Other-Org/testproj --state open --label archon:in-progress" "$GH_ARGV"
+    grep -q -- "pr list --repo Other-Org/testproj" "$GH_ARGV"
+    grep -q -- "api --paginate repos/Other-Org/testproj/issues/75/events" "$GH_ARGV"
+    grep -q -- "issue edit 75 --repo Other-Org/testproj --remove-label archon:in-progress" "$GH_ARGV"
+    [ "$(gh_calls 'alexsiri7/testproj')" -eq 0 ]
+    [ "$(gh_calls 'archon:queued')" -eq 0 ]
+    [ "$SUMMARY_STALE" -eq 1 ]
 }
 
 # ── auto_queue ───────────────────────────────────────────────────────────────

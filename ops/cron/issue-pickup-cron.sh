@@ -631,11 +631,15 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 # running archon process for it and no open PR that references it, treat it
 # as stuck (e.g. previous run died from rate-limit or crash) and re-queue.
 # Uses the issue events API to find when the in-progress label was last added.
+# The repo is the one the owner's clone's origin names, falling back to
+# alexsiri7/<project>: gh's label filter is a search, and search at a moved
+# repo's old owner lists nothing (filmduel#984 stuck in-progress, #424).
 unstick_stale() {
   local project="$1"
   local repo_dir="$BASE_DIR/$project"
+  local gh_repo; gh_repo=$(github_repo_of "$repo_dir") || gh_repo="alexsiri7/$project"
   local issues
-  issues=$(gh issue list --repo "alexsiri7/$project" --state open \
+  issues=$(gh issue list --repo "$gh_repo" --state open \
     --label "archon:in-progress" --limit 50 --json number,author,labels,title,body 2>/dev/null || echo "[]")
   issues=$(trust_filter_issues "$project" <<<"$issues")
 
@@ -667,7 +671,7 @@ unstick_stale() {
     # Skip if any open PR body/title references this issue (GH auto-links
     # "Fixes #N" / "Closes #N", and archon's PRs include "Closes #N").
     local linked_prs
-    linked_prs=$(gh pr list --repo "alexsiri7/$project" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null || echo 0)
+    linked_prs=$(gh pr list --repo "$gh_repo" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null || echo 0)
     if [ "${linked_prs:-0}" -gt 0 ]; then
       continue
     fi
@@ -679,7 +683,7 @@ unstick_stale() {
     # `last` read a days-old label, every stale check passed the moment a run
     # ended, and the issue was relaunched every tick (2026-10-02/03: 52 runs).
     local labeled_at
-    labeled_at=$(gh api --paginate "repos/alexsiri7/$project/issues/$num/events" \
+    labeled_at=$(gh api --paginate "repos/$gh_repo/issues/$num/events" \
       --jq '.[] | select(.event=="labeled" and .label.name=="archon:in-progress") | .created_at' 2>/dev/null | tail -n 1)
     [ -z "$labeled_at" ] || [ "$labeled_at" = "null" ] && continue
 
@@ -705,13 +709,13 @@ unstick_stale() {
     # is enough for next_issue to offer the issue again in its computed place.
     if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
       log "$project: #$num is stuck (in-progress for ${age}s, no live or parked run, no PR) — releasing it to Lachesis"
-      gh issue edit "$num" --repo "alexsiri7/$project" \
+      gh issue edit "$num" --repo "$gh_repo" \
         --remove-label "archon:in-progress" 2>/dev/null || {
           log "$project: #$num — could not remove archon:in-progress"
           continue
         }
       SUMMARY_STALE=$((SUMMARY_STALE + 1))
-      gh issue comment "$num" --repo "alexsiri7/$project" \
+      gh issue comment "$num" --repo "$gh_repo" \
         --body "archon was labeled in-progress ${age}s ago but no live or parked (paused) run and no linked PR were found. Released archon:in-progress: Lachesis next_issue decides when it runs again.
 
 <!-- lachesis:automated -->" 2>/dev/null || true
@@ -724,17 +728,17 @@ unstick_stale() {
     # no-progress diagnostic every 2h for nothing (2026-09-14: #71-#74, three
     # days after their ship runs died on the weekly rate limit). Park it.
     local issue_labels
-    issue_labels=$(gh issue view "$num" --repo "alexsiri7/$project" --json labels \
+    issue_labels=$(gh issue view "$num" --repo "$gh_repo" --json labels \
       --jq '.labels | map(.name) | @json' 2>/dev/null || echo "[]")
     if has_human_label "$issue_labels"; then
       log "$project: #$num — stale in-progress with human-intent label, parking as archon:skipped"
-      gh issue edit "$num" --repo "alexsiri7/$project" \
+      gh issue edit "$num" --repo "$gh_repo" \
         --remove-label "archon:in-progress" --add-label "archon:skipped" 2>/dev/null || {
           log "$project: #$num — could not park as archon:skipped"
           continue
         }
       SUMMARY_STALE=$((SUMMARY_STALE + 1))
-      gh issue comment "$num" --repo "alexsiri7/$project" \
+      gh issue comment "$num" --repo "$gh_repo" \
         --body "archon was labeled in-progress ${age}s ago but no live or parked (paused) run and no linked PR were found. This issue carries a human-intent label, so it was parked as archon:skipped instead of re-queued. Remove the label and add archon:queued to run it again.
 
 <!-- lachesis:automated -->" 2>/dev/null || true
@@ -742,13 +746,13 @@ unstick_stale() {
     fi
 
     log "$project: #$num is stuck (in-progress for ${age}s, no live or parked run, no PR) — re-queuing"
-    gh issue edit "$num" --repo "alexsiri7/$project" \
+    gh issue edit "$num" --repo "$gh_repo" \
       --remove-label "archon:in-progress" --add-label "archon:queued" 2>/dev/null || {
         log "$project: #$num — could not swap labels"
         continue
       }
     SUMMARY_STALE=$((SUMMARY_STALE + 1))
-    gh issue comment "$num" --repo "alexsiri7/$project" \
+    gh issue comment "$num" --repo "$gh_repo" \
       --body "archon was labeled in-progress ${age}s ago but no live or parked (paused) run and no linked PR were found. Re-queued for another attempt.
 
 <!-- lachesis:automated -->" 2>/dev/null || true
