@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # issue-pickup-log.sh — the one place that knows the shape of a pickup run
 # log's filename (.archon-logs/cron-issue-<issue>-<YYYYmmdd-HHMMSS>.log), so
-# the writer (issue-pickup-cron.sh) and every reader (issue-pickup-cron.sh's
-# own stale check, morning-pass.sh) stay in sync if it ever changes.
+# the writer (issue-pickup-cron.sh) and the readers that call into this lib
+# (issue-pickup-cron.sh's own stale check, morning-pass.sh's snap_pickup_ages)
+# stay in sync if it ever changes.
 
 # issue_pickup_log_name <issue> — the writer's filename for a new run log,
 # relative to the project's .archon-logs/.
@@ -14,6 +15,12 @@ issue_pickup_log_name() {
 # issue's run logs under .archon-logs/.
 issue_pickup_log_glob() {
   printf 'cron-issue-%s-*.log' "$1"
+}
+
+# issue_pickup_log_glob_all — the glob a reader uses to find every issue's
+# run logs under .archon-logs/.
+issue_pickup_log_glob_all() {
+  printf 'cron-issue-*.log'
 }
 
 # issue_pickup_log_parse <filename> — "<YYYYmmddHHMMSS> <issue>" on stdout

@@ -378,7 +378,7 @@ snap_pickup_ages() {
   now=$(date +%s)
   while IFS= read -r p; do
     if [ ! -d "$PROJECTS_ROOT/$p/.archon-logs" ]; then echo "$p: no run logs"; continue; fi
-    newest=$(find "$PROJECTS_ROOT/$p/.archon-logs" -maxdepth 1 -name 'cron-issue-*.log' -printf '%f\n' 2>/dev/null \
+    newest=$(find "$PROJECTS_ROOT/$p/.archon-logs" -maxdepth 1 -name "$(issue_pickup_log_glob_all)" -printf '%f\n' 2>/dev/null \
       | while IFS= read -r f; do issue_pickup_log_parse "$f"; done | sort | tail -n 1)
     find_rc=${PIPESTATUS[0]}
     if [ -z "$newest" ]; then
