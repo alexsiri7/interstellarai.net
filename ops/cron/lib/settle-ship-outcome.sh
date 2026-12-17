@@ -656,14 +656,15 @@ ROUTE_SPLIT_CLAUDE_DIR="${ROUTE_SPLIT_CLAUDE_DIR:-$HOME/.claude}"
 ROUTE_SPLIT_MODEL="${ROUTE_SPLIT_MODEL:-opus}"
 ROUTE_SPLIT_TIMEOUT="${ROUTE_SPLIT_TIMEOUT:-900}"
 ROUTE_SPLIT_LOCK_DIR="${ROUTE_SPLIT_LOCK_DIR:-$HOME/.archon/state/route-split}"
-ROUTE_SPLIT_KEY_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
+ROUTE_SPLIT_KEY='[a-z0-9]+(-[a-z0-9]+)*'
+ROUTE_SPLIT_KEY_RE="^${ROUTE_SPLIT_KEY}\$"
 ROUTE_SPLIT_SCHEMA='{"type":"object","additionalProperties":false,
 "required":["kind","issues","comment","summary"],
 "properties":{
 "kind":{"type":"string","enum":["prd","epic","bundle"]},
 "issues":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,
 "required":["key","title","body"],
-"properties":{"key":{"type":"string","pattern":"^[a-z0-9]+(-[a-z0-9]+)*$"},
+"properties":{"key":{"type":"string","pattern":"'"$ROUTE_SPLIT_KEY_RE"'"},
 "title":{"type":"string","pattern":"\\S"},"body":{"type":"string","pattern":"\\S"}}}},
 "comment":{"type":"string","pattern":"\\S"},
 "summary":{"type":"string"}}}'
@@ -824,11 +825,16 @@ plan_split_stop() {
   return 1
 }
 
-if [ "$health_filed" = 0 ] && [[ "$verdict" == "No delivery needed: "* ]]; then
+# sub_issue_counts — sets sub_total and sub_open to the issue's sub-issue
+# counts; fails when GitHub's answer is not two numbers.
+sub_issue_counts() {
   read -r sub_total sub_open < <(gh api "repos/$repo/issues/$issue/sub_issues?per_page=100" \
     --jq '[length, ([.[] | select(.state == "open")] | length)] | @tsv' 2>/dev/null)
-  if [[ "${sub_total:-}" =~ ^[0-9]+$ && "${sub_open:-}" =~ ^[0-9]+$ ]] \
-      && [ "$sub_total" -ge 1 ] && [ "$sub_open" -eq 0 ]; then
+  [[ "${sub_total:-}" =~ ^[0-9]+$ && "${sub_open:-}" =~ ^[0-9]+$ ]]
+}
+
+if [ "$health_filed" = 0 ] && [[ "$verdict" == "No delivery needed: "* ]]; then
+  if sub_issue_counts && [ "$sub_total" -ge 1 ] && [ "$sub_open" -eq 0 ]; then
     close_as_done "all $sub_total sub-issues are closed" --reason completed
   fi
 
@@ -1183,10 +1189,8 @@ route_split_prompt() {
 # route_split_held — true when an open sub-issue holds the issue, so a
 # released PRD or epic cannot run again before its pieces close.
 route_split_held() {
-  local total open
-  read -r total open < <(gh api "repos/$repo/issues/$issue/sub_issues?per_page=100" \
-    --jq '[length, ([.[] | select(.state == "open")] | length)] | @tsv' 2>/dev/null)
-  [[ "${total:-}" =~ ^[0-9]+$ && "${open:-}" =~ ^[0-9]+$ ]] && [ "$open" -gt 0 ]
+  local sub_total sub_open
+  sub_issue_counts && [ "$sub_open" -gt 0 ]
 }
 
 # settle_route_split — when triage routed the item `split` (#421), files its
@@ -1230,8 +1234,8 @@ settle_route_split() {
     echo "$(date -Is) [issue-pickup] $project: #$issue — split already filed by this run"
   else
     if ! listing=$(gh issue list --repo "$repo" --state all --limit 100 --json number,title,body,state 2>/dev/null \
-        | jq -r --arg p "$issue" '.[]
-            | (.body // "" | capture("<!-- archon-split: " + $p + " (?<key>[a-z0-9-]+) -->").key) as $k
+        | jq -r --arg p "$issue" --arg key "$ROUTE_SPLIT_KEY" '.[]
+            | (.body // "" | capture("<!-- archon-split: " + $p + " (?<key>" + $key + ") -->").key) as $k
             | [$k, .number, (.state // "" | ascii_downcase), (.title // "")] | @tsv'); then
       echo "$(date -Is) [issue-pickup] $project: #$issue — could not list issues to check for pieces already filed from #$issue; not split"
       return 0
@@ -1242,7 +1246,10 @@ settle_route_split() {
       filed_lines+="- ${key} → #${n} (${state})"$'\n'
     done <<<"$listing"
 
-    prompt=$(mktemp) || return 0
+    if ! prompt=$(mktemp); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not make a temporary file for the split prompt; asking the owner"
+      return 0
+    fi
     route_split_prompt "$bodies" "$filed_lines" > "$prompt"
     answer=$(route_split_answer "$prompt")
     rc=$?
