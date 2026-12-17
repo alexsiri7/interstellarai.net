@@ -449,11 +449,26 @@ STUB
     [[ "$snap" != *"issue 12 ("* ]]
 }
 
+# assert_pickup_age <snap> <project> <log-timestamp YYYYmmdd-HHMMSS> — fails
+# unless <snap> prints a "<project>: last pickup <N>h ago" whose <N> is within
+# 1h of now minus <log-timestamp>, independently of morning-pass.sh's own
+# arithmetic. Catches a days/hours mixup or a sign flip that an unconstrained
+# "*h ago*" wildcard would pass.
+assert_pickup_age() {
+    local snap="$1" project="$2" ts="$3" exp got diff
+    exp=$(( ( $(date +%s) - $(date -d "${ts:0:8} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s) ) / 3600 ))
+    [[ "$snap" =~ $project:\ last\ pickup\ ([0-9]+)h\ ago ]] || { echo "$snap"; return 1; }
+    got="${BASH_REMATCH[1]}"
+    diff=$(( got - exp )); diff=${diff#-}
+    [ "$diff" -le 1 ] || { echo "got ${got}h ago, expected ~${exp}h ago: $snap"; return 1; }
+}
+
 @test "the snapshot gives each project's last issue pickup from its run log names" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
     [[ "$snap" == *"reli: last pickup "*"h ago (#7, 2026-11-08 07:00)"* ]] || { echo "$snap"; return 1; }
+    assert_pickup_age "$snap" reli 20261108-070000
     [[ "$snap" == *"filmduel: no run logs"* ]]
 }
 
@@ -488,6 +503,7 @@ STUB
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
     [[ "$snap" == *"reli: last pickup "*"h ago (#3, 2026-11-10 09:30)"* ]] || { echo "$snap"; return 1; }
+    assert_pickup_age "$snap" reli 20261110-093000
 }
 
 @test "issue_pickup_log_name round-trips through issue_pickup_log_glob and issue_pickup_log_parse (R3)" {
