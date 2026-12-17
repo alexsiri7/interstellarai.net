@@ -81,6 +81,8 @@ STUB
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >> "$T/argv"
 case "$1 $2" in
+  "issue list") repo=$(sed -E 's/.*--repo ([^ ]+).*/\1/' <<<"$*")
+    [ -n "${GH_ISSUES_DIR:-}" ] && cat "$GH_ISSUES_DIR/${repo#alexsiri7/}" 2>/dev/null ;;
   "run list") echo '[{"databaseId":5,"workflowName":"CI","status":"completed","conclusion":"failure","headSha":"abcdef0123456789","createdAt":"x","url":"https://github.com/alexsiri7/reli/actions/runs/5"}]' ;;
 esac
 # api: the closed requirements-gap search ($T/gh-search.json; GH_SEARCH_FAIL
@@ -133,10 +135,10 @@ STUB
     cat > "$NTFY_READ_CMD" <<'STUB'
 #!/usr/bin/env bash
 echo '{"event":"open","time":1797400000}'
-echo '{"event":"message","time":1797400000,"title":"Disk warning: /mnt/ext-fast 85% (was 85%)","message":"disk still >=85%"}'
-echo '{"event":"message","time":1797403600,"title":"Disk warning: /mnt/ext-fast 93% (was 93%)","message":"disk still\n>=85%"}'
-echo '{"event":"message","time":1797403700,"title":"Morning pass: needs you","message":"own"}'
-echo '{"event":"message","time":1797403800,"title":"Shipped: reli #1","message":"deployed"}'
+echo '{"event":"message","id":"d1","time":1797400000,"title":"Disk warning: /mnt/ext-fast 85% (was 85%)","message":"disk still >=85%"}'
+echo '{"event":"message","id":"d2","time":1797403600,"title":"Disk warning: /mnt/ext-fast 93% (was 93%)","message":"disk still\n>=85%"}'
+echo '{"event":"message","id":"m1","time":1797403700,"title":"Morning pass: needs you","message":"own"}'
+echo '{"event":"message","id":"s1","time":1797403800,"title":"Shipped: reli #1","message":"deployed"}'
 STUB
     printf '#!/usr/bin/env bash\necho "REPO PRs ISSUES CI"\nprintf "reli 1 2 \\033[0;31mFAIL\\033[0m\\n"\n' > "$PIPELINE_STATUS"
     chmod +x "$STUB_BIN"/* "$LACHESIS_CALL_CMD" "$PIPELINE_STATUS" "$NTFY_READ_CMD"
@@ -165,12 +167,13 @@ teardown() {
     ! grep -q '^claude ' "$T/argv"
     ! grep -q '^curl ' "$T/argv"
     [ ! -d "$MORNING_PASS_STATE/runs" ]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
 }
 
-@test "the snapshot groups the last 12h of ntfy alerts by title, without the morning pass's own" {
+@test "the snapshot groups the live read's ntfy alerts by title, without the morning pass's own" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [[ "$output" == *"3 factory alerts in the last 12h"* ]]
+    [[ "$output" == *"3 factory alerts in the last 24h"* ]]
     [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%)) [05:46Z..06:46Z]: disk still >=85%"* ]]
     [[ "$output" == *"1x Shipped: reli #1"* ]]
     [[ "$output" != *"Morning pass: needs you"* ]]
@@ -182,7 +185,106 @@ teardown() {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     grep -qx "curl -s --fail -m 30 https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h" "$T/argv"
-    [[ "$output" == *"no factory alerts in the last 12h"* ]]
+    [[ "$output" == *"no factory alerts in the last 24h"* ]]
+}
+
+# ntfy_alert <id> <age-seconds> <title> — one stored alert, that old.
+ntfy_alert() {
+    printf '{"event":"message","id":"%s","time":%s,"title":"%s","message":"body of %s"}\n' \
+        "$1" "$(( $(date +%s) - $2 ))" "$3" "$1"
+}
+
+@test "the alert section covers 24h from the local copy and says the reads covered all of it" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    { ntfy_alert old 108000 "Backup failed: reli"; ntfy_alert day 72000 "Main CI still red: kith"; } \
+        > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    printf '%s\n' $(( $(date +%s) - 18 * 3600 )) $(( $(date +%s) - 6 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"4 factory alerts in the last 24h (covered: "*", the full 24h)"* ]]
+    [[ "$snap" == *"1x Main CI still red: kith"* ]]           # 20h old: only the local copy had it
+    [[ "$snap" != *"Backup failed"* ]]                         # 30h old: outside the 24h
+    [[ "$snap" != *"not covered"* ]]
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"   # a dry run writes nothing
+}
+
+@test "the alert section names the hours no read covered" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    first=$(sed -n '/^### factory ntfy alerts/{n;p;}' <<<"$output")
+    # Only the live read: the older 12h are not covered, up to where it starts.
+    re='\(covered: ([^.]+)\.\.[^;]+; not covered: [^.]+\.\.([^)]+)\)$'
+    [[ "$first" =~ $re ]] || { echo "$first"; return 1; }
+    [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]
+}
+
+@test "--collect-alerts keeps one copy of each alert and each read, without the pass's lock, Claude or ntfy" {
+    mkdir -p "$MORNING_PASS_STATE"
+    exec 8>"$MORNING_PASS_STATE/lock"
+    flock -n 8
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    run "$SCRIPT" --collect-alerts
+    exec 8>&-
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "d1 d2 m1 s1 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 2 ]
+    ! grep -q '^claude ' "$T/argv"
+    ! grep -q '^curl ' "$T/argv"
+}
+
+@test "--collect-alerts drops alerts and reads older than 48h, and fails when it cannot read" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert stale $(( 50 * 3600 )) "Disk warning: 80%" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    echo $(( $(date +%s) - 50 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    ! grep -q '"stale"' "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 1 ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+}
+
+@test "a real pass keeps its own read in the local copy" {
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "d1 d2 m1 s1 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+}
+
+@test "the snapshot counts the issues waiting for vetting by project, oldest first" {
+    export GH_ISSUES_DIR="$T/issues"
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":4,"title":"Daily streak is not in the requirements","url":"https://github.com/alexsiri7/cosmic-match/issues/4","createdAt":"2026-11-02T10:00:00Z"},
+           {"number":9,"title":"Stale match rule","url":"https://github.com/alexsiri7/cosmic-match/issues/9","createdAt":"2026-12-01T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/cosmic-match"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"3 issues wait for vetting: cosmic-match 2, filmduel 1"* ]] || { echo "$snap"; return 1; }
+    [ "$(grep -o 'https://github.com/[^ ]*' <<<"$snap" | head -n 1)" = "https://github.com/alexsiri7/filmduel/issues/2" ]
+    grep -q -- '--repo alexsiri7/cosmic-match --label requirements-gap --state open' "$T/argv"
+}
+
+@test "with no issue waiting, the vetting section says so" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"nothing waits for vetting"* ]]
+}
+
+@test "the snapshot gives each project's last issue pickup from its run log names" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"reli: last pickup "*"h ago (#7, 2026-11-08 07:00)"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"filmduel: no run logs"* ]]
 }
 
 @test "with no PIPELINE_STATUS override, the snapshot runs ops/bin/pipeline-status beside the script" {
