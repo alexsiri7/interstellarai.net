@@ -413,11 +413,13 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     checks_green '{"statusCheckRollup":[
         {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"CANCELLED"},
         {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"SUCCESS"}]}'
-    ! checks_green '{"statusCheckRollup":[
+    run checks_green '{"statusCheckRollup":[
         {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"SUCCESS"},
         {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"FAILURE"}]}'
-    ! checks_green '{"statusCheckRollup":[
+    [ "$status" -ne 0 ]
+    run checks_green '{"statusCheckRollup":[
         {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"FAILURE"},
         {"workflowName":"Nightly","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"SUCCESS"}]}'
+    [ "$status" -ne 0 ]
     ! checks_green '{"statusCheckRollup":[]}'
 }
