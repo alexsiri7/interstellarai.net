@@ -80,7 +80,7 @@ source "$SCRIPT_DIR/lib/heartbeat.sh"
 source "$SCRIPT_DIR/lib/screen.sh"
 # Lachesis pickup (owner's switch, off by default): the issue to work comes from
 # Lachesis next_issue, not the archon:queued label scan, and labels record run
-# state only. See lib/lachesis.sh and lachesis_pick below.
+# state and gate only the claim. See lib/lachesis.sh and lachesis_pick below.
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
 # shellcheck source=lib/severity.sh
@@ -979,8 +979,8 @@ fire_ship() {
 # never looked at it. Refused (return 1, with the reason logged and in
 # CLAIM_REFUSED) when the issue is closed, already archon:in-progress (another
 # run claimed it), waiting on the author (needs-author), human-owned
-# (HUMAN_LABELS) or archon:skipped, or when it cannot be read (never launch
-# blind).
+# (HUMAN_LABELS, the label in CLAIM_HUMAN_LABEL) or archon:skipped, or when
+# it cannot be read (never launch blind).
 # The one archon:skipped that does not refuse is the factory's own park with
 # Lachesis pickup on: settle-ship-outcome.sh leaves archon:skipped on a parked
 # issue as its record while the question it asks holds the issue (needs-author),
@@ -990,9 +990,11 @@ fire_ship() {
 # as the label's newest `labeled` event; a label the owner adds later is newer
 # than every park comment. A lookup that fails reads as the owner's label.
 CLAIM_REFUSED=""
+CLAIM_HUMAN_LABEL=""
 claim_ok() {
   local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels l
   CLAIM_REFUSED=""
+  CLAIM_HUMAN_LABEL=""
   if ! fresh=$(gh api "repos/$repo/issues/$issue" --jq '{state, labels: [.labels[].name]}' 2>/dev/null) \
       || ! state=$(jq -er '.state' <<<"$fresh" 2>/dev/null) \
       || ! labels=$(jq -ec '.labels' <<<"$fresh" 2>/dev/null); then
@@ -1010,6 +1012,7 @@ claim_ok() {
     for l in "${HUMAN_LABELS[@]}"; do
       if jq -e --arg l "$l" 'index($l)' <<<"$labels" >/dev/null; then
         CLAIM_REFUSED="it carries the human-intent label $l"
+        CLAIM_HUMAN_LABEL="$l"
         break
       fi
     done
@@ -1140,7 +1143,9 @@ pick_and_fire() {
 # offering it (lachesis_hold_blocked); an issue under an hour past a blocked
 # verdict is not relaunched either (#306).
 # Each repo whose slot is free launches its own entry; a repo with a live or
-# parked run keeps the no-stacking guards. Labels gate nothing here. Every wait
+# parked run keeps the no-stacking guards. Labels gate only the claim
+# (claim_ok), and an entry refused for a human-intent label hands the repo's
+# pickup to the next issue in its backlog (lachesis_fall_through). Every wait
 # for the author is a Lachesis question, which labels the issue needs-author so
 # next_issue passes over it: a stranger's issue or comment (prompt-injection
 # gate, lib/trust.sh) and a ship circuit-breaker park. A settle question whose
@@ -1214,7 +1219,7 @@ lachesis_why_none() {
 }
 
 lachesis_pick() {
-  local project="$1" issue view rc
+  local project="$1" issue rc
 
   ship_slot_busy "$project" && return
   if ! lachesis_next_fetch; then
@@ -1224,9 +1229,27 @@ lachesis_pick() {
   issue=$(lachesis_issue_for "$project")
   if [ -z "$issue" ]; then
     SUMMARY_NOTE="Lachesis offers nothing here: $(lachesis_why_none "$project")"
+    lachesis_pickup_record "$project" idle
     return
   fi
   SUMMARY_QUEUED=1
+
+  rc=0; lachesis_try "$project" "$issue" || rc=$?
+  [ "$rc" = 2 ] && { rc=0; lachesis_fall_through "$project" "$issue" || rc=$?; }
+  if [[ "$SUMMARY_ACTION" == "pickup #"* ]]; then
+    lachesis_pickup_record "$project" picked
+  elif [ "$rc" = 3 ]; then
+    lachesis_pickup_record "$project" refused "$SUMMARY_NOTE"
+  elif [ "$rc" = 4 ]; then
+    lachesis_pickup_record "$project" idle
+  fi
+}
+
+# lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
+# when it launched or a check held it, 2 when claim_ok refused it for a
+# human-intent label (CLAIM_HUMAN_LABEL), 3 when claim_ok refused it otherwise.
+lachesis_try() {
+  local project="$1" issue="$2" view rc
 
   # The issue itself: a stranger's, or a bridge's with a legacy
   # needs-owner-review hold, waits for the owner to vet it (archon:approved
@@ -1300,15 +1323,92 @@ lachesis_pick() {
   fi
 
   # Last: next_issue passes over archon:in-progress and needs-author only, so
-  # the owner's archon:skipped (and every label added since the view above)
-  # is checked here. next_issue offers a repo one issue, so a skipped issue it
-  # keeps offering holds this repo's pickup until it is closed or unlabelled;
-  # the note says so in the tick summary.
+  # the owner's archon:skipped, the human-intent labels (and every label added
+  # since the view above) are checked here. A human-intent label sends pickup
+  # on down the backlog (lachesis_fall_through); next_issue offers a repo one
+  # issue, so an owner-skipped issue it keeps offering holds this repo's pickup
+  # until it is closed or unlabelled, and the note says so in the tick summary.
   if ! claim_ok "$project" "$issue"; then
     SUMMARY_NOTE="#$issue not claimed: $CLAIM_REFUSED"
-    return
+    [ -n "$CLAIM_HUMAN_LABEL" ] && return 2
+    return 3
   fi
   fire_ship "$project" "$issue"
+}
+
+# lachesis_fall_through <project> <offered> — past <offered>, which claim_ok
+# refused for a human-intent label, tries the next issues of Lachesis's own
+# backlog order (get_backlog), in the same tick. Lachesis does not know these
+# labels, so next_issue offers <offered> again every tick, and without this
+# nothing behind it ever ran (#428). Skipped as next_issue skips them: issues
+# in progress, waiting on the author or blocked; and, from one listing of the
+# repo's labels, those with a human-intent label (claim_ok's fresh read still
+# gates each one tried). get_backlog does not apply next_issue's sprint
+# budget, pace or estimate fit, which hold only non-security work: an offer
+# that is not a security issue proves budget and pace admit work this tick,
+# while past a security offer only security issues are taken. Returns
+# lachesis_try's code for the first issue that is not refused for a
+# human-intent label, 3 when nothing past <offered> could be tried (the
+# backlog unreadable, or eligible issues held for the budget's sake), 4 when
+# every issue left is reserved for the owner.
+lachesis_fall_through() {
+  local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_HUMAN_LABEL"
+  local refused="$SUMMARY_NOTE" backlog listed lines kind n rc
+  local -a walk=() reserved=("$offered") held=() passed=()
+  if ! backlog=$(lachesis_call get_backlog "$(jq -nc --arg r "$repo" '{repo: $r}')" 2>/dev/null) \
+      || ! listed=$(gh issue list --repo "$repo" --state open --limit 1000 --json number,labels 2>/dev/null) \
+      || ! lines=$(lachesis_backlog_walk "$offered" "$listed" <<<"$backlog" 2>/dev/null); then
+    log "$project: could not read the backlog; nothing past #$offered this tick"
+    SUMMARY_NOTE="$refused; the backlog past it could not be read"
+    return 3
+  fi
+  [ -n "$lines" ] && mapfile -t walk <<<"$lines"
+  if [ "${walk[0]:-}" = missing ]; then
+    log "$project: #$offered is not in Lachesis's backlog; nothing past it this tick"
+    SUMMARY_NOTE="$refused; it is not in the backlog"
+    return 3
+  fi
+  for kind in "${walk[@]}"; do
+    n=${kind#*$'\t'} kind=${kind%%$'\t'*}
+    case "$kind" in
+      reserved) reserved+=("$n"); passed+=("#$n"); continue ;;
+      held) held+=("#$n"); continue ;;
+    esac
+    log "$project: #$offered is reserved for the owner ($label); trying #$n, next in backlog order${passed[*]:+ past ${#passed[@]} more reserved (${passed[*]})}"
+    rc=0; lachesis_try "$project" "$n" || rc=$?
+    [ "$rc" = 2 ] || return "$rc"
+    reserved+=("$n"); passed+=("#$n")
+  done
+  if [ "${#held[@]}" -gt 0 ]; then
+    log "$project: past security issue #$offered only security work is taken; ${#held[@]} eligible issues wait (${held[*]})"
+    SUMMARY_NOTE="$refused; ${#held[@]} issues past it wait: only security work is taken past a security issue"
+    return 3
+  fi
+  log "$project: every issue left is reserved for the owner: ${#reserved[@]} carry a human-intent label ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
+  SUMMARY_NOTE="$refused; every issue left is reserved for the owner (${#reserved[@]})"
+  return 4
+}
+
+# lachesis_backlog_walk <offered> <gh issue list json> < get_backlog — the
+# issues past <offered> in backlog order, one `reserved|held|candidate<TAB>N`
+# line each (see lachesis_fall_through), or `missing` when <offered> is not in
+# the backlog. FastMCP returns the list either as one JSON array or as one
+# JSON object per row, joined; both are read.
+lachesis_backlog_walk() {
+  jq -rs --argjson off "$1" --argjson listed "$2" --arg sec "$SECURITY_FINDING_LABEL" '
+    [.[] | if type == "array" then .[] else . end] as $b
+    | ($listed | map({key: (.number | tostring), value: [.labels[].name]}) | from_entries) as $l
+    | ($b | map(select(.number == $off)) | .[0].position) as $p
+    | ($l[$off | tostring] | if . == null then true else index($sec) != null end) as $sec_only
+    | if $p == null then "missing" else
+        $b | map(select(.position > $p and (.in_progress | not)
+                        and (.waiting_on_author | not) and (.blocked | not)))
+        | sort_by(.position)[]
+        | $l[.number | tostring] as $ls
+        | if $ls != null and any($ls[]; IN($ARGS.positional[])) then "reserved\t\(.number)"
+          elif $sec_only and ($ls == null or ($ls | index($sec)) == null) then "held\t\(.number)"
+          else "candidate\t\(.number)" end
+      end' --args "${HUMAN_LABELS[@]}"
 }
 
 # gh_depend_body_blockers <project> <issue> <launch_blockers lines> — record

@@ -241,3 +241,86 @@ load_check() {
     [ -z "$output" ]
     [ ! -e "$NTFY_SENT" ]
 }
+
+# ── the per-repo pickup streak (#428) ────────────────────────────────────────
+
+pickup_file() { echo "$LACHESIS_STATE_DIR/pickup-testproj"; }
+
+# backdate_pickup <hours since the streak began> <minutes since the last refusal>
+backdate_pickup() {
+    local now
+    now=$(date +%s)
+    printf 'refused_since=%s\nrefusals=96\nlast_refused=%s\nreason=#313 not claimed: it is labelled archon:skipped\n' \
+        "$(( now - $1 * 3600 ))" "$(( now - $2 * 60 ))" > "$(pickup_file)"
+}
+
+@test "lachesis_pickup_record counts refused ticks in a row; a launch or nothing eligible ends the streak" {
+    lachesis_pickup_record testproj refused "#313 not claimed: it is labelled archon:skipped"
+    since=$(lachesis_pickup_get "$(pickup_file)" refused_since)
+    lachesis_pickup_record testproj refused $'#313 not claimed:\nsecond'
+    [ "$(lachesis_pickup_get "$(pickup_file)" refusals)" = 2 ]
+    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = "$since" ]
+    [ "$(lachesis_pickup_get "$(pickup_file)" reason)" = "#313 not claimed: second" ]
+    lachesis_pickup_record testproj picked
+    [ "$(lachesis_pickup_get "$(pickup_file)" refusals)" = 0 ]
+    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = 0 ]
+    lachesis_pickup_record testproj refused x
+    lachesis_pickup_record testproj idle
+    [ "$(lachesis_pickup_get "$(pickup_file)" refused_since)" = 0 ]
+}
+
+@test "lachesis_pickup_stalled: 24 hours of refusals still going on is a stall" {
+    mkdir -p "$LACHESIS_STATE_DIR"
+    run ! lachesis_pickup_stalled "$(pickup_file)"
+    backdate_pickup 23 10
+    run ! lachesis_pickup_stalled "$(pickup_file)"
+    backdate_pickup 26 10
+    lachesis_pickup_stalled "$(pickup_file)"
+    [ "$LACHESIS_PICKUP_PROBLEM" = "testproj: no issue picked up for 26h: 96 ticks in a row ended on a refused claim (last: #313 not claimed: it is labelled archon:skipped)" ]
+    backdate_pickup 26 180       # nothing has refused for 3 hours: left behind
+    run ! lachesis_pickup_stalled "$(pickup_file)"
+}
+
+@test "lachesis_pickup_record never fails the tick when the status cannot be written" {
+    LACHESIS_STATE_DIR=/proc/nope
+    lachesis_pickup_record testproj refused x
+}
+
+load_pickup_check() {
+    load_check
+    # shellcheck disable=SC1090
+    source <(awk '/^check_lachesis_pickup_stalls\(\)/{p=1} p{print} p && /^}$/{p=0}' "$LIB/../pipeline-health-cron.sh")
+    mkdir -p "$LACHESIS_STATE_DIR"
+}
+
+@test "check_lachesis_pickup_stalls: a stalled repo alerts once per episode, a launch clears it" {
+    load_pickup_check
+    lachesis_pickup_record otherrepo refused x
+    backdate_pickup 26 10
+    run check_lachesis_pickup_stalls
+    [ "$(wc -l < "$NTFY_SENT")" -eq 1 ]
+    grep -q '^Issue pickup stalled: testproj | testproj: no issue picked up for 26h' "$NTFY_SENT"
+    run check_lachesis_pickup_stalls
+    [ "$(wc -l < "$NTFY_SENT")" -eq 1 ]       # the marker holds the repeat
+
+    lachesis_pickup_record testproj picked
+    run check_lachesis_pickup_stalls
+    [[ "$output" == *"testproj recovered"* ]]
+    [ ! -f "$STATE_DIR/lachesis-pickup-stalled-testproj" ]
+
+    backdate_pickup 30 5
+    run check_lachesis_pickup_stalls
+    [ "$(wc -l < "$NTFY_SENT")" -eq 2 ]       # a new episode alerts again
+}
+
+@test "check_lachesis_pickup_stalls: an undelivered ntfy is retried next tick; no record is quiet" {
+    load_pickup_check
+    run check_lachesis_pickup_stalls
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    backdate_pickup 26 10
+    export STUB_NTFY_RC=1
+    run check_lachesis_pickup_stalls
+    [ ! -f "$STATE_DIR/lachesis-pickup-stalled-testproj" ]
+    [[ "$output" == *"ntfy not delivered"* ]]
+}
