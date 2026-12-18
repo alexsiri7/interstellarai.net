@@ -84,12 +84,14 @@ case "$1 $2" in
   "run list") echo '[{"databaseId":5,"workflowName":"CI","status":"completed","conclusion":"failure","headSha":"abcdef0123456789","createdAt":"x","url":"https://github.com/alexsiri7/reli/actions/runs/5"}]' ;;
 esac
 # api: the closed requirements-gap search ($T/gh-search.json; GH_SEARCH_FAIL
-# fails it), and an issue's comments ($T/gh-comments-<n>.json).
+# fails it), and an issue's comments ($T/gh-comments-<n>.json; GH_COMMENTS_FAIL=<n>
+# fails that one issue's fetch without touching any other issue's).
 if [ "$1" = api ]; then
   case "$*" in
     *search/issues*) [ -n "${GH_SEARCH_FAIL:-}" ] && exit 1
       cat "$T/gh-search.json" 2>/dev/null || echo '{"total_count":0,"items":[]}' ;;
     */comments*) n=$(sed -E 's#.*/issues/([0-9]+)/comments.*#\1#' <<<"$*")
+      [ -n "${GH_COMMENTS_FAIL:-}" ] && [ "$n" = "$GH_COMMENTS_FAIL" ] && exit 1
       cat "$T/gh-comments-$n.json" 2>/dev/null || echo '[]' ;;
   esac
 fi
@@ -404,6 +406,31 @@ EOF
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"could not search the closed requirements-gap issues"* ]]
     [[ "$output" == *"DRY-RUN: would run"* ]]
+}
+
+@test "a closed issue whose comments cannot be read is a visible line, not a silent drop, and the other issue still reports" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":2,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
+ {"number":12,"title":"[req-gap] REQ-4: stale check","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    printf '%s' '[{"body":"Settled: streaks are counted daily.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    export GH_COMMENTS_FAIL=12
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"daily streaks"* ]]
+    [[ "$output" == *"filmduel#12: could not read its comments"* ]]
+}
+
+@test "more than 100 closed requirements-gap issues leaves a truncation notice" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":101,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    printf '%s' '[{"body":"Settled: streaks are counted daily.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"(only the first 100 closes were checked)"* ]]
 }
 
 @test "morning-pass.sh is shellcheck clean" {

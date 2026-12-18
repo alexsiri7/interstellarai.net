@@ -109,6 +109,21 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     done
 }
 
+# create-pr used to receive validate's VALIDATION_STATUS as inert context,
+# with nothing telling it to act on a FAIL (#447 R3) — it would still commit,
+# push and open the draft PR off a coverage.yaml validate had just rejected.
+@test "create-pr is explicitly told to stop on VALIDATION_STATUS: FAIL before it stages, commits or pushes anything" {
+    local block
+    block=$(node_block create-pr)
+    grep -qF 'VALIDATION_STATUS: FAIL' <<<"$block"
+    grep -qE 'stop now|stop\.' <<<"$block"
+    # The gate instruction must precede the git/gh steps it guards.
+    local gate_line stage_line
+    gate_line=$(grep -nF 'VALIDATION_STATUS: FAIL' <<<"$block" | head -1 | cut -d: -f1)
+    stage_line=$(grep -nF 'git add requirements/coverage.yaml' <<<"$block" | head -1 | cut -d: -f1)
+    [ "$gate_line" -lt "$stage_line" ]
+}
+
 # file-issues and group-undocumented hardcode "requirements-gap" and
 # "enhancement" as bare literals (#430 R2): nothing else ties them to
 # issue-pickup-cron.sh's INGEST_LABELS (which label auto-queues without

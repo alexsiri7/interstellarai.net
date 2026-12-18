@@ -97,10 +97,13 @@ record_sweep() {
   log "summary: outcome=$1${2:+ ($2)} sweep=$sweep_name repo=$repo_name account=${3:-none}"
 }
 
-# audit_spec <kind> — sets workflow, prompt and issue_label (the label the
-# workflow files its findings issues under, empty when it files none) for a
+# audit_spec <kind> — sets workflow, prompt, issue_label (the label the
+# workflow files its disagreement issues under, empty when it files none) and
+# group_title_prefix (the title prefix of the one grouped issue the workflow
+# edits instead of labelling per-finding, empty when it has none) for a
 # Lachesis audit kind. Fails for a kind no workflow here runs.
 audit_spec() {
+  group_title_prefix=""
   case "$1" in
     architecture)
       workflow=archon-architect-sweep issue_label=""
@@ -116,6 +119,7 @@ audit_spec() {
       prompt="Audit the codebase against Robert C. Martin's Clean Code standards — above all, keep business rules apart from I/O, frameworks and delivery — and file one issue per coherent refactor" ;;
     requirements)
       workflow=archon-requirements-audit issue_label=$REQUIREMENTS_GAP_LABEL
+      group_title_prefix="Write down the existing behaviour no requirement describes"
       prompt="Audit the requirements against the code — read the specification from openspec/specs/ where it exists, else requirements/requirements.yaml; first recheck the open requirements-gap issues, closing each one the current code or specification settles with its evidence and updating the ones that changed; file a requirements-gap issue for each disagreement between the app and the specification, saying what the app does, what the specification says and which side to change; and add behaviour no requirement describes to the project's one open 'Write down the existing behaviour no requirement describes' issue (enhancement, not requirements-gap)" ;;
     *) return 1 ;;
   esac
@@ -260,19 +264,31 @@ sweep_once() {
   # read_findings <since-iso> — sets issues (a JSON array of numbers) and prs
   # (a count) to what the run launched at since_epoch filed. Its PR is the one
   # on its own branch, archon/task-<workflow>-<launch ms>; its issues are the
-  # ones the factory login opened since then under its workflow's issue_label.
-  # Fails when GitHub could not be read.
+  # ones the factory login opened since then under its workflow's issue_label,
+  # plus — for a kind with a group_title_prefix — the one grouped issue the
+  # run created or added items to (it carries no distinct label, so it is
+  # matched by title prefix and counted whenever GitHub shows it updated since
+  # since_iso, not just created then). Fails when GitHub could not be read.
   read_findings() {
-    local since_iso="$1" pulls login listing
+    local since_iso="$1" pulls login listing group_issues="[]"
     pulls=$(gh_factory_gh api "repos/$repo/pulls?state=all&sort=created&direction=desc&per_page=100") || return 1
     prs=$(jq --arg p "archon/task-$workflow-" --argjson ms "$(( since_epoch * 1000 ))" \
       '[.[].head.ref | select(startswith($p)) | ltrimstr($p) | select((tonumber? // 0) >= $ms)] | length' \
       <<<"$pulls") || return 1
-    [ -n "$issue_label" ] || return 0
+    issues="[]"
+    [ -n "$issue_label" ] || [ -n "$group_title_prefix" ] || return 0
     login=$(gh_factory_creator_login) && [ -n "$login" ] || return 1
-    listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&labels=$issue_label&state=all&since=$since_iso&per_page=100") || return 1
-    issues=$(jq -c --arg s "$since_iso" \
-      '[.[] | select((has("pull_request") | not) and .created_at >= $s) | .number]' <<<"$listing") || return 1
+    if [ -n "$issue_label" ]; then
+      listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&labels=$issue_label&state=all&since=$since_iso&per_page=100") || return 1
+      issues=$(jq -c --arg s "$since_iso" \
+        '[.[] | select((has("pull_request") | not) and .created_at >= $s) | .number]' <<<"$listing") || return 1
+    fi
+    if [ -n "$group_title_prefix" ]; then
+      listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&state=all&since=$since_iso&per_page=100") || return 1
+      group_issues=$(jq -c --arg s "$since_iso" --arg prefix "$group_title_prefix" \
+        '[.[] | select((has("pull_request") | not) and ((.title // "") | startswith($prefix)) and .updated_at >= $s) | .number]' <<<"$listing") || return 1
+      issues=$(jq -cn --argjson a "$issues" --argjson b "$group_issues" '($a + $b) | unique') || return 1
+    fi
   }
 
   # report_audit ok|failed — report the run that just finished with

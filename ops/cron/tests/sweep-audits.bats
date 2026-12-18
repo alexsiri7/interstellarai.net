@@ -327,6 +327,8 @@ pulls_fixture() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&labels=security&state=all&since=' "$GH_CALLS"
+    # security has no grouped issue to also check for — only the labelled listing is read.
+    ! grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS" || false
     [ "$(report | jq -c '[.outcome, .issues]')" = '["findings",[41]]' ]
 }
 
@@ -337,6 +339,25 @@ pulls_fixture() {
     [ "$status" -eq 0 ]
     grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&labels=requirements-gap&state=all&since=' "$GH_CALLS"
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[41]]' ]
+}
+
+@test "a requirements run that only grouped undocumented behaviour into its one issue is still reported findings, not clean" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+@test "a requirements run's grouped issue untouched since the last run stays out of its findings" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
 }
 
 @test "a requirements offer runs archon-requirements-audit, telling it openspec/specs/ comes before requirements.yaml" {
