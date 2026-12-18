@@ -356,13 +356,25 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
 }
 
-@test "a requirements run's grouped issue untouched since the last run stays out of its findings" {
+# A comment from a deleted/ghost GitHub account reaches the grouped-issue
+# comment check as "user":null. The login comparison used to pipe
+# .user.login straight into test("^app/") with no // "" guard (review #447
+# R1), so jq -e errored on this element instead of just not matching it —
+# and the surrounding call site has no || return 1, so the error and a
+# genuine no-match took the same silently-skipped path. That swallowed the
+# factory's own genuine "Added N items" comment sitting right next to the
+# null-author one in the same page of comments, misreporting findings as
+# clean. Guarding .user.login the same way .body already is fixes this.
+@test "a requirements run's grouped issue is still findings when a null-author comment sits alongside its own qualifying comment" {
     offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
-    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2020-01-01T00:00:00Z"}]' \
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
       > "$TEST_TMP/issues.json"
+    echo '[{"user":null,"created_at":"2999-01-01T00:00:00Z","body":"irrelevant"},
+           {"user":{"login":"factory-bot"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
 }
 
 # The group branch used to count the grouped issue as findings whenever

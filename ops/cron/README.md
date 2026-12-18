@@ -461,7 +461,7 @@ everything, one section.
 | `lib/archon_run_tokens.py` | run by `sweep-audits.sh` | the tokens of a workflow's last finished run |
 | `lib/gh-factory.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `sweep-audits.sh`, `ops/bin/pipeline-status` | can the factory's GitHub identity open PRs? |
 | `lib/heartbeat.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | notices a cron that stopped ticking |
-| `lib/human-labels.sh` | sourced by `issue-pickup-cron.sh`, `lib/claude-auth.sh` | the human-intent labels |
+| `lib/human-labels.sh` | sourced by `issue-pickup-cron.sh`, `lib/claude-auth.sh`, `morning-pass.sh` | the human-intent labels |
 | `lib/factory-close.sh` | sourced by `lib/settle-ship-outcome.sh` and `pipeline-health-cron.sh` (its label only) | the closes the factory takes without the owner |
 | `lib/screen.sh` | sourced by `issue-pickup-cron.sh`, `screen-bridge-issues.sh` | screening of bridge-filed issues |
 | `screen-bridge-issues.sh` | manual | dry run of the screening over past issues (`--days N`), no GitHub writes |
