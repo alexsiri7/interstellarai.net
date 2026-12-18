@@ -156,6 +156,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
+# shellcheck source=lib/main-account.sh
+source "$SCRIPT_DIR/lib/main-account.sh"
 # shellcheck source=lib/antigravity.sh
 source "$SCRIPT_DIR/lib/antigravity.sh"
 # NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not

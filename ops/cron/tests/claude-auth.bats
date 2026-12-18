@@ -235,6 +235,7 @@ EOF2
 source_check_claude_auth() {
     SCRIPT_FILE="$BATS_TEST_DIRNAME/../pipeline-health-cron.sh"
     source "$BATS_TEST_DIRNAME/../lib/run-as.sh"
+    source "$BATS_TEST_DIRNAME/../lib/main-account.sh"
     # shellcheck disable=SC1090
     source <(awk '/^check_claude_auth\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     CLAUDE_ACCOUNTS="$GOOD"
@@ -257,6 +258,12 @@ main_account_on() {
     grep '^issue create' "$GH_CALLS" | grep -q -- "--title Claude account auth failing: main"
     grep -q -- "--set-claude-token --account main" "$GH_CALLS"    # issue body
     grep -q "^Claude account auth failing: main |.*--set-claude-token --account main" "$NTFY_SENTINEL"
+}
+
+@test "main's tracking issue says it blocks the factory's fallback, not sweep-audits" {
+    [[ "$(claude_auth_impact main)" == *"factory"* ]]
+    [[ "$(claude_auth_impact main)" != *"sweep-audits"* ]]
+    [[ "$(claude_auth_impact "$GOOD")" == *"sweep-audits"* ]]
 }
 
 @test "a main account that passes the probe again has its issue closed" {

@@ -31,8 +31,6 @@ _ARCHON_CLAUDE_AUTH_SH=1
 source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
-# shellcheck source=lib/main-account.sh
-source "$(dirname "${BASH_SOURCE[0]}")/main-account.sh"
 
 # Colon-separated config dirs; Doppler may override (secrets_load runs later).
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
