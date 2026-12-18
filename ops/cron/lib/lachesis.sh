@@ -124,17 +124,24 @@ lachesis_note() {
   lachesis_call add_note "$args" >/dev/null
 }
 
+# lachesis_once <marker> <command...> — <command...>, unless <marker> exists;
+# the marker is left (best effort) once it succeeds. True when it ran or had
+# already run.
+lachesis_once() {
+  local marker="$1"; shift
+  [ -e "$marker" ] && return 0
+  "$@" || return 1
+  mkdir -p "$LACHESIS_STATE_DIR" 2>/dev/null && : > "$marker"
+  return 0
+}
+
 # lachesis_handoff <project> <issue> <key> <text> — record the handoff note a
 # ship run leaves on its issue as it ends (#435), once per (project, issue,
 # key): one run can be settled twice (its wrapper, then unstick_stale), and a
 # marker in LACHESIS_STATE_DIR keeps that to one note. True when it is (or
 # already was) recorded.
 lachesis_handoff() {
-  local marker="$LACHESIS_STATE_DIR/handoff-$1-$2-$3"
-  [ -e "$marker" ] && return 0
-  lachesis_note "$1" "$2" "$4" handoff || return 1
-  mkdir -p "$LACHESIS_STATE_DIR" 2>/dev/null && : > "$marker"
-  return 0
+  lachesis_once "$LACHESIS_STATE_DIR/handoff-$1-$2-$3" lachesis_note "$1" "$2" "$4" handoff
 }
 
 # lachesis_handoff_lines <project> <issue> — the first line of each of the
@@ -210,12 +217,7 @@ lachesis_ask_marker() {
 # place) from being asked again every tick. True when it is (or already was)
 # recorded.
 lachesis_ask_once() {
-  local marker
-  marker=$(lachesis_ask_marker "$1" "$2" "$3")
-  [ -e "$marker" ] && return 0
-  lachesis_ask "$1" "$2" "$4" "${5:-}" || return 1
-  mkdir -p "$LACHESIS_STATE_DIR" 2>/dev/null && : > "$marker"
-  return 0
+  lachesis_once "$(lachesis_ask_marker "$1" "$2" "$3")" lachesis_ask "$1" "$2" "$4" "${5:-}"
 }
 
 # The factory's reads of next_issue, one per issue-pickup tick that asks

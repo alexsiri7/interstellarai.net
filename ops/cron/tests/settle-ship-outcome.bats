@@ -4192,6 +4192,20 @@ handoffs() {
         '.issue == 7 and (.text | split("\n") | (.[0] | contains("could not read. Findings: run log " + $log)) and (.[1] | contains("frobnicated")))'
 }
 
+@test "handoff: a run that ended with no verdict (crash, rate limit) leaves none" {
+    lachesis_on
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        echo "[triage__triage] Failed (rate_limit): You have hit your weekly limit"
+        echo "Error: DAG workflow 'archon-ship' failed"
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$LACHESIS_ARGV" ]
+}
+
 @test "handoff: none with pickup off, nor under --recheck" {
     lachesis_stub
     echo 'No delivery needed: nothing to do here.' > "$RUN_LOG"
