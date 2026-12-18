@@ -235,7 +235,10 @@ EOF2
 source_check_claude_auth() {
     SCRIPT_FILE="$BATS_TEST_DIRNAME/../pipeline-health-cron.sh"
     source "$BATS_TEST_DIRNAME/../lib/run-as.sh"
-    source "$BATS_TEST_DIRNAME/../lib/main-account.sh"
+    # main_account_enabled comes from the cron script's own source line, so
+    # dropping that line fails the main-account cases.
+    # shellcheck disable=SC1090,SC2016
+    SCRIPT_DIR="$BATS_TEST_DIRNAME/.." source <(grep -x 'source "$SCRIPT_DIR/lib/main-account.sh"' "$SCRIPT_FILE")
     # shellcheck disable=SC1090
     source <(awk '/^check_claude_auth\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     CLAUDE_ACCOUNTS="$GOOD"
