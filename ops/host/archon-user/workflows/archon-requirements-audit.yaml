@@ -476,6 +476,22 @@ nodes:
   # issue, labelled ONLY `enhancement` (never `requirements-gap`).
   # ═══════════════════════════════════════════════════════════════
 
+  # `gh api user --jq .login` and `--author @me` both resolve the run's own
+  # login via `/user`, which an installation token cannot read (review #447
+  # R2) — the same gap `gh_factory_creator_login` exists to close for
+  # sweep-audits.sh. Archon's own App mode sets `GITHUB_APP_SLUG` directly in
+  # the run's environment (ops/host/factory-gh-app/README.md "Switching the
+  # factory over"), so this node derives the login the same way without
+  # needing the sudo/app.env machinery gh-factory.sh uses for cron scripts.
+  - id: group-undocumented-login
+    bash: |
+      if [ -n "$GITHUB_APP_SLUG" ]; then
+        echo "${GITHUB_APP_SLUG}[bot]"
+      else
+        gh api user --jq .login
+      fi
+    timeout: 30000
+
   - id: group-undocumented
     model: sonnet
     prompt: |
@@ -496,9 +512,9 @@ nodes:
       undocumented issues. When there are none, do nothing and say so.
 
       1. Find the group issue: the oldest open issue authored by this run's own login
-         (`gh api user --jq .login`) whose title starts with
+         (`$group-undocumented-login.output`) whose title starts with
          `Write down the existing behaviour no requirement describes`:
-         `gh issue list --state open --author @me --search "in:title \"Write down the existing behaviour no requirement describes\"" --limit 20 --json number,title,body,labels,createdAt,author`
+         `gh issue list --state open --author "$group-undocumented-login.output" --search "in:title \"Write down the existing behaviour no requirement describes\"" --limit 20 --json number,title,body,labels,createdAt,author`
          (check the title prefix and author yourself; the search is loose). An issue of
          the right title but a different author is never "the" group issue — skip it and
          create a new one in step 4, the same way `sweep-audits.sh`'s own `creator=$login`
@@ -548,7 +564,7 @@ nodes:
 
       The group issue's number and title (and whether it was created), the items added,
       the items skipped as already listed, and the issues closed.
-    depends_on: [synthesize, recheck]
+    depends_on: [synthesize, recheck, group-undocumented-login]
     context: fresh
     denied_tools: [Write, Edit]
 

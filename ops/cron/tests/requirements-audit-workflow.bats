@@ -103,8 +103,26 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
 @test "the group issue is looked up scoped to the run's own author, not any author" {
     local block
     block=$(node_block group-undocumented)
-    grep -qF -- '--author @me' <<<"$block"
-    grep -qF 'gh api user --jq .login' <<<"$block"
+    grep -qF -- '--author "$group-undocumented-login.output"' <<<"$block"
+}
+
+# group-undocumented-login used to be `gh api user --jq .login` / `--author
+# @me` inlined into the group-undocumented prompt, which both resolve via
+# /user — a call an installation token cannot make (review #447 R2), unlike
+# gh_factory_creator_login's App-mode branch for this exact same gap in
+# sweep-audits.sh. Archon's own App mode sets GITHUB_APP_SLUG in the run's
+# environment, so the bash node branches on that instead of needing
+# gh-factory.sh's sudo/app.env machinery.
+@test "the group issue's author login resolves in App mode without calling /user" {
+    local block
+    block=$(node_bash group-undocumented-login)
+    [[ "$block" == *'-n "$GITHUB_APP_SLUG"'* ]]
+    [[ "$block" == *'${GITHUB_APP_SLUG}[bot]'* ]]
+    [[ "$block" == *'gh api user --jq .login'* ]]
+}
+
+@test "the group issue's login node runs before the node that consumes it" {
+    node_block group-undocumented | grep -q 'depends_on:.*group-undocumented-login'
 }
 
 # The grouped issue's title prefix is hand-duplicated between sweep-audits.sh

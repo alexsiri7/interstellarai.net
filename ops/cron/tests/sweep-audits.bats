@@ -364,6 +364,23 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
 }
 
+# The group branch deliberately filters on .updated_at, not .created_at
+# (sweep-audits.sh:268-271,289), since the grouped issue is created once and
+# then edited by every later night that adds more undocumented behaviour —
+# a later night must still count it as "findings" via its updated_at, since
+# its created_at is long past. Every other group-branch fixture keeps both
+# fields in lockstep, so none would notice a regression that silently swaps
+# in .created_at (review #447 R3). This issue is old by created_at (would
+# read "clean" on that field) but fresh by updated_at (must read "findings").
+@test "a requirements run's grouped issue is still findings by its updated_at, even with a long-past created_at" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
 # The group branch's title-prefix filter (sweep-audits.sh:289) is the only
 # thing excluding an unrelated issue the same creator touched, since that
 # listing carries no label at all. Every fixture above has at most one fresh

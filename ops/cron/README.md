@@ -153,7 +153,7 @@ The weekly `system-maintenance.sh` needs root for apt, snap, journald and smartc
 
 ## Trust model: what the factory acts on
 
-Several factory repos are public, and every archon run is a Claude session on this workstation, which holds every secret. So an issue, PR or comment is input the factory acts on only when it comes from someone trusted. `lib/trust.sh` is the single gate. `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh` and the PR checks of `pipeline-health-cron.sh` all go through it.
+Several factory repos are public, and every archon run is a Claude session on this workstation, which holds every secret. So an issue, PR or comment is input the factory acts on only when it comes from someone trusted. `lib/trust.sh` is the single gate. `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, the PR checks of `pipeline-health-cron.sh` and `morning-pass.sh` (gating which closing comment counts as the requirements audit's own evidence) all go through it.
 
 **Authors.** Lists are space-separated logins. GitHub Apps are written `<slug>[bot]`; gh's `app/<slug>` is the same identity. A bare `sentry` is a different, human account.
 
@@ -465,7 +465,7 @@ everything, one section.
 | `lib/factory-close.sh` | sourced by `lib/settle-ship-outcome.sh` and `pipeline-health-cron.sh` (its label only) | the closes the factory takes without the owner |
 | `lib/screen.sh` | sourced by `issue-pickup-cron.sh`, `screen-bridge-issues.sh` | screening of bridge-filed issues |
 | `screen-bridge-issues.sh` | manual | dry run of the screening over past issues (`--days N`), no GitHub writes |
-| `lib/trust.sh` | sourced by `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | the trust gate |
+| `lib/trust.sh` | sourced by `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | the trust gate |
 | `lib/build-drift.sh` | sourced by `pipeline-health-cron.sh` | the daily build-drift re-run and its judge |
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
