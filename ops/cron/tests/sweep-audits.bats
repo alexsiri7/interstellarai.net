@@ -55,7 +55,7 @@ EOF
 echo "\$*" >> "\$GH_CALLS"
 case "\$1 \$2" in
   "issue list") echo '[]' ;;
-  "api user") echo factory-bot ;;
+  "api user") echo "\${STUB_FACTORY_LOGIN:-factory-bot}" ;;
   "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
   "api repos/"*/comments*) cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*/issues*)
@@ -421,6 +421,32 @@ pulls_fixture() {
 # gives the unlabelled creator-listing two fresh issues — one correctly
 # titled, one not — with the labelled listing emptied out so only the group
 # branch's own filter can be responsible for which one survives.
+# In App mode, gh_factory_creator_login returns "<slug>[bot]" (an
+# installation token can't read /user, lib/gh-factory.sh), but GitHub reports
+# the App's own comment authorship as "app/<slug>" — the two forms this run's
+# own login can take disagree. The app/<slug> -> <slug>[bot] normalization at
+# sweep-audits.sh:298 bridges that gap; without it this is exactly the
+# "different login" case above, and the run's own comment stops counting as
+# its own (review #447 R2). gh_factory_creator_login's own App-mode return
+# value is covered in isolation (gh-factory.bats); standing up real App mode
+# here would mean ARCHON_RUN_AS=archon, which this file's gh stub does not
+# model and which routes sweep-audits.sh's workflow launch through the real
+# archon-shim/archon wrapper — not something a test should do. Faking
+# gh_factory_creator_login's return value (STUB_FACTORY_LOGIN) reaches the
+# same comment-matching jq with the same shapes without any of that.
+@test "a requirements run's grouped issue is findings when its own comment is from app/<slug>, matching a login that already ends in [bot]" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    export STUB_FACTORY_LOGIN='alex-siri-ltd-factory[bot]'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"app/alex-siri-ltd-factory"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qF 'api repos/alexsiri7/reli/issues?creator=alex-siri-ltd-factory[bot]&state=all&since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
 @test "the grouped issue's title-prefix filter excludes a differently-titled fresh issue from the same creator" {
     offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
     echo '[]' > "$TEST_TMP/issues-labelled.json"
