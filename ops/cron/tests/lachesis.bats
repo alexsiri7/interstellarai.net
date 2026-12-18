@@ -104,6 +104,44 @@ STUB
     grep -qx 'add_dependency {"repo":"alexsiri7/testproj","issue_number":12,"blocked_by_issue_number":8}' "$LACHESIS_ARGV"
     LACHESIS_RC=1 run lachesis_depend testproj 12 8
     [ "$status" -ne 0 ]
+    lachesis_note testproj 12 'Ended.' handoff
+    grep -qx 'add_note {"repo":"alexsiri7/testproj","role":"factory","type":"handoff","text":"Ended.","issue":12}' "$LACHESIS_ARGV"
+}
+
+@test "lachesis_handoff records once per run, and again after a failure (#435)" {
+    export LACHESIS_CALL_CMD="$T/bin/lachesis"
+    LACHESIS_RC=1 run lachesis_handoff testproj 12 run-a 'Ended.'
+    [ "$status" -ne 0 ]
+    lachesis_handoff testproj 12 run-a 'Ended.'
+    lachesis_handoff testproj 12 run-a 'Ended.'
+    lachesis_handoff testproj 12 run-b 'Ended.'
+    [ "$(grep -c '^add_note .*"type":"handoff"' "$LACHESIS_ARGV")" -eq 3 ]
+}
+
+@test "lachesis_handoff_lines: the newest factory handoff notes' first lines, oldest first, with no # (#435)" {
+    cat > "$T/bin/lachesis" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s\n' "$1" "${2:-}" >> "$LACHESIS_ARGV"
+cat "$T/notes"
+exit "${LACHESIS_RC:-0}"
+STUB
+    export LACHESIS_CALL_CMD="$T/bin/lachesis" LACHESIS_HANDOFF_MAX=2
+    jq -c '.[]' > "$T/rows" <<'JSON'
+[{"role":"factory","type":"handoff","text":"Run one ended."},
+ {"role":"factory","type":"handoff","text":"Run two ended, see #12.\nVerdict: blocked on #12."},
+ {"role":"factory","type":"decision","text":"Closed it."},
+ {"role":"agent","type":"handoff","text":"Someone else's note."},
+ {"role":"factory","type":"handoff","text":"Run three ended."}]
+JSON
+    jq -sc . "$T/rows" > "$T/notes"
+    [ "$(lachesis_handoff_lines testproj 44)" = $'Run two ended, see 12.\nRun three ended.' ]
+    grep -qx 'list_notes {"repo":"alexsiri7/testproj","issue":44}' "$LACHESIS_ARGV"
+    tr -d '\n' < "$T/rows" > "$T/notes"
+    [ "$(lachesis_handoff_lines testproj 44)" = $'Run two ended, see 12.\nRun three ended.' ]
+    : > "$T/notes"
+    [ -z "$(lachesis_handoff_lines testproj 44)" ]
+    LACHESIS_RC=2 run lachesis_handoff_lines testproj 44
+    [ "$status" -ne 0 ]
 }
 
 @test "lachesis_registered is true only for a repo list_repos lists, in either list shape (#370)" {

@@ -114,13 +114,47 @@ lachesis_ask() {
   lachesis_call ask_question "$args" >/dev/null
 }
 
-# lachesis_note <project> <issue> <text> — record a decision the factory took
-# on alexsiri7/<project>#<issue> without asking (add_note). True when recorded.
+# lachesis_note <project> <issue> <text> [type] — record a note on
+# alexsiri7/<project>#<issue> (add_note): by default a decision the factory
+# took without asking. True when recorded.
 lachesis_note() {
   local args
-  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --arg t "$3" \
-    '{repo: $repo, role: "factory", type: "decision", text: $t, issue: $n}') || return 1
+  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --arg t "$3" --arg ty "${4:-decision}" \
+    '{repo: $repo, role: "factory", type: $ty, text: $t, issue: $n}') || return 1
   lachesis_call add_note "$args" >/dev/null
+}
+
+# lachesis_handoff <project> <issue> <key> <text> — record the handoff note a
+# ship run leaves on its issue as it ends (#435), once per (project, issue,
+# key): one run can be settled twice (its wrapper, then unstick_stale), and a
+# marker in LACHESIS_STATE_DIR keeps that to one note. True when it is (or
+# already was) recorded.
+lachesis_handoff() {
+  local marker="$LACHESIS_STATE_DIR/handoff-$1-$2-$3"
+  [ -e "$marker" ] && return 0
+  lachesis_note "$1" "$2" "$4" handoff || return 1
+  mkdir -p "$LACHESIS_STATE_DIR" 2>/dev/null && : > "$marker"
+  return 0
+}
+
+# lachesis_handoff_lines <project> <issue> — the first line of each of the
+# newest LACHESIS_HANDOFF_MAX (default 3) handoff notes the factory left on
+# alexsiri7/<project>#<issue> (list_notes, oldest first), one per line, with
+# every "#" deleted: issue-pickup puts them on archon's command line, where the
+# pgrep guards read the target as naming only its own "#N", one line per run.
+# The first line is the note's pointer (lachesis_handoff's callers keep it
+# free of "#"); the rest is for readers of Lachesis. False when the call fails.
+# Both FastMCP list shapes are read, as in lachesis_registered.
+LACHESIS_HANDOFF_MAX="${LACHESIS_HANDOFF_MAX:-3}"
+lachesis_handoff_lines() {
+  local out
+  out=$(lachesis_call list_notes "$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" \
+    '{repo: $repo, issue: $n}')" 2>/dev/null) || return 1
+  jq -sr --argjson max "$LACHESIS_HANDOFF_MAX" \
+    '[.[] | (if type == "array" then .[] else . end)
+      | select(type == "object" and .type? == "handoff" and .role? == "factory")]
+     | .[-$max:][] | .text // "" | tostring | split("\n")[0] | gsub("#"; "") | select(test("\\S"))' \
+    <<<"$out" 2>/dev/null
 }
 
 # lachesis_registered <owner/repo> — true only when Lachesis list_repos lists
