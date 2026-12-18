@@ -54,6 +54,10 @@ STUCK_AGE_SECONDS=7200
 # After a blocked verdict an issue is not relaunched for an hour, unless someone
 # comments after it (blocked_verdict_recent, #306).
 LAUNCH_BLOCKED_COOLDOWN_SECONDS=3600
+# The factory's triage drops archon:triage-in-progress and adds archon:skipped
+# within seconds; within this window the pair reads as its skip
+# (claim_triage_skip, #451).
+TRIAGE_SKIP_WINDOW_SECONDS=60
 # The longest --input value ops/host/archon-user/archon-as-archon passes on.
 SHIP_INPUT_MAX=8000
 BASE_DIR="/mnt/ext-fast"
@@ -1002,23 +1006,29 @@ fire_ship() {
 # (2026-12-04) because next_issue does not know the label and lachesis_pick
 # never looked at it. Refused (return 1, with the reason logged and in
 # CLAIM_REFUSED) when the issue is closed, already archon:in-progress (another
-# run claimed it), waiting on the author (needs-author), human-owned
-# (HUMAN_LABELS, the label in CLAIM_HUMAN_LABEL) or archon:skipped, or when
-# it cannot be read (never launch blind).
-# The one archon:skipped that does not refuse is the factory's own park with
-# Lachesis pickup on: settle-ship-outcome.sh leaves archon:skipped on a parked
+# run claimed it), waiting on the author (needs-author), or reserved for the
+# owner (a human-intent label from HUMAN_LABELS, or the owner's
+# archon:skipped: the label in CLAIM_RESERVED_LABEL), or when it cannot be
+# read (never launch blind).
+# Two archon:skipped are not the owner's, with Lachesis pickup on. The
+# factory's own park: settle-ship-outcome.sh leaves archon:skipped on a parked
 # issue as its record while the question it asks holds the issue (needs-author),
 # and an answer is what releases it to next_issue again. That park is told
 # apart from the owner's label by time: the factory labels, then posts its
 # "Parked as archon:skipped." comment, so the park comment is at least as new
 # as the label's newest `labeled` event; a label the owner adds later is newer
-# than every park comment. A lookup that fails reads as the owner's label.
+# than every park comment. And the factory triage's skip (claim_triage_skip,
+# CLAIM_TRIAGE_SKIP): a label nobody decided, which held vlc-subtitle-sync's
+# pickup on #17 (#451); the caller removes it before the claim. A lookup that
+# fails reads as the owner's label.
 CLAIM_REFUSED=""
-CLAIM_HUMAN_LABEL=""
+CLAIM_RESERVED_LABEL=""
+CLAIM_TRIAGE_SKIP=""
 claim_ok() {
   local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels l
   CLAIM_REFUSED=""
-  CLAIM_HUMAN_LABEL=""
+  CLAIM_RESERVED_LABEL=""
+  CLAIM_TRIAGE_SKIP=""
   if ! fresh=$(gh api "repos/$repo/issues/$issue" --jq '{state, labels: [.labels[].name]}' 2>/dev/null) \
       || ! state=$(jq -er '.state' <<<"$fresh" 2>/dev/null) \
       || ! labels=$(jq -ec '.labels' <<<"$fresh" 2>/dev/null); then
@@ -1031,12 +1041,18 @@ claim_ok() {
     CLAIM_REFUSED="it waits on the author (needs-author)"
   elif jq -e 'index("archon:skipped")' <<<"$labels" >/dev/null \
       && ! claim_factory_park "$project" "$issue"; then
-    CLAIM_REFUSED="it is labelled archon:skipped"
-  else
+    if claim_triage_skip "$project" "$issue"; then
+      CLAIM_TRIAGE_SKIP=1
+    else
+      CLAIM_REFUSED="it is labelled archon:skipped"
+      CLAIM_RESERVED_LABEL="archon:skipped"
+    fi
+  fi
+  if [ -z "$CLAIM_REFUSED" ]; then
     for l in "${HUMAN_LABELS[@]}"; do
       if jq -e --arg l "$l" 'index($l)' <<<"$labels" >/dev/null; then
         CLAIM_REFUSED="it carries the human-intent label $l"
-        CLAIM_HUMAN_LABEL="$l"
+        CLAIM_RESERVED_LABEL="$l"
         break
       fi
     done
@@ -1062,6 +1078,53 @@ claim_factory_park() {
   [ -n "$labeled" ] && [ -n "$parked" ] || return 1
   # ISO-8601 UTC timestamps compare as strings.
   [[ ! "$parked" < "$labeled" ]]
+}
+
+# claim_triage_skip <project> <issue> — true when <issue>'s archon:skipped was
+# added by the factory's own triage (archon-triage-issue) under Lachesis pickup
+# (see claim_ok). Triage posts no comment with it, but its label step drops
+# archon:triage-in-progress and adds archon:skipped as one actor within
+# seconds, so among those two labels' events the newest `labeled
+# archon:skipped` directly follows that `unlabeled`, by the same actor, inside
+# TRIAGE_SKIP_WINDOW_SECONDS. The actor alone cannot tell: under the owner
+# fallback (gh-factory.sh) the factory acts as the owner's account. A label the
+# owner adds, or adds again, has no such predecessor; a lookup that fails reads
+# as the owner's label.
+claim_triage_skip() {
+  local project="$1" issue="$2" repo="alexsiri7/$1" events
+  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || return 1
+  # Events come oldest first, a page at a time: the pair is found over every
+  # page's output, not inside one page's --jq.
+  events=$(gh api --paginate "repos/$repo/issues/$issue/events" \
+    --jq '.[] | select((.event == "labeled" or .event == "unlabeled")
+            and (.label.name == "archon:skipped" or .label.name == "archon:triage-in-progress"))
+          | {at: .created_at, event, label: .label.name, actor: (.actor.login // "")}' 2>/dev/null) || return 1
+  jq -se --argjson w "$TRIAGE_SKIP_WINDOW_SECONDS" '
+    (map(.event == "labeled" and .label == "archon:skipped") | rindex(true)) as $i
+    | $i != null and $i > 0
+      and (.[$i - 1] as $t | .[$i] as $s
+           | $t.event == "unlabeled" and $t.label == "archon:triage-in-progress"
+             and $t.actor == $s.actor
+             and ($s.at | fromdateiso8601) - ($t.at | fromdateiso8601) <= $w)' \
+    <<<"$events" >/dev/null 2>&1
+}
+
+# claim_release_triage_skip <project> <issue> — remove the factory triage's
+# archon:skipped from <issue> (claim_triage_skip) and say why on the issue and
+# in Lachesis, so the run claimed next ends in its settle's close, question or
+# release. Removed rather than claimed past, so any later archon:skipped is a
+# new `labeled` event read on its own. False when the label could not be
+# removed.
+claim_release_triage_skip() {
+  local project="$1" issue="$2" repo="alexsiri7/$1"
+  gh issue edit "$issue" --repo "$repo" --remove-label "archon:skipped" >/dev/null 2>&1 || return 1
+  gh issue comment "$issue" --repo "$repo" --body "The factory's own triage labelled this issue \`archon:skipped\`. While Lachesis orders the work that label is no one's decision, and it held this repository's pickup (alexsiri7/interstellarai.net#451). The factory removed it and runs the issue now; the run's outcome closes it with evidence, asks a question, or releases it. Add \`archon:skipped\` again to keep the factory off it.
+
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || log "$project: #$issue — could not comment on removing its triage archon:skipped"
+  lachesis_note "$project" "$issue" "Removed the factory triage's archon:skipped from #$issue and launched it (#451)." \
+    || log "$project: #$issue — could not record the note in Lachesis"
+  log "$project: #$issue — archon:skipped was the factory triage's; removed it, claiming (#451)"
 }
 
 # --- Phase 2: pick up oldest queued issue per repo and fire archon ---
@@ -1168,8 +1231,9 @@ pick_and_fire() {
 # verdict is not relaunched either (#306).
 # Each repo whose slot is free launches its own entry; a repo with a live or
 # parked run keeps the no-stacking guards. Labels gate only the claim
-# (claim_ok), and an entry refused for a human-intent label hands the repo's
-# pickup to the next issue in its backlog (lachesis_fall_through). Every wait
+# (claim_ok), and an entry reserved for the owner (a human-intent label or
+# the owner's archon:skipped) hands the repo's pickup to the next issue in its
+# backlog (lachesis_fall_through). Every wait
 # for the author is a Lachesis question, which labels the issue needs-author so
 # next_issue passes over it: a stranger's issue or comment (prompt-injection
 # gate, lib/trust.sh) and a ship circuit-breaker park. A settle question whose
@@ -1317,8 +1381,8 @@ lachesis_hold_untrusted() {
 }
 
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
-# when it launched or a check held it, 2 when claim_ok refused it for a
-# human-intent label (CLAIM_HUMAN_LABEL), 3 when claim_ok refused it otherwise.
+# when it launched or a check held it, 2 when claim_ok refused it as reserved
+# for the owner (CLAIM_RESERVED_LABEL), 3 when it was refused otherwise.
 lachesis_try() {
   local project="$1" issue="$2" view rc
 
@@ -1386,37 +1450,44 @@ lachesis_try() {
   fi
 
   # Last: next_issue passes over archon:in-progress and needs-author only, so
-  # the owner's archon:skipped, the human-intent labels (and every label added
-  # since the view above) are checked here. A human-intent label sends pickup
-  # on down the backlog (lachesis_fall_through); next_issue offers a repo one
-  # issue, so an owner-skipped issue it keeps offering holds this repo's pickup
-  # until it is closed or unlabelled, and the note says so in the tick summary.
+  # archon:skipped and the human-intent labels (and every label added since
+  # the view above) are checked here. The owner's archon:skipped or a
+  # human-intent label sends pickup on down the backlog
+  # (lachesis_fall_through); the factory triage's archon:skipped is removed
+  # and the issue claimed (#451).
   if ! claim_ok "$project" "$issue"; then
     SUMMARY_NOTE="#$issue not claimed: $CLAIM_REFUSED"
-    [ -n "$CLAIM_HUMAN_LABEL" ] && return 2
+    [ -n "$CLAIM_RESERVED_LABEL" ] && return 2
+    return 3
+  fi
+  if [ -n "$CLAIM_TRIAGE_SKIP" ] && ! claim_release_triage_skip "$project" "$issue"; then
+    log "$project: #$issue — not claimed: its archon:skipped from the factory's triage could not be removed"
+    SUMMARY_NOTE="#$issue not claimed: its triage archon:skipped could not be removed"
     return 3
   fi
   fire_ship "$project" "$issue"
 }
 
 # lachesis_fall_through <project> <offered> — past <offered>, which claim_ok
-# refused for a human-intent label, tries the next issues of Lachesis's own
+# reserved for the owner (a human-intent label or the owner's archon:skipped),
+# tries the next issues of Lachesis's own
 # backlog order (get_backlog), in the same tick. Lachesis does not know these
 # labels, so next_issue offers <offered> again every tick, and without this
-# nothing behind it ever ran (#428). Skipped as next_issue skips them: issues
+# nothing behind it ever ran (#428, #451). Skipped as next_issue skips them: issues
 # in progress, waiting on the author or blocked; and, from one listing of the
 # repo's labels, those with a human-intent label (claim_ok's fresh read still
-# gates each one tried). get_backlog does not apply next_issue's sprint
+# gates each one tried; a listed archon:skipped is tried, since only that read
+# tells the owner's from the factory's). get_backlog does not apply next_issue's sprint
 # budget, pace or estimate fit, which hold only non-security work: an offer
 # that is not a security issue proves budget and pace admit work this tick,
 # while past a security offer only security issues are taken. The walk stops
-# at the first issue tried that is not refused for a human-intent label:
+# at the first issue tried that is not reserved for the owner:
 # 0 when it launched, 3 when it was refused otherwise or held (the tick still
 # ended on <offered>'s refusal), or when nothing past <offered> could be tried
 # (the backlog unreadable, or eligible issues held for the budget's sake); 4
 # when every issue left is reserved for the owner.
 lachesis_fall_through() {
-  local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_HUMAN_LABEL"
+  local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_RESERVED_LABEL"
   local refused="$SUMMARY_NOTE" backlog listed lines kind n rc
   local -a walk=() reserved=("$offered") held=()
   if ! backlog=$(lachesis_call get_backlog "$(jq -nc --arg r "$repo" '{repo: $r}')" 2>/dev/null) \
@@ -1453,7 +1524,7 @@ lachesis_fall_through() {
     SUMMARY_NOTE="$refused; ${#held[@]} issues past it wait: only security work is taken past a security issue"
     return 3
   fi
-  log "$project: every issue left is reserved for the owner: ${#reserved[@]} carry a human-intent label ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
+  log "$project: every issue left is reserved for the owner: ${#reserved[@]} carry a human-intent label or the owner's archon:skipped ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
   SUMMARY_NOTE="$refused; every issue left is reserved for the owner (${#reserved[@]})"
   return 4
 }
