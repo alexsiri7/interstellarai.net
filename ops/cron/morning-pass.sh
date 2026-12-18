@@ -193,11 +193,12 @@ snap_failed_runs() {
     [ -z "${seen[$real]:-}" ] || continue
     seen[$real]=1
     total=$((total + 1))
-    if tail -n 3 "$f" | grep -qiE 'outcome: failed|workflow failed|^error|[^a-z]failed[^a-z]'; then
+    local tail3; tail3=$(tail -n 3 "$f")
+    if grep -qiE 'outcome: failed|workflow failed|^error|[^a-z]failed[^a-z]' <<<"$tail3"; then
       failed=$((failed + 1))
       n=$((n + 1))
       [ "$n" -le 30 ] || continue
-      { echo "== $f"; tail -n 3 "$f" | cut -c1-240; } >> "$TMP/runs"
+      { echo "== $f"; cut -c1-240 <<<"$tail3"; } >> "$TMP/runs"
     fi
   done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name 'cron-issue-*.log' -mmin -1440 2>/dev/null \
            | xargs -r ls -t 2>/dev/null)
