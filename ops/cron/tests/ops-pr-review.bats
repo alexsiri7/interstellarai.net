@@ -407,3 +407,19 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls curl)" -eq 1 ]
     [ "$(calls 'gh pr merge')" -eq 0 ]
 }
+
+@test "checks_green reads only the newest run of each check (#414)" {
+    source "$CRON/lib/check-runs.sh"
+    checks_green '{"statusCheckRollup":[
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"CANCELLED"},
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"SUCCESS"}]}'
+    run checks_green '{"statusCheckRollup":[
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"SUCCESS"},
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"FAILURE"}]}'
+    [ "$status" -ne 0 ]
+    run checks_green '{"statusCheckRollup":[
+        {"workflowName":"Ops tests","name":"ops-tests","startedAt":"2026-12-10T11:55:21Z","conclusion":"FAILURE"},
+        {"workflowName":"Nightly","name":"ops-tests","startedAt":"2026-12-10T12:09:27Z","conclusion":"SUCCESS"}]}'
+    [ "$status" -ne 0 ]
+    ! checks_green '{"statusCheckRollup":[]}'
+}

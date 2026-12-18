@@ -468,6 +468,7 @@ everything, one section.
 | `lib/build-drift.sh` | sourced by `pipeline-health-cron.sh` | the daily build-drift re-run and its judge |
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
+| `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
@@ -1132,6 +1133,13 @@ closes reviews of merged PRs: `abandon_reviews` after a merge, `abandon_review` 
 parked run, `review_pr_merged` (only a readable `MERGED` state counts) over
 `gh_pr_state`, which `close_resolved_pr_escalations` also reads, and the per-tick
 `close_merged_reviews` sweep
+
+### `lib/check-runs.sh`
+
+`checks_green` / `failed_check_names` over `gh pr view --json statusCheckRollup`:
+groups runs by workflow and check name and judges each by its newest run only, so
+a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
+for the check (#414)
 
 ### `lib/secrets.sh`
 

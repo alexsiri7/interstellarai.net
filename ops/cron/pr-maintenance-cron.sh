@@ -37,6 +37,8 @@ QUOTA_HELD=0
 quota_may_launch "pr-maintenance" || QUOTA_HELD=1
 # shellcheck source=lib/ci-skip.sh
 source "$SCRIPT_DIR/lib/ci-skip.sh"
+# shellcheck source=lib/check-runs.sh
+source "$SCRIPT_DIR/lib/check-runs.sh"
 # shellcheck source=lib/archon-active-runs.sh
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 archon_runs_snapshot
@@ -201,11 +203,7 @@ rebase_requested_for() {
 failing_check_names() {
   local view
   view=$(gh pr view "$1" --json statusCheckRollup 2>>"$LOG_DIR/pr-maintenance-errors.log") || return 1
-  printf '%s' "$view" | jq -r '
-    .statusCheckRollup[]?
-    | select((.conclusion // .state // "") | ascii_upcase
-             | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))
-    | (.name // .context // "")' 2>/dev/null \
+  failed_check_names "$view" \
     | { tr -cd 'A-Za-z0-9 ._/():\n-' | grep -v '^ *$' | sort -u || true; }
 }
 
@@ -669,17 +667,15 @@ held_review_merge_gate() {
 }
 
 # pr_checks_green <number> — exit 0 when the PR has at least one check and
-# every one concluded success, neutral or skipped: the rule the deliver tail's
-# check-ci applies, so a run resumed on it concludes instead of re-pausing.
-# Not mergeStateStatus CLEAN, which looks only at required checks. Exit 1 when
-# they are not all green, 2 when they could not be read or parsed: not green
-# either, but nothing is known about them.
+# the newest run of every one concluded success, neutral or skipped: the rule
+# the deliver tail's check-ci applies, so a run resumed on it concludes instead
+# of re-pausing. Not mergeStateStatus CLEAN, which looks only at required
+# checks. Exit 1 when they are not all green, 2 when they could not be read or
+# parsed: not green either, but nothing is known about them.
 pr_checks_green() {
   local view rc=0
   view=$(gh pr view "$1" --json statusCheckRollup 2>/dev/null) || return 2
-  printf '%s' "$view" | jq -e '
-    [.statusCheckRollup[]? | ((.conclusion // .state // "") | ascii_upcase)]
-    | length > 0 and all(IN("SUCCESS", "NEUTRAL", "SKIPPED"))' >/dev/null 2>&1 || rc=$?
+  checks_green "$view" || rc=$?
   case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
