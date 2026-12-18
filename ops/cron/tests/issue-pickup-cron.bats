@@ -331,6 +331,7 @@ load_owner_recheck() {
     unset _OWNER_CONDITIONS_SH _SEVERITY_SH
     # shellcheck source=../lib/owner-conditions.sh
     source "$(dirname "$SCRIPT_FILE")/lib/owner-conditions.sh"
+    load_fn lachesis_questions_blocking
     load_fn recheck_owner_conditions
 }
 
@@ -1349,6 +1350,7 @@ STUB
     source "$(dirname "$SCRIPT_FILE")/lib/severity.sh"
     load_fn lachesis_next_fetch
     load_fn lachesis_questions_fetch
+    load_fn lachesis_questions_blocking
     load_fn lachesis_question_open
     load_fn lachesis_issue_for
     load_fn lachesis_why_none

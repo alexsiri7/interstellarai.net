@@ -579,14 +579,10 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 <!-- lachesis:automated -->"
     if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
       lachesis_questions_fetch || continue
-      # Lachesis's question records carry repo_name (lachesis mcp/db.py
-      # _QUESTION_COLUMNS), not the repo key its next_issue answer uses.
-      ids=$(jq -r --arg repo "$repo" --argjson n "$n" '
-        if type == "array" then .[] else . end
-        | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
-                 and .asker == "factory" and ((.blocks // []) | index($n)) != null
-                 and ((.question // "") | startswith("archon-ship finished on #\($n) without a PR")))
-        | .id' <<<"$LACHESIS_QUESTIONS_JSON" 2>/dev/null)
+      ids=$(lachesis_questions_blocking "$repo" "$n" | jq -r --argjson n "$n" '
+        select(.asker == "factory"
+               and ((.question // "") | startswith("archon-ship finished on #\($n) without a PR")))
+        | .id' 2>/dev/null)
       if [ -z "$ids" ]; then
         log "$project: #$n — owner-step conditions hold, but no open settle question to answer"
         continue
@@ -1178,7 +1174,7 @@ LACHESIS_QUESTIONS_JSON=""
 LACHESIS_QUESTIONS_STATE=""   # "" not asked yet this tick, ok, failed
 
 # lachesis_questions_fetch — list_open_questions into LACHESIS_QUESTIONS_JSON,
-# once per tick (recheck_owner_conditions).
+# once per tick (recheck_owner_conditions, lachesis_question_open).
 lachesis_questions_fetch() {
   case "$LACHESIS_QUESTIONS_STATE" in
     ok) return 0 ;;
@@ -1193,17 +1189,22 @@ lachesis_questions_fetch() {
   return 1
 }
 
+# lachesis_questions_blocking <repo> <issue> — the fetched open questions in
+# <repo> that block <issue>, one JSON record per line. Lachesis's question
+# records carry repo_name (lachesis mcp/db.py _QUESTION_COLUMNS), not the repo
+# key its next_issue answer uses.
+lachesis_questions_blocking() {
+  jq -c --arg repo "$1" --argjson n "$2" '
+    if type == "array" then .[] else . end
+    | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
+             and ((.blocks // []) | index($n)) != null)' <<<"$LACHESIS_QUESTIONS_JSON" 2>/dev/null
+}
+
 # lachesis_question_open <project> <issue> — 0 when an open Lachesis question
 # blocks <issue>, 1 when none does, 2 when the open questions cannot be read.
 lachesis_question_open() {
-  local ids
   lachesis_questions_fetch || return 2
-  ids=$(jq -r --arg repo "$TRUST_OWNER/$1" --argjson n "$2" '
-    if type == "array" then .[] else . end
-    | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
-             and ((.blocks // []) | index($n)) != null)
-    | .id' <<<"$LACHESIS_QUESTIONS_JSON" 2>/dev/null)
-  [ -n "$ids" ]
+  [ -n "$(lachesis_questions_blocking "$TRUST_OWNER/$1" "$2")" ]
 }
 
 # lachesis_issue_for <project> — the issue next_issue offers on <project>, if any.
