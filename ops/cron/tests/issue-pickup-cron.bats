@@ -88,7 +88,7 @@ case "$*" in
   *"pr list"*)                                 echo 0 ;;
   *dependencies/blocked_by*)                   cat "$GH_FIXTURES/blockers-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
   *sub_issues*)                                cat "$GH_FIXTURES/children-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
-  */events*unlabeled*)                         cat "$GH_FIXTURES/label-events-$(issue_of "$3")" 2>/dev/null || true ;;
+  */events*unlabeled*)                         cat "$GH_FIXTURES/label-events-$(issue_of "$*")" 2>/dev/null || true ;;
   */events*)                                   cat "$GH_FIXTURES/events-$(issue_of "$*")" 2>/dev/null || true ;;
   *"issue edit"*)                              exit "${GH_EDIT_RC:-0}" ;;
   *"issue close"*)                             exit "${GH_CLOSE_RC:-0}" ;;
@@ -1797,6 +1797,25 @@ pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
     [ "$(gh_calls -- 'issue edit')" -eq 1 ]
     grep -q -- "issue edit 44 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
     [ "$(pickup_status refusals)" = 0 ]
+}
+
+@test "lachesis: the walk past an owner-skipped offer claims a factory triage's skip behind it (#451)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    claim_fixture 43 open '["bug","archon:skipped"]'
+    triage_skip_events 43
+    backlog_of 42 43 44
+    listed_labels 42=bug,archon:skipped 43=bug,archon:skipped 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #43" ]
+    grep -q -- '^issue edit 43 --repo alexsiri7/testproj --remove-label archon:skipped$' "$GH_ARGV"
+    [ "$(gh_calls -- 'issue edit 44 ')" -eq 0 ]
 }
 
 @test "lachesis: a backlog the owner skipped launches nothing and is not a refusal streak" {

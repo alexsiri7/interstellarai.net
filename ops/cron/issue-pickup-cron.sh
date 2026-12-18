@@ -1071,9 +1071,7 @@ claim_triage_skip() {
   # Events come oldest first, a page at a time, so the predecessor is found
   # over every page's lines here, not inside one page's --jq.
   lines=$(gh api --paginate "repos/$repo/issues/$issue/events" \
-    --jq '.[] | select((.event=="labeled" or .event=="unlabeled")
-                       and (.label.name=="archon:skipped" or .label.name=="archon:triage-in-progress"))
-               | [.created_at, .event, .label.name, (.actor.login // "")] | @tsv' 2>/dev/null) || return 1
+    --jq '.[] | select((.event=="labeled" or .event=="unlabeled") and (.label.name=="archon:skipped" or .label.name=="archon:triage-in-progress")) | [.created_at, .event, .label.name, (.actor.login // "")] | @tsv' 2>/dev/null) || return 1
   last=$(awk -F'\t' '$2=="labeled" && $3=="archon:skipped" {n=NR} END {print n+0}' <<<"$lines")
   [ "$last" -gt 1 ] || return 1
   IFS=$'\t' read -r at_s _ _ who_s <<<"$(sed -n "${last}p" <<<"$lines")"
