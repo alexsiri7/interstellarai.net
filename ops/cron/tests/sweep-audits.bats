@@ -459,6 +459,24 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
 }
 
+# trust_canon_login (lib/trust.sh) lowercases before folding app/<slug> ->
+# <slug>[bot]; the comment-matching jq used to omit that lowercase half, so a
+# casing difference between gh_factory_creator_login's own login and GitHub's
+# reported comment author — e.g. $GH_FACTORY_APP_SLUG's stored casing vs.
+# GitHub's — would make the run's own "Added N items..." comment stop
+# matching, and its genuine findings would be reported clean (#447 R2).
+@test "a requirements run's grouped issue is findings when its own login's casing differs from the comment author's" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    export STUB_FACTORY_LOGIN='Alex-Siri-Ltd-Factory[bot]'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"alex-siri-ltd-factory[bot]"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
 @test "the grouped issue's title-prefix filter excludes a differently-titled fresh issue from the same creator" {
     offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
     echo '[]' > "$TEST_TMP/issues-labelled.json"

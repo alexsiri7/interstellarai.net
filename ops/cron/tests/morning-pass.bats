@@ -473,6 +473,25 @@ EOF
     [[ "$output" == *"filmduel#12: could not read its settled marker"* ]]
 }
 
+@test "a trusted closure whose comment is only the settled marker is a visible line, not a silent drop, and the other issue still reports" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":2,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
+ {"number":12,"title":"[req-gap] REQ-4: stale check","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    printf '%s' '[{"body":"Settled: streaks are counted daily.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    # The closing comment is trusted and carries the marker, but no prose: the
+    # evidence-extraction jq strips the marker line and is left with "". This
+    # used to vanish with a bare `continue` — no line, no count — unlike every
+    # other failure branch in this function (#447 R1).
+    printf '%s' '[{"body":"<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-12.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"1 requirements-gap issues the requirements audit closed in the last 24h"* ]]
+    [[ "$output" == *"daily streaks"* ]]
+    [[ "$output" == *"filmduel#12: closed by the requirements audit but its closing comment carried no evidence text"* ]]
+}
+
 @test "more than 100 closed requirements-gap issues leaves a truncation notice" {
     cat > "$T/gh-search.json" <<'EOF'
 {"total_count":101,"items":[

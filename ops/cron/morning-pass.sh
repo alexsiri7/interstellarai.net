@@ -316,7 +316,10 @@ snap_requirements_closed() {
       | gsub("\\s+"; " ") | ltrimstr(" ") | .[0:240]' <<<"$comments" 2>/dev/null); then
       lines+="$repo#$n: could not read its settled marker"$'\n'; continue
     fi
-    [ -n "$evidence" ] || continue
+    if [ -z "$evidence" ]; then
+      lines+="$repo#$n: closed by the requirements audit but its closing comment carried no evidence text"$'\n'
+      continue
+    fi
     count=$((count + 1))
     lines+="${repo#*/}: $title — $evidence $url"$'\n'
   done < <(jq -r '.items[] | [(.repository_url | ltrimstr("https://api.github.com/repos/")), .number, .title, .html_url] | @tsv' <<<"$found" 2>/dev/null)

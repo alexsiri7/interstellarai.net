@@ -518,10 +518,11 @@ nodes:
          (check the title prefix and author yourself; the search is loose). When checking
          the author, `app/<slug>` and `<slug>[bot]` are the same identity — GitHub's API
          reports an App's issues as `app/<slug>` even though `$group-undocumented-login.output`
-         reads `<slug>[bot]`; normalize both sides before comparing (strip the `app/`
-         prefix and add `[bot]`, the same equivalence `lib/trust.sh`'s `trust_canon_login`
-         encodes). An issue of the right title but a genuinely different author is never
-         "the" group issue — skip it and create a new one in step 4, the same way
+         reads `<slug>[bot]`; normalize both sides before comparing (lowercase, then strip
+         the `app/` prefix and add `[bot]`, the same equivalence `lib/trust.sh`'s
+         `trust_canon_login` encodes). An issue of the right title but a genuinely
+         different author is never "the" group issue — skip it and create a new one in
+         step 4, the same way
          `sweep-audits.sh`'s own `creator=$login` match for this issue treats it.
       2. When it carries the `archon:in-progress` label, the factory is working it: add
          nothing, close nothing, and report the items as left for the next run.

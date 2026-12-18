@@ -62,6 +62,8 @@ quota_may_launch "sweep-audits" || exit 0
 source "$SCRIPT_DIR/lib/claude-auth.sh"
 # shellcheck source=lib/human-labels.sh
 source "$SCRIPT_DIR/lib/human-labels.sh"
+# shellcheck source=lib/trust.sh
+source "$SCRIPT_DIR/lib/trust.sh"
 BASE_DIR="/mnt/ext-fast"
 STATE_DIR="$HOME/.archon/sweep-state"
 LOG_DIR="$HOME/.archon/logs/sweep"
@@ -292,10 +294,12 @@ sweep_once() {
         '[.[] | select((has("pull_request") | not) and ((.title // "") | startswith($prefix)))]' <<<"$listing") || return 1
       group_issues=$(jq -c --arg s "$since_iso" \
         '[.[] | select(.created_at >= $s) | .number]' <<<"$candidates") || return 1
+      local login_canon
+      login_canon=$(trust_canon_login "$login")
       for n in $(jq -r --arg s "$since_iso" '.[] | select(.created_at < $s) | .number' <<<"$candidates"); do
         comments=$(gh_factory_gh api "repos/$repo/issues/$n/comments?since=$since_iso&per_page=100") || return 1
-        jq -e --arg login "$login" \
-          'any(.[]; (.user.login // "" | if test("^app/") then sub("^app/";"") + "[bot]" else . end) == $login
+        jq -e --arg login "$login_canon" \
+          'any(.[]; ((.user.login // "" | ascii_downcase) | if test("^app/") then sub("^app/";"") + "[bot]" else . end) == $login
             and (.body // "" | test("^Added [0-9]+ items from the requirements audit")))' \
           <<<"$comments" >/dev/null \
           && group_issues=$(jq -cn --argjson a "$group_issues" --argjson b "$n" '$a + [$b]')
