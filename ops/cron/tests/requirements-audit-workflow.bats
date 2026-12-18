@@ -108,3 +108,28 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
         node_block "$node" | grep -qxF "    when: \"\$spec-source.output == 'requirements-yaml'\""
     done
 }
+
+# file-issues and group-undocumented hardcode "requirements-gap" and
+# "enhancement" as bare literals (#430 R2): nothing else ties them to
+# issue-pickup-cron.sh's INGEST_LABELS (which label auto-queues without
+# vetting) or lib/human-labels.sh's HUMAN_LABELS (which label never does).
+# This proves today's literals still agree with those live arrays, the same
+# way the marker test above reads the marker out of morning-pass.sh instead
+# of hardcoding it a second time.
+@test "the workflow's hardcoded labels still agree with the live ingest/human-label arrays" {
+    local ingest_line
+    ingest_line=$(grep '^INGEST_LABELS=' "$BATS_TEST_DIRNAME/../issue-pickup-cron.sh")
+    [[ "$ingest_line" == *'"enhancement"'* ]]
+    [[ "$ingest_line" != *'"requirements-gap"'* ]]
+
+    # shellcheck source=../lib/human-labels.sh
+    source "$BATS_TEST_DIRNAME/../lib/human-labels.sh"
+    [ "$REQUIREMENTS_GAP_LABEL" = "requirements-gap" ]
+    local l enhancement_is_human=0 gap_is_human=0
+    for l in "${HUMAN_LABELS[@]}"; do
+        [ "$l" = "enhancement" ] && enhancement_is_human=1
+        [ "$l" = "$REQUIREMENTS_GAP_LABEL" ] && gap_is_human=1
+    done
+    [ "$enhancement_is_human" -eq 0 ]
+    [ "$gap_is_human" -eq 1 ]
+}

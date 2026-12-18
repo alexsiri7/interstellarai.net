@@ -82,6 +82,10 @@ source "$SCRIPT_DIR/lib/heartbeat.sh"
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 # shellcheck source=lib/human-labels.sh
 source "$SCRIPT_DIR/lib/human-labels.sh"
+# For trust_issue_ok (snap_requirements_closed: only a trusted login's closing
+# comment counts as the requirements audit's own evidence, #430).
+# shellcheck source=lib/trust.sh
+source "$SCRIPT_DIR/lib/trust.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 STATE="${MORNING_PASS_STATE:-$HOME/.local/state/archon-cron/morning-pass}"
@@ -276,9 +280,11 @@ snap_pickup() {
 }
 
 # The requirements-gap issues closed in the last 24h whose closing comment
-# carries REQUIREMENTS_AUDIT_SETTLED_MARKER: the ones the nightly requirements
-# audit settled itself (the owner closes them too, under the same login), one
-# line each with the audit's evidence and link, so he can reopen any.
+# carries REQUIREMENTS_AUDIT_SETTLED_MARKER from a trusted login: the ones the
+# nightly requirements audit settled itself (the owner closes them too, under
+# the same login — several factory repos are public, so an untrusted
+# commenter's marker must never be read as the audit's own evidence, #430 R1),
+# one line each with the audit's evidence and link, so he can reopen any.
 snap_requirements_closed() {
   local since found repo n title url comments evidence count=0 lines=""
   since=$(date -u -d '-24 hours' +%FT%TZ)
@@ -289,8 +295,19 @@ snap_requirements_closed() {
     if ! comments=$(timeout 30 gh api "repos/$repo/issues/$n/comments?since=$since&per_page=100" 2>/dev/null); then
       lines+="$repo#$n: could not read its comments"$'\n'; continue
     fi
-    evidence=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" '
-      [.[] | select(.body | contains($m))] | last // empty | .body
+    # Last marker comment *from a trusted login*: a later untrusted comment
+    # must never override genuine audit evidence, but an untrusted marker
+    # earlier in the thread must never count either.
+    local idx login marker_idx=""
+    while IFS=$'\t' read -r idx login; do
+      [ -n "$idx" ] || continue
+      trust_issue_ok "$login" && marker_idx="$idx"
+    done < <(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" '
+      [.[] | select(.body | contains($m))] | to_entries[]
+      | "\(.key)\t\(.value.user.login // "")"' <<<"$comments" 2>/dev/null)
+    [ -n "$marker_idx" ] || continue
+    evidence=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" --argjson i "$marker_idx" '
+      [.[] | select(.body | contains($m))] | .[$i].body
       | split("\n") | map(select(test("^\\s*<!--") | not)) | join(" ")
       | gsub("\\s+"; " ") | ltrimstr(" ") | .[0:240]' <<<"$comments" 2>/dev/null) || continue
     [ -n "$evidence" ] || continue

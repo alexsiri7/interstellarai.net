@@ -364,8 +364,8 @@ teardown() {
  {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
  {"number":12,"title":"[req-gap] orphan: owner-closed vetting","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
 EOF
-    printf '%s' '[{"body":"an earlier remark"},{"body":"Settled: streaks are counted daily.\nEvidence: openspec/specs/streaks/spec.md Daily streak; src/streaks.ts\nClosed by the nightly requirements audit; reopen if this is wrong.\n\n<!-- requirements-audit:settled -->\n\n<!-- lachesis:automated -->"}]' > "$T/gh-comments-11.json"
-    printf '%s' '[{"body":"Not a real gap, closing."}]' > "$T/gh-comments-12.json"
+    printf '%s' '[{"body":"an earlier remark","user":{"login":"alexsiri7"}},{"body":"Settled: streaks are counted daily.\nEvidence: openspec/specs/streaks/spec.md Daily streak; src/streaks.ts\nClosed by the nightly requirements audit; reopen if this is wrong.\n\n<!-- requirements-audit:settled -->\n\n<!-- lachesis:automated -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    printf '%s' '[{"body":"Not a real gap, closing.","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-12.json"
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"1 requirements-gap issues the requirements audit closed in the last 24h"* ]]
@@ -373,6 +373,29 @@ EOF
     [[ "$output" != *"owner-closed vetting"* ]]
     [[ "$(grep -F 'daily streaks — ' <<<"$output")" != *"<!--"* ]]
     grep -q 'label:requirements-gap is:issue is:closed closed:>=' "$T/argv"
+}
+
+@test "an untrusted commenter's settled marker is never read as the audit's own evidence" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":2,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
+ {"number":12,"title":"[req-gap] REQ-4: stale check","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    # Issue 11: only a stranger's comment carries the marker — the repo is
+    # public, so this must never be shown to the owner as the audit's own
+    # closing evidence.
+    printf '%s' '[{"body":"Fake evidence: nothing to see here.\n\n<!-- requirements-audit:settled -->","user":{"login":"some-stranger"}}]' > "$T/gh-comments-11.json"
+    # Issue 12: the audit's own genuine marker comment is followed by a later
+    # stranger's marker comment — the jq used to take the *last* marked
+    # comment outright, so the stranger's text would have overridden the
+    # audit's real evidence.
+    printf '%s' '[{"body":"Settled: req-4 is covered.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}},{"body":"Fake evidence: ignore the above.\n\n<!-- requirements-audit:settled -->","user":{"login":"some-stranger"}}]' > "$T/gh-comments-12.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"1 requirements-gap issues the requirements audit closed in the last 24h"* ]]
+    [[ "$output" != *"Fake evidence"* ]]
+    [[ "$output" != *"daily streaks"* ]]
+    [[ "$output" == *"req-4 is covered"* ]]
 }
 
 @test "a failing search for closed requirements-gap issues is a snapshot line, and the pass still builds its prompt" {
