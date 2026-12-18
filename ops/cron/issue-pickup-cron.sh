@@ -54,6 +54,8 @@ STUCK_AGE_SECONDS=7200
 # After a blocked verdict an issue is not relaunched for an hour, unless someone
 # comments after it (blocked_verdict_recent, #306).
 LAUNCH_BLOCKED_COOLDOWN_SECONDS=3600
+# The longest --input value ops/host/archon-user/archon-as-archon passes on.
+SHIP_INPUT_MAX=8000
 BASE_DIR="/mnt/ext-fast"
 LOG_PREFIX="[issue-pickup]"
 
@@ -929,6 +931,21 @@ fire_ship() {
     SUMMARY_NOTE="#$issue waits for its restatement"
     return 0
   fi
+  # The factory's handoff notes from earlier runs on the issue (#435) ride in
+  # the target after it, first lines only (lachesis_handoff_lines).
+  local handoffs with_notes
+  if [ "${LACHESIS_PICKUP_ON:-0}" = 1 ]; then
+    handoffs=$(lachesis_handoff_lines "$project" "$issue") \
+      || log "$project: #$issue — could not read its Lachesis notes; launching without them"
+    if [ -n "$handoffs" ]; then
+      with_notes="${target:-target=fix #$issue} Earlier archon-ship runs on this issue left these handoff notes in Lachesis, oldest first; start from what they found: $(awk '{printf "%s%d) %s", (NR > 1 ? "; " : ""), NR, $0}' <<<"$handoffs")"
+      if [ "${#with_notes}" -le "$SHIP_INPUT_MAX" ]; then
+        target=$with_notes
+      else
+        log "$project: #$issue — its Lachesis handoff notes would make the target too long; launching without them"
+      fi
+    fi
+  fi
   local -a ship_input=()
   [ -n "$target" ] && ship_input=(--input "$target")
 
@@ -951,10 +968,17 @@ fire_ship() {
   # project travel in the environment so no path substring can match another
   # project's anchor.
   # The workflow name rides in the environment too (lib/ship-workflow.sh), so
-  # the wrapper's own command line stays free of it.
-  # A restatement target rides as the arguments after the log path: it names
-  # only this issue's "#N" (screening strips every other "#"), so the guards'
-  # "#<issue>" matchers still see one issue per run.
+  # this wrapper's own script text never spells it out. A target's handoff
+  # notes (#435) can still echo the name back, verbatim, from an earlier
+  # run's own note ("archon-ship run ... ended"); that is harmless because
+  # the guards above match only the adjacent phrase "archon workflow run
+  # archon-<name>", never the name alone, and that phrase never appears in
+  # this wrapper's own script (see the pgrep-guard test in
+  # tests/issue-pickup-cron.bats).
+  # A target (a restatement, handoff notes) rides as the arguments after the
+  # log path, on one line: it names only this issue's "#N" (screening and
+  # lachesis_handoff_lines strip every other "#"), so the guards' "#<issue>"
+  # matchers still see one issue per run.
   CLAUDECODE=0 SETTLE_SCRIPT="$SCRIPT_DIR/lib/settle-ship-outcome.sh" SETTLE_PROJECT="$project" \
     SHIP_WF="$(ship_workflow)" nohup bash -c '
       n="$1" logf="$2"; shift 2

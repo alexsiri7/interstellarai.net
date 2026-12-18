@@ -138,7 +138,7 @@ STUB
     PROMOTED_ISSUES=()
 
     # shellcheck disable=SC1090
-    source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN)_SECONDS=' "$SCRIPT_FILE")
+    source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN)_SECONDS=|^SHIP_INPUT_MAX=' "$SCRIPT_FILE")
     # shellcheck source=../lib/human-labels.sh
     source "$(dirname "$SCRIPT_FILE")/lib/human-labels.sh"
     # shellcheck source=../lib/ship-verdict.sh
@@ -1313,8 +1313,9 @@ JSON
 # with LACHESIS_NEXT_RC), ask_question records its arguments and answers {}
 # (or fails with LACHESIS_ASK_RC), list_open_questions prints
 # fixtures/questions.json (or fails with LACHESIS_LIST_RC), answer_question
-# fails with LACHESIS_ANSWER_RC, and get_backlog prints fixtures/backlog.json
-# (or fails with LACHESIS_BACKLOG_RC).
+# fails with LACHESIS_ANSWER_RC, get_backlog prints fixtures/backlog.json
+# (or fails with LACHESIS_BACKLOG_RC), and list_notes prints fixtures/notes.json
+# (or fails with LACHESIS_NOTES_RC).
 # shellcheck disable=SC2034  # read by the functions under test
 lachesis_on() {
     LACHESIS_PICKUP_ON=1
@@ -1336,6 +1337,8 @@ case "$1" in
   answer_question) exit "${LACHESIS_ANSWER_RC:-0}" ;;
   get_backlog)  [ -n "${LACHESIS_BACKLOG_RC:-}" ] && exit "$LACHESIS_BACKLOG_RC"
                 cat "$GH_FIXTURES/backlog.json" ;;
+  list_notes)   [ -n "${LACHESIS_NOTES_RC:-}" ] && exit "$LACHESIS_NOTES_RC"
+                cat "$GH_FIXTURES/notes.json" 2>/dev/null ;;
 esac
 STUB
     chmod +x "$T/bin/lachesis"
@@ -1375,6 +1378,99 @@ next_offers() {
 issue_json() {
     jq -n --argjson n "$1" --arg a "${2:-alexsiri7}" --argjson l "${3:-[]}" \
         '{number: $n, author: {login: $a}, labels: ($l | map({name: .})), title: "t", body: "b"}' > "$T/fixtures/labels-$1"
+}
+
+# ── handoff notes reach the next run (#435) ──────────────────────────────────
+
+# handoff_notes — two factory handoff notes on the issue (one naming another
+# issue, with a second line), a decision note and another agent's handoff.
+handoff_notes() {
+    jq -n '[{role: "factory", type: "handoff", text: "archon-ship run r1 ended without a pull request: Not done, see #12. Findings: /w/runs/r1/plan.md.\nVerdict: Not done: blocked on #12."},
+            {role: "factory", type: "decision", text: "Closed as a duplicate."},
+            {role: "agent", type: "handoff", text: "An agent stopped here."},
+            {role: "factory", type: "handoff", text: "archon-ship run r2 ended: it delivered a pull request. Findings: https://github.com/alexsiri7/testproj/pull/50."}]' \
+        > "$T/fixtures/notes.json"
+}
+
+@test "fire_ship hands the factory's handoff notes on the issue to the next run, on one line, naming no other issue" {
+    lachesis_on
+    handoff_notes
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 44; launched
+    grep -qx 'list_notes {"repo":"alexsiri7/testproj","issue":44}' "$LACHESIS_ARGV"
+    grep -qx -- '--input' "$T/nohup-argv"
+    target=$(grep '^target=' "$T/nohup-argv")
+    [[ "$target" == "target=fix #44 Earlier archon-ship runs on this issue left these handoff notes in Lachesis, oldest first"*": 1) archon-ship run r1 ended without a pull request: Not done, see 12. Findings: /w/runs/r1/plan.md.; 2) archon-ship run r2 ended: it delivered a pull request. Findings: https://github.com/alexsiri7/testproj/pull/50." ]]
+    [ "$(grep -o '#[0-9]*' <<<"$target")" = '#44' ]
+    [[ "$target" != *"Closed as a duplicate"* && "$target" != *"An agent stopped"* && "$target" != *"Verdict:"* ]]
+}
+
+@test "fire_ship's wrapper never looks like a live archon-ship run to the pgrep guards, even though handoff notes spell out the workflow name" {
+    lachesis_on
+    handoff_notes
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 44; launched
+    grep -qx -- '--input' "$T/nohup-argv"
+    # What ps/pgrep -fa sees is this wrapper's whole argv as one line; its own
+    # script text names the workflow only via the unexpanded "$SHIP_WF", but a
+    # handoff note can still echo the real name back verbatim (#435).
+    cmdline=$(tr '\n' ' ' < "$T/nohup-argv")
+    [[ "$cmdline" == *"archon-ship"* ]]
+    ! grep -qE 'archon workflow run archon-(ship-block|ship|fix-github-issue) ' <<<"$cmdline"
+}
+
+@test "fire_ship puts the handoff notes after a restated issue's restatement" {
+    lachesis_on
+    handoff_notes
+    echo '["bug","archon:auto-approved","archon:restated"]' > "$T/fixtures/labels-42"
+    mkdir -p "$T/restated"
+    jq -nc '{v:1, source:"sentry-app", type:"bug_report", codes:"H-SECRETS", sentry_issue:"7", site:"",
+             summary:"The app fails to connect to its database", error_class:"OperationalError",
+             frames:[], files:["app/db.py"], repro:""}' > "$T/restated/testproj-42.json"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 42; launched
+    grep -q '^target=Issue alexsiri7/testproj#42, restated\..*summary: The app fails to connect to its database.* Earlier archon-ship runs on this issue .*2) archon-ship run r2 ended' "$T/nohup-argv"
+}
+
+@test "fire_ship launches as before when the issue has no handoff notes, they cannot be read, or they would not fit" {
+    lachesis_on
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    for case in none unreadable too-long; do
+        rm -f "$T/nohup-argv"
+        case $case in
+            none) echo '[{"role":"factory","type":"decision","text":"Closed."}]' > "$T/fixtures/notes.json" ;;
+            unreadable) handoff_notes; export LACHESIS_NOTES_RC=2 ;;
+            too-long)
+                unset LACHESIS_NOTES_RC
+                jq -n --arg t "$(printf 'x%.0s' $(seq 1 3000))" \
+                    '[range(3) | {role: "factory", type: "handoff", text: $t}]' > "$T/fixtures/notes.json" ;;
+        esac
+        fire_ship testproj 44; launched
+        ! grep -q -- '--input' "$T/nohup-argv" || { echo "$case: launched with a target"; return 1; }
+        [ "$(tail -n 2 "$T/nohup-argv" | head -1)" = 44 ]
+    done
+    grep -q '#44 — could not read its Lachesis notes' "$LOGGED"
+    grep -q '#44 — its Lachesis handoff notes would make the target too long' "$LOGGED"
+}
+
+@test "fire_ship with pickup off reads no Lachesis notes" {
+    lachesis_on
+    # shellcheck disable=SC2034  # read by fire_ship
+    LACHESIS_PICKUP_ON=0
+    handoff_notes
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 44; launched
+    run ! grep -q -- '--input' "$T/nohup-argv"
+    [ ! -s "$LACHESIS_ARGV" ]
 }
 
 @test "lachesis: the issue next_issue offers for the repo is launched, labelled in-progress only" {

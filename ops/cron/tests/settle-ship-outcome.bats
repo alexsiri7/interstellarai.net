@@ -103,6 +103,7 @@ STUB
     # Lachesis unreachable unless a test stubs it: list_repos (#370) runs
     # pickup on or off, and must never reach Doppler or Lachesis.
     export LACHESIS_CALL_CMD="$T/no-such-lachesis"
+    export LACHESIS_STATE_DIR="$T/lachesis-state"
 }
 
 teardown() {
@@ -746,18 +747,25 @@ lachesis_on() {
 
 # lachesis_stub — a Lachesis that answers, pickup on or off. list_repos prints
 # the $LACHESIS_REPOS fixture (see lachesis_registers), or fails with
-# LACHESIS_LIST_RC.
+# LACHESIS_LIST_RC; LACHESIS_NOTE_RC fails add_note.
 lachesis_stub() {
     cat > "$T/bin/lachesis" <<'STUB'
 #!/usr/bin/env bash
 printf '%s %s\n' "$1" "${2:-}" >> "$LACHESIS_ARGV"
 [ "$1" = list_repos ] && { cat "$LACHESIS_REPOS" 2>/dev/null; exit "${LACHESIS_LIST_RC:-0}"; }
 [ "$1" = add_dependency ] && exit "${LACHESIS_DEPEND_RC:-0}"
+[ "$1" = add_note ] && exit "${LACHESIS_NOTE_RC:-${LACHESIS_RC:-0}}"
 exit "${LACHESIS_RC:-0}"
 STUB
     chmod +x "$T/bin/lachesis"
     export LACHESIS_CALL_CMD="$T/bin/lachesis" LACHESIS_ARGV="$T/lachesis-argv" LACHESIS_REPOS="$T/lachesis-repos"
     : > "$LACHESIS_ARGV"
+}
+
+# lachesis_asked — every Lachesis call but the run's handoff note (#435),
+# which pickup on records on every settled verdict.
+lachesis_asked() {
+    grep -v '^add_note .*"type":"handoff"' "$LACHESIS_ARGV" || true
 }
 
 # lachesis_registers <owner/repo>... — the repos list_repos lists.
@@ -791,7 +799,7 @@ lachesis_registers() {
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
     grep -q -- "issue close 9 --repo alexsiri7/testproj --duplicate-of 8 --comment" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "lachesis pickup on: a duplicate of a closed issue closes without a question (#259)" {
@@ -801,7 +809,7 @@ lachesis_registers() {
     run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 0 ]
     grep -q -- "issue close 9 --repo alexsiri7/testproj --reason not planned --comment" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "lachesis pickup on: a closed ref with no precedent reason asks, naming it" {
@@ -855,7 +863,7 @@ asked() { sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -r "$1"; }
         grep -q -- '^- `Impact:` what an attacker can actually do' "$GH_ARGV"
         grep -q -- "Handoff / Open questions section of its report" "$GH_ARGV"
         grep -q -- "the fix belongs in" "$GH_ARGV"
-        sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 9 and (.text | contains("lacked impact,likelihood,options"))'
+        sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 9 and (.text | contains("lacked impact,likelihood,options"))'
         [[ "$output" == *"#9 — security finding whose question lacks impact,likelihood,options: not asked"* ]]
     done
 }
@@ -1163,7 +1171,7 @@ assert_released() {
     assert_released 7
     [ "$(gh_calls 'archon:queued')" -eq 0 ]
     grep -q -- "Lachesis next_issue decides" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "blocked on an open PR by a trusted author parks as today" {
@@ -1695,7 +1703,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     grep -qx -- "<!-- archon-settle-act: close-completed -->" "$GH_ARGV"
     grep -q -- "--add-label archon:done" "$GH_ARGV"
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.repo == "alexsiri7/testproj" and .issue == 9 and .type == "decision"'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .repo == "alexsiri7/testproj" and .issue == 9'
 }
 
 @test "tiers: tier 1 No work owed closes as not planned" {
@@ -1718,7 +1726,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     assert_released 9
     grep -qx -- "<!-- archon-settle-act: depend-8 -->" "$GH_ARGV"
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 1 ]
+    [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 1 ]
 }
 
 @test "tiers: tier 1 other Not done releases to run again with the proceed marker" {
@@ -1809,7 +1817,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     [ "$status" -eq 0 ]
     grep -q -- "--add-label archon:skipped" "$GH_ARGV"
     [ "$(asked_default)" = "" ]
-    [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
+    [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 0 ]
 }
 
 @test "tiers: a tier-1 action whose marker comment cannot be posted is not taken: it asks with no default" {
@@ -1820,7 +1828,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     [ "$status" -eq 0 ]
     [[ "$output" == *"could not post the tier-1 proceed comment; asking instead"* ]]
     [ "$(grep -c -- '--remove-label archon:in-progress$' "$GH_ARGV")" -eq 0 ]
-    [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
+    [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 0 ]
     [ "$(asked_default)" = "" ]
     assert_parked 9
 }
@@ -1838,7 +1846,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
         [ "$status" -eq 1 ]
         [[ "$output" == *"could not release archon:in-progress"* ]]
         [[ "$output" != *"settled by tier-1 action"* ]]
-        [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
+        [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 0 ]
         [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
     done
 }
@@ -1865,7 +1873,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
         grep -q -- '--remove-label archon:in-progress$' "$GH_ARGV"
         [ "$(gh_calls 'issue comment')" -eq 0 ]
         [ "$(gh_calls 'archon:skipped')" -eq 0 ]
-        [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 1 ]
+        [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 1 ]
         [ "$(grep -c '^add_dependency' "$LACHESIS_ARGV")" -eq 0 ]
         [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
     done
@@ -1963,7 +1971,7 @@ BODY
     [ "$status" -eq 0 ]
     assert_factory_closed 1300 "--reason completed"
     grep -q -- "Reason: the alert resolved itself. Evidence: prod deployed the alert's SHA ${ALERT_SHA:0:10} successfully" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "reason: a deploy alert whose SHA is only live through a production deployment closes" {
@@ -2072,7 +2080,7 @@ LOG
     assert_factory_closed 399 "--reason not planned"
     grep -q -- "Closed as archon:done: matches closed precedent #242, #334" "$GH_ARGV"
     grep -q -- "Evidence: GitHub shows #242, #334 closed" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "reason: a false positive whose precedent is still open, or a blocker that is closed, does not close" {
@@ -2467,7 +2475,7 @@ LACHESIS_407_VERDICT='Not done: blocked on The maintainer (alexsiri7, OWNER) alr
     assert_factory_closed 407 "--reason not planned"
     grep -q -- "Reason: the owner already decided in this thread. Evidence: https://github.com/alexsiri7/testproj/issues/407#issuecomment-3" "$GH_ARGV"
     grep -q -- "^> Out of this repo's scope. Close it and point to interstellarai.net" "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "reason: an owner comment that declines to close, or a stranger's close, decides nothing" {
@@ -2515,7 +2523,7 @@ feedback_issue() {
     [ "$status" -eq 0 ]
     assert_factory_closed 399 "--reason not planned"
     grep -q -- 'Reason: feedback with no defect described. Evidence: the note reads "Great game, looking forward to updates". Thank you for the feedback!' "$GH_ARGV"
-    [ ! -s "$LACHESIS_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
 }
 
 @test "reason: the feedback note is echoed without mentions, refs, links or markup" {
@@ -2644,7 +2652,7 @@ assert_split() {
     [ "$(gh_calls 'dependencies/blocked_by')" -eq 0 ]
     assert_released 9
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 9 and (.text | contains("into #99, blocked on #246"))'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 9 and (.text | contains("into #99, blocked on #246"))'
 }
 
 @test "split with dependency, pickup off: records GitHub's native blocked_by link and re-queues the issue" {
@@ -2792,7 +2800,7 @@ assert_landed_here() {
     assert_released 259
     grep -q -- "Lachesis next_issue decides when it runs again" "$GH_ARGV"
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 259 and (.text | contains("Land #259 in alexsiri7/testproj"))'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 259 and (.text | contains("Land #259 in alexsiri7/testproj"))'
 }
 
 @test "local-landing choice, pickup off: re-queued with the decision as direction" {
@@ -2875,7 +2883,7 @@ assert_landed_here() {
     grep -qx -- "<!-- archon-settle-plan-split -->" "$GH_ARGV"
     assert_released 9
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 9 and (.text | contains("waits on another open issue"))'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 9 and (.text | contains("waits on another open issue"))'
     [[ "$output" == *"#9 — a part waits on another issue; released to run again for triage to split it"* ]]
 }
 
@@ -3096,7 +3104,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
     grep -qx -- "<!-- archon-tracked-from: alexsiri7/testproj#477 -->" "$GH_ARGV"
     [ "$(gh_calls 'archon-split-from')" -eq 0 ]
     grep -qx -- "list_repos {}" "$LACHESIS_ARGV"
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#99"))'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#99"))'
 }
 
 # qualify_bare_refs must not mistake a hex colour ("#333 background",
@@ -3141,7 +3149,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         grep -q -- "merged alexsiri7/testproj#327 and alexsiri7/testproj#333" "$GH_ARGV"
         grep -q -- "Issue alexsiri7/testproj#315 is BLOCKED" "$GH_ARGV"
     done
-    [ "$(grep -c '^add_note' "$LACHESIS_ARGV")" -eq 0 ]
+    [ "$(grep -c '^add_note .*"type":"decision"' "$LACHESIS_ARGV")" -eq 0 ]
 }
 
 @test "fix elsewhere: an open issue there already tracking it is linked, not filed again" {
@@ -3168,7 +3176,7 @@ assert_tracked_elsewhere() {  # <issue> <target#N>
         # The Lachesis audit note fires on the linked path too, not only the
         # filed path (R4).
         sed -n 's/^add_note //p' "$LACHESIS_ARGV" \
-            | jq -e --arg want "$want" '.issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#" + $want))'
+            | jq -e --arg want "$want" 'select(.type == "decision") | .issue == 477 and (.text | contains("tracked in alexsiri7/interstellarai.net#" + $want))'
     done
 }
 
@@ -3276,7 +3284,7 @@ LOG
     grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
     [ "$(gh_calls 'factory-closed')" -eq 0 ]
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
-    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 506 and (.text | contains("Accepted MEDIUM security finding #506 as a documented risk"))'
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e 'select(.type == "decision") | .issue == 506 and (.text | contains("Accepted MEDIUM security finding #506 as a documented risk"))'
     [[ "$output" == *"#506 — accepted as a documented risk"* ]]
 }
 
@@ -4082,4 +4090,136 @@ v18_db_node() {
     [ "$status" -eq 1 ]
     [ "$(gh_calls 'issue close')" -eq 0 ]
     [ "$(gh_calls 'issue edit')" -eq 0 ]
+}
+
+# ── the run's handoff note (#435) ────────────────────────────────────────────
+
+# handoffs — the handoff notes recorded, one JSON object per line.
+handoffs() {
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -c 'select(.type == "handoff")'
+}
+
+@test "handoff: a no-PR verdict leaves one handoff note pointing at its report, its first line free of other issues' refs" {
+    lachesis_on
+    printf 'No delivery needed: nothing to do here, as #8 shows.\nReport: /x/runs/r1/triage.md\n' > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(handoffs | wc -l)" -eq 1 ]
+    handoffs | jq -e '.repo == "alexsiri7/testproj" and .issue == 9 and .role == "factory"'
+    first=$(handoffs | jq -r '.text | split("\n")[0]')
+    [[ "$first" == *"No delivery needed"*"/x/runs/r1/triage.md"* ]]
+    [[ "$first" != *"#"* ]]
+    handoffs | jq -e '.text | contains("as #8 shows")'
+}
+
+@test "handoff: a v0.18 stop with no report names its run and its run log" {
+    lachesis_on
+    v18_log no_action 'Already fixed upstream.'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(handoffs | wc -l)" -eq 1 ]
+    handoffs | jq -e --arg run "$V18_RUN" --arg log "$RUN_LOG" \
+        '.issue == 7 and (.text | split("\n")[0] | contains($run) and contains("run log " + $log))'
+}
+
+@test "handoff: a note Lachesis does not record changes nothing else the settle does" {
+    lachesis_on
+    for scenario in park delivered unread; do
+        case $scenario in
+            park) echo 'No delivery needed: nothing to do here.' > "$RUN_LOG" ;;
+            delivered) echo '{"delivered":true,"pr_url":"https://github.com/alexsiri7/testproj/pull/12","summary":"Opened it."}' > "$RUN_LOG" ;;
+            unread) v18_log frobnicated 'Something new happened.' ;;
+        esac
+        rm -rf "$LACHESIS_STATE_DIR"; : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        LACHESIS_NOTE_RC=2 run "$SCRIPT" testproj 9 "$RUN_LOG"
+        failed_status=$status failed_output=$output
+        cp "$GH_ARGV" "$T/gh-argv-failed"
+        [ "$(handoffs | wc -l)" -eq 1 ]
+
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq "$failed_status" ] || { echo "$scenario: status $failed_status, not $status"; return 1; }
+        diff "$T/gh-argv-failed" "$GH_ARGV"
+        [[ "$failed_output" == *"could not record the handoff note"* ]]
+        [[ "$output" != *"could not record the handoff note"* ]]
+        [ "$(handoffs | wc -l)" -eq 1 ]
+    done
+}
+
+@test "handoff: a run settled twice, by its wrapper and by unstick_stale, leaves one note" {
+    lachesis_on
+    echo 'No delivery needed: nothing to do here.' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    run "$SCRIPT" testproj 9 "$T/../${T##*/}/run.log"
+    [ "$status" -eq 0 ]
+    [ "$(handoffs | wc -l)" -eq 1 ]
+    # Another run on the issue leaves its own.
+    cp "$RUN_LOG" "$T/run2.log"
+    run "$SCRIPT" testproj 9 "$T/run2.log"
+    [ "$(handoffs | wc -l)" -eq 2 ]
+}
+
+@test "handoff: a delivered PR still settles nothing on GitHub, and its note gives the PR" {
+    lachesis_on
+    echo '{"delivered":true,"pr_url":"https://github.com/alexsiri7/testproj/pull/12","reason":"delivered","summary":"Opened it."}' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+    [ -z "$(lachesis_asked)" ]
+    handoffs | jq -e '.issue == 9 and (.text | contains("delivered a pull request. Findings: https://github.com/alexsiri7/testproj/pull/12."))'
+
+    # The v0.11 shape names its PR only in the summary.
+    rm -rf "$LACHESIS_STATE_DIR"; : > "$LACHESIS_ARGV"
+    echo '{"delivered":false,"summary":"Draft at https://github.com/alexsiri7/testproj/pull/13 awaits CI."}' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 1 ]
+    [ ! -s "$GH_ARGV" ]
+    handoffs | jq -e '.text | contains("did not finish (reason: none given). Findings: https://github.com/alexsiri7/testproj/pull/13.")'
+}
+
+@test "handoff: a result settle cannot read leaves a note pointing at the run log" {
+    lachesis_on
+    v18_log frobnicated 'Something new happened.'
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    handoffs | jq -e --arg log "$RUN_LOG" \
+        '.issue == 7 and (.text | split("\n") | (.[0] | contains("could not read. Findings: run log " + $log)) and (.[1] | contains("frobnicated")))'
+}
+
+@test "handoff: a run that ended with no verdict (crash, rate limit) leaves none" {
+    lachesis_on
+    {
+        echo "[workflow] Transcript: /x/workspaces/alexsiri7/testproj/logs/$V18_RUN.jsonl"
+        echo "[triage__triage] Failed (rate_limit): You have hit your weekly limit"
+        echo "Error: DAG workflow 'archon-ship' failed"
+    } > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    [ ! -s "$LACHESIS_ARGV" ]
+}
+
+@test "handoff: none with pickup off, nor under --recheck" {
+    lachesis_stub
+    echo 'No delivery needed: nothing to do here.' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    echo '{"delivered":true,"pr_url":"https://github.com/alexsiri7/testproj/pull/12","summary":"Opened it."}' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 1 ]
+    run ! grep -q '^add_note' "$LACHESIS_ARGV"
+
+    lachesis_on
+    echo 'No delivery needed: nothing to do here.' > "$RUN_LOG"
+    run "$SCRIPT" --recheck testproj 9 "$RUN_LOG"
+    [ "$status" -eq 1 ]
+    run ! grep -q '^add_note' "$LACHESIS_ARGV"
 }

@@ -116,6 +116,15 @@
 # must change), still go to the owner, and it is never closed on the spec it
 # cites, which would skip the record.
 #
+# With Lachesis pickup on, a run that ends on a verdict, a pull request (or a
+# delivery that did not finish) or a result settle cannot read also leaves one
+# Lachesis handoff note on its issue (#435), once per run however often it is
+# settled, and never under --recheck: its first line says how the run ended and
+# where its findings are (the report, the PR, the run log), and issue-pickup's
+# fire_ship hands those first lines to the next run on the issue. A crash or a
+# placeholder verdict leaves none. A note that cannot be recorded is logged and
+# changes nothing else here.
+#
 # Exit 0 when a verdict was found and recorded, 1 when the log carries none
 # (crash, rate limit, delivered PR) so the caller keeps its existing handling.
 # A verdict whose reason is a placeholder (lib/ship-verdict.sh, #209) counts as
@@ -195,6 +204,42 @@ if [ "$recheck" = 0 ]; then
       || result_unread="${SHIP_UNREAD_RESULT}: the run completed, but its log carries no result line and the run DB has none for run ${run_id:-(no run id in the log)}."
   fi
 fi
+
+run_key=${run_id:-${run_log##*/}}
+run_log_path=$(realpath -- "$run_log" 2>/dev/null) || run_log_path=$run_log
+
+# settle_handoff <text> — the run's handoff note (#435, lachesis_handoff),
+# keyed on run_key. Always true: a note Lachesis does not record must never
+# change how the run is settled.
+settle_handoff() {
+  [ "$recheck" = 1 ] && return 0
+  # shellcheck source=lib/lachesis.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
+  lachesis_pickup_enabled || return 0
+  lachesis_handoff "$project" "$issue" "$run_key" "$1" \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the handoff note in Lachesis"
+  return 0
+}
+
+# delivery_handoff — the handoff note for a result that is a pull request, or
+# a delivery that did not finish: the PR is where its findings are (the v0.11
+# shape names it only in the summary), else the run's artifacts, else its log.
+delivery_handoff() {
+  local delivered reason findings
+  delivered=$(jq -r '.delivered' <<<"$outcome_json")
+  reason=$(jq -r '.reason // "" | tostring' <<<"$outcome_json")
+  findings=$(jq -r '(.pr_url // "" | tostring) as $u
+    | if $u != "" then $u
+      else [(.summary // "" | tostring) | match("https://github\\.com/[^/\\s]+/[^/\\s]+/pull/[0-9]+").string][0] // ""
+      end' <<<"$outcome_json")
+  [ -n "$findings" ] || findings=$(ship_run_report_dir "$run_log") || findings="run log $run_log_path"
+  if [ "$delivered" = true ]; then
+    settle_handoff "archon-ship run $run_key ended: it delivered a pull request. Findings: $findings."
+  else
+    settle_handoff "archon-ship run $run_key ended: a delivery that did not finish (reason: ${reason:-none given}). Findings: $findings."
+  fi
+}
+
 if [ -n "$outcome_json" ]; then
   outcome_text=$(mktemp) || exit 1
   trap 'rm -f "$outcome_text"' EXIT
@@ -206,7 +251,7 @@ if [ -n "$outcome_json" ]; then
   ship_verdict_line "$outcome_json" "$ship_decision" "$ship_questions" \
     "$(ship_run_report_dir "$run_log")" > "$outcome_text"
   case $? in
-    1) exit 1 ;;
+    1) delivery_handoff; exit 1 ;;
     2) result_unread=$(cat "$outcome_text") ;;
   esac
 fi
@@ -227,6 +272,7 @@ park_unread_result() {
   local why="$1" rerun="Read the run log, then close the issue, or remove the label and add archon:queued to run it again."
   # shellcheck source=lib/lachesis.sh
   source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
+  settle_handoff "archon-ship run $run_key ended with a result settle could not read. Findings: run log $run_log_path."$'\n'"${why:0:600}"
   if lachesis_pickup_enabled; then
     if ! lachesis_ask "$project" "$issue" \
         "archon-ship finished on #$issue, but the factory could not read the run's result, so it does not know whether anything is owed. Read the run log, then close the issue or answer this question to let the factory run it again." \
@@ -260,6 +306,12 @@ if verdict_is_placeholder "$verdict"; then
     || echo "$(date -Is) [issue-pickup] $project: #$issue — placeholder verdict (${verdict:0:120}), not settled: left archon:in-progress for unstick_stale (#209). Run log: ${run_log}"
   exit 1
 fi
+# The verdict, past its first line but not past the report path or the park.
+verdict_block=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && /^(Report: |Parked as archon:skipped)/{exit} p' "$outcome_text")
+# The run's report, the "Report: " line after the verdict.
+verdict_report=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && sub(/^Report: /, "") {print; exit}' "$outcome_text")
+[[ "$verdict" =~ $VERDICT_RE ]]
+settle_handoff "archon-ship run $run_key ended without a pull request: ${BASH_REMATCH[1]}. Findings: ${verdict_report:-run log $run_log_path}."$'\n'"Verdict: ${verdict_block:0:600}"
 
 # Closes the issue as archon:done and exits; returns 1 if the close failed.
 # A tier-1 close (settle_act) sets act_marker, carried in the close comment,
@@ -427,8 +479,6 @@ if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/
 fi
 closed_refs=""
 sub_open=""
-# The verdict, past its first line but not past the report path or the park.
-verdict_block=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && /^(Report: |Parked as archon:skipped)/{exit} p' "$outcome_text")
 # A character not valid in a repo slug: what excludes "owner/repo#N" from
 # counting as a bare, same-repo "#N" below and in qualify_bare_refs (#370),
 # so the two can never drift apart on where that boundary falls.
@@ -1428,12 +1478,10 @@ if lachesis_pickup_enabled; then
   fi
 fi
 
-# run_report — prints the path of the run's report, the "Report: " line
-# after the verdict, and is false when there is none or it cannot be read.
+# run_report — prints the path of the run's report, and is false when there
+# is none or it cannot be read.
 run_report() {
-  local report
-  report=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && sub(/^Report: /, "") {print; exit}' "$outcome_text")
-  [ -n "$report" ] && [ -r "$report" ] && echo "$report"
+  [ -n "$verdict_report" ] && [ -r "$verdict_report" ] && echo "$verdict_report"
 }
 
 # report_handoff <report> — prints the owner-question section of the run's
