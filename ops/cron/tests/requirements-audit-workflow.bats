@@ -190,6 +190,30 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     [ "$(jq -n --arg s "$instance" --arg r "$regex" '$s | test($r)')" = true ]
 }
 
+# The app/<slug> <-> <slug>[bot] identity fold trust_canon_login (lib/trust.sh)
+# owns is re-described in English for this node's prompt, which cannot call
+# the bash function (review #447 R1) — unlike the title-prefix and
+# comment-literal pairs above, nothing tied the two descriptions together.
+# This reads trust_canon_login's two steps (lowercase; then strip the app/
+# prefix and append [bot]) out of lib/trust.sh in their actual order and
+# asserts the prompt still names both operations in that same order, instead
+# of hand-typing the fold's description a second time.
+@test "the group-undocumented node's app/<slug> normalization instructions agree with lib/trust.sh's trust_canon_login" {
+    local trust_fn
+    trust_fn=$(awk '/^trust_canon_login\(\) \{/,/^}/' "$BATS_TEST_DIRNAME/../lib/trust.sh")
+    [ -n "$trust_fn" ]
+    local lower_line strip_line
+    lower_line=$(grep -nF '${1,,}' <<<"$trust_fn" | head -1 | cut -d: -f1)
+    strip_line=$(grep -nF 'app/*' <<<"$trust_fn" | head -1 | cut -d: -f1)
+    [ -n "$lower_line" ] && [ -n "$strip_line" ]
+    [ "$lower_line" -lt "$strip_line" ]
+
+    local prose
+    prose=$(node_block group-undocumented | tr '\n' ' ' | tr -s ' ')
+    grep -qF 'trust_canon_login' <<<"$prose"
+    [[ "$prose" == *"lowercase, then strip the \`app/\` prefix and add \`[bot]\`"* ]]
+}
+
 @test "every node that closes an issue marks its comment with the marker the morning pass reads" {
     local marker
     marker=$(sed -n "s/^REQUIREMENTS_AUDIT_SETTLED_MARKER='\(.*\)'$/\1/p" "$MORNING_PASS")

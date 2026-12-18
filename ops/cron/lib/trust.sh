@@ -69,6 +69,16 @@ trust_canon_login() {
   printf '%s' "$l"
 }
 
+# _TRUST_CANON_LOGIN_JQ — trust_canon_login's fold as a jq function, for a jq
+# program that needs the same app/<slug> <-> <slug>[bot] identity (e.g.
+# sweep-audits.sh's grouped-issue comment match) instead of retyping it.
+# Interpolate ahead of the program that calls `trust_canon_login`, the same
+# way _TRUST_SOURCE_JQ below is used.
+# shellcheck disable=SC2016  # jq program, not shell
+_TRUST_CANON_LOGIN_JQ='
+  def trust_canon_login:
+    ascii_downcase | if startswith("app/") then ltrimstr("app/") + "[bot]" else . end;'
+
 # trust_is_dependabot <login> — true when the login is dependabot's, however
 # GitHub spells it.
 trust_is_dependabot() {
