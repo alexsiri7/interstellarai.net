@@ -968,7 +968,13 @@ fire_ship() {
   # project travel in the environment so no path substring can match another
   # project's anchor.
   # The workflow name rides in the environment too (lib/ship-workflow.sh), so
-  # the wrapper's own command line stays free of it.
+  # this wrapper's own script text never spells it out. A target's handoff
+  # notes (#435) can still echo the name back, verbatim, from an earlier
+  # run's own note ("archon-ship run ... ended"); that is harmless because
+  # the guards above match only the adjacent phrase "archon workflow run
+  # archon-<name>", never the name alone, and that phrase never appears in
+  # this wrapper's own script (see the pgrep-guard test in
+  # tests/issue-pickup-cron.bats).
   # A target (a restatement, handoff notes) rides as the arguments after the
   # log path, on one line: it names only this issue's "#N" (screening and
   # lachesis_handoff_lines strip every other "#"), so the guards' "#<issue>"

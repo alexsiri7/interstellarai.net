@@ -1407,6 +1407,22 @@ handoff_notes() {
     [[ "$target" != *"Closed as a duplicate"* && "$target" != *"An agent stopped"* && "$target" != *"Verdict:"* ]]
 }
 
+@test "fire_ship's wrapper never looks like a live archon-ship run to the pgrep guards, even though handoff notes spell out the workflow name" {
+    lachesis_on
+    handoff_notes
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 44; launched
+    grep -qx -- '--input' "$T/nohup-argv"
+    # What ps/pgrep -fa sees is this wrapper's whole argv as one line; its own
+    # script text names the workflow only via the unexpanded "$SHIP_WF", but a
+    # handoff note can still echo the real name back verbatim (#435).
+    cmdline=$(tr '\n' ' ' < "$T/nohup-argv")
+    [[ "$cmdline" == *"archon-ship"* ]]
+    ! grep -qE 'archon workflow run archon-(ship-block|ship|fix-github-issue) ' <<<"$cmdline"
+}
+
 @test "fire_ship puts the handoff notes after a restated issue's restatement" {
     lachesis_on
     handoff_notes
