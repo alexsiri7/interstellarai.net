@@ -543,12 +543,12 @@ setting: …; merged: …` verdict, the grammar in `.archon/sdlc/policy/triage.m
 when the setting names no secret, every PR it names is merged and the morning pass's
 latest record of it on the issue, posted from the owner's own account in the form
 `prompts/morning-pass.md` gives, shows that value at every startup it covers; the close
-quotes the record's log lines). Precedent, spec and feedback closes are vetoed on a tier-3 outcome, on a
-verdict that leaves a spec decision to the owner, on a split, a plan-level split stop,
-a stop on where to land the change (#270, below), a stop saying the fix belongs in
-another repository (#370, below), or a MEDIUM/LOW security finding accepted as a
-documented risk (#377, below) or a LOW one whose main fix merged (#427, below), and on
-a `Not done: blocked on` verdict whose blocker only the owner can clear
+quotes the record's log lines). Precedent, spec and feedback closes are vetoed on a
+tier-3 outcome, on a verdict that leaves a spec decision to the owner, on a split, a
+plan-level split stop, a stop on where to land the change (#270, below), a stop saying
+the fix belongs in another repository (#370, below), a MEDIUM/LOW security finding
+accepted as a documented risk (#377, below) or a LOW one whose main fix merged (#427,
+below), and on a `Not done: blocked on` verdict whose blocker only the owner can clear
 (`owner_only_blocker`, #320, above): closing it is itself a call the factory would make
 with no question asked. Every close
 settle makes carries the label `factory-closed` (created on first use) and a comment
