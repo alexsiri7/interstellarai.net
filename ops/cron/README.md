@@ -119,13 +119,16 @@ Since #425 (SEC-22, alexsiri7/kith#96: the Kith dumps hold player email addresse
 
 **Install** `age` on the host once: `sudo apt-get install -y age` (`age` and `age-keygen` land in `/usr/bin`, which cron's PATH has). Until it is installed and the key exists, every backup run fails loud (exit 1, ntfy) and keeps its verified backups locally; nothing is uploaded.
 
-**Create the key, once,** from the owner's logged-in Doppler CLI (the service token is read-only). `age-keygen` writes the identity to stdout, which goes only into the pipe, and the public key to stderr; the guard refuses to replace an existing key:
+**Create the key, once,** from the owner's logged-in Doppler CLI (the service token is read-only). `age-keygen` writes the identity to stdout, which goes only into the pipe, and the public key to stderr; the guard refuses to replace an existing key, and a check that fails for any reason other than Doppler's own "not found" is fatal rather than falling through to creating one (a transient Doppler failure must never be mistaken for "no key yet"):
 
 ```bash
-if doppler secrets get BACKUP_AGE_IDENTITY --plain --project factory --config prd >/dev/null 2>&1; then
+if err=$(doppler secrets get BACKUP_AGE_IDENTITY --plain --project factory --config prd 2>&1 1>/dev/null); then
   echo "BACKUP_AGE_IDENTITY already exists — not replacing it"
-else
+elif [[ "$err" == *"Could not find requested secret"* ]]; then
   age-keygen | doppler secrets set BACKUP_AGE_IDENTITY --project factory --config prd >/dev/null
+else
+  echo "$err" >&2
+  exit 1
 fi
 ```
 
