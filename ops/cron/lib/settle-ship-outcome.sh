@@ -116,6 +116,15 @@
 # must change), still go to the owner, and it is never closed on the spec it
 # cites, which would skip the record.
 #
+# A security finding that waits only on a production setting's value closes
+# with the reasons above, pickup on or off and on any tier (#455), when triage
+# says so in the fixed grammar FC_SETTING_RE (lib/factory-close.sh), the
+# setting is no secret, every PR it names is merged, and the morning pass's
+# latest record of that setting on the issue, posted from the owner's own
+# account in its fixed form, shows the value the finding needs at every
+# startup it covers. A record from anyone else, startups that disagree, or
+# another value asks the owner as before.
+#
 # With Lachesis pickup on, a run that ends on a verdict, a pull request (or a
 # delivery that did not finish) or a result settle cannot read also leaves one
 # Lachesis handoff note on its issue (#435), once per run however often it is
@@ -852,6 +861,31 @@ scope_stop && owner_only_blocker "$blocker_text" && owner_blocked=1
   && severity_owner_secret_sentence "$verdict_block" && tier=3
 accept_risk=0
 [ "$health_filed" = 0 ] && [ "$tier" != 3 ] && accept_risk_stop && accept_risk=1
+
+# settle_setting_read <setting> <value> <#PR, #PR> — closes the issue when the
+# setting is no secret, every PR named is merged, and the morning pass's
+# record shows the value (fc_setting_reading). Otherwise logs why (not under
+# --recheck, which runs every tick) and returns.
+settle_setting_read() {
+  local setting="$1" want="$2" prs="$3" pr merged=() why
+  if grep -qiE "$FC_SECRET_SETTING_RE" <<<"$setting"; then
+    why="\`$setting\` names a secret"
+  else
+    while read -r pr; do
+      [ "$(gh api "repos/$repo/issues/$pr" --jq '.pull_request.merged_at // empty' 2>/dev/null)" ] \
+        || { why="#$pr is not a merged pull request"; break; }
+      merged+=("#$pr")
+    done < <(grep -oE '[0-9]+' <<<"$prs")
+    if [ -z "${why:-}" ] && why=$(fc_setting_reading "$repo" "$issue" "$setting" "$want"); then
+      close_detail="Reason: a production setting the morning pass read in the app's own startup logs is the value this finding needs, and its changes are merged (${merged[*]}) (#455). Evidence: ${why}"
+      close_as_done "the production setting $setting is confirmed as $want" --reason completed
+      close_detail=""
+      why="the close failed"
+    fi
+  fi
+  [ "$recheck" = 1 ] \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — production setting $setting not taken as confirmed: ${why}; left to the owner"
+}
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -889,6 +923,15 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
 > ${fc_dec#*$'\t'}"
     close_as_done "the owner already decided to close it" --reason "not planned"
     close_detail=""
+  fi
+
+  # setting-read: a security finding that waits only on a production setting's
+  # value the morning pass recorded from the app's startup logs (#455). It
+  # stands in for the owner's answer, so like owner-decided it is taken on
+  # any tier; anything short of the whole rule asks the owner as before.
+  if [ "$health_filed" = 0 ] && security_finding "$issue_labels" "$title" \
+      && [[ "$verdict_block" =~ $FC_SETTING_RE ]]; then
+    settle_setting_read "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   fi
 
   fc_cue_precedent=0

@@ -4223,3 +4223,154 @@ handoffs() {
     [ "$status" -eq 1 ]
     run ! grep -q '^add_note' "$LACHESIS_ARGV"
 }
+
+# ── A production setting the morning pass read in the startup logs (#455) ────
+
+# musenmingle #505: the finding waited only on whether TRUSTED_PROXY_COUNT is
+# 1 in production, which the morning pass of 2026-12-17 read in the app's own
+# startup logs; its code change (#510 here) was merged.
+setting_issue() {
+    printf 'Not done: blocked on a confirmed production setting: `%s` = `1`; merged: #510\nReport: /x/triage.md\n' \
+        "${1:-TRUSTED_PROXY_COUNT}" > "$RUN_LOG"
+    fixture title-505 '[Security] Rate limits key on a client-supplied X-Forwarded-For hop'
+    fixture labels-505 "$(printf 'security\narchon:in-progress')"
+    ref 510 merged-pr
+}
+
+# setting_record <login> <association> <startups> <value at each startup...> —
+# the issue's comments: an older owner comment, then the morning pass's record,
+# whose Value line is the first startup's.
+setting_record() {
+    local login="$1" assoc="$2" count="$3" value="$4" v day=14 lines=""
+    shift 3
+    for v in "$@"; do
+        day=$((day + 1))
+        lines+="- 2026-12-${day} 08:01 value \`$v\`: [info] musenmingle starting, TRUSTED_PROXY_COUNT=$v"$'\n'
+    done
+    jq -n --arg login "$login" --arg assoc "$assoc" --arg value "$value" \
+        --arg rec "Production setting read in the app's startup logs (morning pass, 2026-12-17)
+
+Setting: \`TRUSTED_PROXY_COUNT\`
+Value: \`$value\`
+Startups: $count, 2026-12-15 to 2026-12-${day}
+${lines}
+<!-- morning-pass:production-setting -->
+<!-- lachesis:automated -->" '[
+      {user: {login: "alexsiri7"}, author_association: "OWNER", html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-1",
+       body: "Is TRUSTED_PROXY_COUNT 1 in production?"},
+      {user: {login: $login}, author_association: $assoc, html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-2",
+       body: $rec}
+    ]' > "$T/fixtures/comments-json-505"
+}
+
+@test "setting read: the morning pass's record of the needed value closes the finding, quoting it, asking nothing" {
+    lachesis_on
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "its changes are merged (#510)" "$GH_ARGV"
+    grep -q -- "at all 3 startups from 2026-12-15 to 2026-12-17 (https://github.com/alexsiri7/testproj/issues/505#issuecomment-2)" "$GH_ARGV"
+    [ "$(grep -c -- '^> 2026-12-1[5-7] 08:01 value `1`: \[info\] musenmingle starting, TRUSTED_PROXY_COUNT=1$' "$GH_ARGV")" -eq 3 ]
+    [ -z "$(lachesis_asked)" ]
+}
+
+@test "setting read: a parked verdict closes under --recheck once the record is on the issue" {
+    setting_issue
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" --recheck testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 505 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
+    grep -q -- "--remove-label archon:skipped --add-label archon:done" "$GH_ARGV"
+}
+
+@test "setting read: the same record from another account, or none, asks the owner" {
+    lachesis_on
+    setting_issue
+    setting_record someone-else NONE 3 1 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [[ "$output" == *"no morning-pass record of \`TRUSTED_PROXY_COUNT\` is on the issue"* ]]
+
+    # The owner's login without OWNER association is not the owner either.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 NONE 3 1 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+
+    : > "$GH_ARGV"
+    rm "$T/fixtures/comments-json-505"
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+}
+
+@test "setting read: startups that disagree, or another value than the finding needs, ask the owner" {
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 2 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"disagree on the value"* ]]
+
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 2 2 2
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"reads \`2\`, not the \`1\` the finding needs"* ]]
+}
+
+@test "setting read: each missing condition asks the owner" {
+    # A record whose startup count does not match its startup lines.
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"is not in the morning pass's form"* ]]
+
+    # The finding's change is not merged.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 1 1
+    ref 510 pr
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"#510 is not a merged pull request"* ]]
+
+    # The setting is a secret: its record is never even read.
+    : > "$GH_ARGV"
+    setting_issue SESSION_SECRET
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [ "$(gh_calls '/comments')" -eq 0 ]
+
+    # Not a security finding.
+    : > "$GH_ARGV"
+    setting_issue
+    fixture title-505 'Rate limits key on the wrong hop'
+    fixture labels-505 'archon:in-progress'
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+}
+
+@test "setting read: the morning pass's prompt gives the record form settle reads" {
+    source "$(dirname "$SCRIPT")/factory-close.sh"
+    prompt="$(dirname "$SCRIPT")/../prompts/morning-pass.md"
+    grep -qF -- "$FC_SETTING_HEAD<today, YYYY-MM-DD>)" "$prompt"
+    grep -qxF -- "$FC_SETTING_MARKER" "$prompt"
+    grep -qxF -- 'Setting: `<SETTING>`' "$prompt"
+    grep -qxF -- 'Value: `<the value>`' "$prompt"
+    grep -qE -- '^Startups: <[^>]+>, <[^>]+> to <[^>]+>$' "$prompt"
+    grep -qE -- '^- <YYYY-MM-DD HH:MM> value `<[^>]+>`: <[^>]+>$' "$prompt"
+}
