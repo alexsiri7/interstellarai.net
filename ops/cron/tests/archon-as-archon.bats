@@ -543,7 +543,8 @@ build_dir() {
 
 @test "worktree-trim drops the build dir of a worktree whose pull request is closed, keeps one whose run has no PR or an open one" {
     echo testproj > "$T/projects"
-    mkdir -p "$T/home/repos/testproj/.git"
+    git init -q "$T/home/repos/testproj"
+    git -C "$T/home/repos/testproj" remote add origin https://github.com/alexsiri7/testproj.git
     wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon"
     mkdir -p "$wt/task-archon-ship-merged/src" "$wt/task-archon-ship-running/src" "$wt/task-archon-ship-reopened/src"
     touch "$wt/task-archon-ship-merged/src/lib.rs" "$wt/task-archon-ship-running/src/lib.rs" "$wt/task-archon-ship-reopened/src/lib.rs"
@@ -627,8 +628,9 @@ STUB
     printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh-calls" > "$T/home/.local/bin/gh"; chmod +x "$T/home/.local/bin/gh"
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
-    grep -q '^pr list --repo Alex-Siri-ltd/filmduel ' "$T/gh-calls"
-    [ "$(wc -l < "$T/gh-calls")" -eq 1 ]
+    grep -q '^pr list --repo Alex-Siri-ltd/filmduel --state open ' "$T/gh-calls"
+    grep -q '^pr list --repo alexsiri7/filmduel --state all ' "$T/gh-calls"
+    [ "$(wc -l < "$T/gh-calls")" -eq 2 ]
     [ ! -e "$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1" ]
     [ -d "$T/home/.archon/workspaces/alexsiri7/reli/worktrees/archon/task-archon-ship-1" ]
     [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
@@ -663,7 +665,12 @@ STUB
     rm "$T/listing-fails"
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
-    [[ "$output" != *"failed for filmduel"* && "$output" != *ghs_apptoken* ]]
+    # The closed-PR listing (gh pr list --state all) goes through the plain
+    # PAT path, not the App fallback app_open_pr_heads uses, so it still fails
+    # for a moved repo; the build dirs it would have named just fall to the
+    # idle-6h rule instead. Only the open listing, which the App does reach,
+    # must not fail.
+    [[ "$output" != *"gh pr list failed for filmduel"* && "$output" != *ghs_apptoken* ]]
     [ ! -e "$wt/task-archon-ship-1" ]
     [ -d "$wt/task-archon-ship-2" ] && [ -d "$wt/task-archon-ship-3" ]
 }
