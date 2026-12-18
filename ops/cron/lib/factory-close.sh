@@ -186,6 +186,17 @@ fc_alert_resolved() {
   esac
 }
 
+# fc_owner_latest <repo> <issue> <jq condition on a comment> — echoes the
+# repository owner's latest own comment (owner login, OWNER association) on
+# the issue that meets the condition, as a JSON [url, body] pair; empty when
+# there is none, false when the comments could not be read.
+fc_owner_latest() {
+  local owner="${1%%/*}"
+  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
+  jqf+=" | select($3) | [.html_url // \"\", .body] | @json"
+  gh api --paginate "repos/$1/issues/$2/comments" --jq "$jqf" 2>/dev/null | tail -n 1
+}
+
 # fc_owner_decision <repo> <issue> — echoes "<url><TAB><quote>" for the
 # owner's latest own comment on the issue when it says to close it. Every
 # factory comment is posted under the owner's token, so login and association
@@ -194,11 +205,9 @@ fc_alert_resolved() {
 # A latest own comment that does not say close (or says not to) decides
 # nothing, even when an older one did.
 fc_owner_decision() {
-  local repo="$1" issue="$2" owner="${1%%/*}" last url text
-  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
-  jqf+=" | select((.body // \"\") | (contains(\"<!-- lachesis:automated -->\") or contains(\"<!-- archon\")) | not)"
-  jqf+=" | [.html_url // \"\", .body] | @json"
-  last=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq "$jqf" 2>/dev/null | tail -n 1) || return 1
+  local last url text
+  last=$(fc_owner_latest "$1" "$2" \
+    '(.body // "") | (contains("<!-- lachesis:automated -->") or contains("<!-- archon")) | not') || return 1
   [ -n "$last" ] || return 1
   url=$(jq -r '.[0]' <<<"$last" 2>/dev/null) text=$(jq -r '.[1]' <<<"$last" 2>/dev/null) || return 1
   grep -qiE "$FC_CLOSE_INTENT_RE" <<<"$text" || return 1
@@ -232,17 +241,15 @@ FC_SETTING_MARKER='<!-- morning-pass:production-setting -->'
 # FC_SETTING_HEAD, which no settle or park comment does.
 # shellcheck disable=SC2016  # the backticks are the record's markdown
 fc_setting_reading() {
-  local repo="$1" issue="$2" setting="$3" want="$4" owner="${1%%/*}" last url rec
-  local value count first lastd lines n values
-  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
-  jqf+=" | select((.body // \"\") | gsub(\"\\r\"; \"\") | startswith(\"$FC_SETTING_HEAD\")"
-  jqf+=" and contains(\"$FC_SETTING_MARKER\") and contains(\"\\nSetting: \`$setting\`\\n\"))"
-  jqf+=" | [.html_url // \"\", (.body | gsub(\"\\r\"; \"\"))] | @json"
-  if ! last=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq "$jqf" 2>/dev/null | tail -n 1); then
+  local repo="$1" issue="$2" setting="$3" want="$4" last url rec
+  local value count first lastd lines n values cond
+  cond="(.body // \"\") | gsub(\"\\r\"; \"\") | startswith(\"$FC_SETTING_HEAD\")"
+  cond+=" and contains(\"$FC_SETTING_MARKER\") and contains(\"\\nSetting: \`$setting\`\\n\")"
+  if ! last=$(fc_owner_latest "$repo" "$issue" "$cond"); then
     echo "its comments could not be read"; return 1
   fi
   [ -n "$last" ] || { echo "no morning-pass record of \`$setting\` is on the issue"; return 1; }
-  url=$(jq -r '.[0]' <<<"$last") rec=$(jq -r '.[1]' <<<"$last")
+  url=$(jq -r '.[0]' <<<"$last") rec=$(jq -r '.[1] | gsub("\r"; "")' <<<"$last")
   value=$(sed -nE 's/^Value: `([^`]+)`$/\1/p' <<<"$rec" | head -1)
   read -r count first lastd < <(sed -nE \
     's/^Startups: ([0-9]+), ([0-9]{4}-[0-9]{2}-[0-9]{2}) to ([0-9]{4}-[0-9]{2}-[0-9]{2})$/\1 \2 \3/p' <<<"$rec" | head -1)
