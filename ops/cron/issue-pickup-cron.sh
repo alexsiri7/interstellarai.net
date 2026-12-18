@@ -1025,7 +1025,7 @@ CLAIM_REFUSED=""
 CLAIM_RESERVED_LABEL=""
 CLAIM_TRIAGE_SKIP=""
 claim_ok() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels l
+  local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels events l
   CLAIM_REFUSED=""
   CLAIM_RESERVED_LABEL=""
   CLAIM_TRIAGE_SKIP=""
@@ -1039,9 +1039,12 @@ claim_ok() {
     CLAIM_REFUSED="it is already archon:in-progress"
   elif jq -e 'index("needs-author")' <<<"$labels" >/dev/null; then
     CLAIM_REFUSED="it waits on the author (needs-author)"
-  elif jq -e 'index("archon:skipped")' <<<"$labels" >/dev/null \
-      && ! claim_factory_park "$project" "$issue"; then
-    if claim_triage_skip "$project" "$issue"; then
+  elif jq -e 'index("archon:skipped")' <<<"$labels" >/dev/null; then
+    events=""
+    [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] && { events=$(skip_label_events "$project" "$issue") || events=""; }
+    if claim_factory_park "$project" "$issue" "$events"; then
+      :
+    elif claim_triage_skip "$events"; then
       CLAIM_TRIAGE_SKIP=1
     else
       CLAIM_REFUSED="it is labelled archon:skipped"
@@ -1062,43 +1065,45 @@ claim_ok() {
   return 1
 }
 
-# claim_factory_park <project> <issue> — true when <issue>'s archon:skipped is
-# the factory's own park under Lachesis pickup (see claim_ok). Label pickup
-# re-queues a park only by removing archon:skipped, so there it is never one.
+# skip_label_events <project> <issue> — <issue>'s labeled/unlabeled events
+# of archon:skipped and archon:triage-in-progress, oldest first, one
+# {at, event, label, actor} object per line: the history claim_factory_park
+# and claim_triage_skip read. Events come a page at a time, so readers look
+# across every page's output, not inside one page's --jq.
+skip_label_events() {
+  gh api --paginate "repos/alexsiri7/$1/issues/$2/events" \
+    --jq '.[] | select((.event == "labeled" or .event == "unlabeled") and (.label.name == "archon:skipped" or .label.name == "archon:triage-in-progress")) | {at: .created_at, event, label: .label.name, actor: (.actor.login // "")}' 2>/dev/null
+}
+
+# claim_factory_park <project> <issue> <events> — true when <issue>'s
+# archon:skipped is the factory's own park under Lachesis pickup (see
+# claim_ok), from its skip_label_events. Label pickup re-queues a park only by
+# removing archon:skipped, so there it is never one.
 claim_factory_park() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" labeled parked
-  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || return 1
-  labeled=$(gh api --paginate "repos/$repo/issues/$issue/events" \
-    --jq '.[] | select(.event=="labeled" and .label.name=="archon:skipped") | .created_at' 2>/dev/null \
+  local project="$1" issue="$2" events="$3" repo="alexsiri7/$1" labeled parked
+  labeled=$(jq -r 'select(.event == "labeled" and .label == "archon:skipped") | .at' <<<"$events" 2>/dev/null \
     | tail -n 1)
+  [ -n "$labeled" ] || return 1
   parked=$(gh api --paginate "repos/$repo/issues/$issue/comments" \
     --jq '.[] | select((.body // "") | contains("\n\nParked as archon:skipped.")) | .created_at' 2>/dev/null \
     | tail -n 1)
   # A lookup that failed prints nothing, so it reads as the owner's label.
-  [ -n "$labeled" ] && [ -n "$parked" ] || return 1
+  [ -n "$parked" ] || return 1
   # ISO-8601 UTC timestamps compare as strings.
   [[ ! "$parked" < "$labeled" ]]
 }
 
-# claim_triage_skip <project> <issue> — true when <issue>'s archon:skipped was
-# added by the factory's own triage (archon-triage-issue) under Lachesis pickup
-# (see claim_ok). Triage posts no comment with it, but its label step drops
-# archon:triage-in-progress and adds archon:skipped as one actor within
-# seconds, so among those two labels' events the newest `labeled
+# claim_triage_skip <events> — true when the archon:skipped these
+# skip_label_events show was added by the factory's own triage
+# (archon-triage-issue) under Lachesis pickup (see claim_ok). Triage posts no
+# comment with it, but its label step drops archon:triage-in-progress and adds
+# archon:skipped as one actor within seconds, so the newest `labeled
 # archon:skipped` directly follows that `unlabeled`, by the same actor, inside
 # TRIAGE_SKIP_WINDOW_SECONDS. The actor alone cannot tell: under the owner
 # fallback (gh-factory.sh) the factory acts as the owner's account. A label the
-# owner adds, or adds again, has no such predecessor; a lookup that fails reads
-# as the owner's label.
+# owner adds, or adds again, has no such predecessor; no events (a lookup that
+# failed) read as the owner's label.
 claim_triage_skip() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" events
-  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || return 1
-  # Events come oldest first, a page at a time: the pair is found over every
-  # page's output, not inside one page's --jq.
-  events=$(gh api --paginate "repos/$repo/issues/$issue/events" \
-    --jq '.[] | select((.event == "labeled" or .event == "unlabeled")
-            and (.label.name == "archon:skipped" or .label.name == "archon:triage-in-progress"))
-          | {at: .created_at, event, label: .label.name, actor: (.actor.login // "")}' 2>/dev/null) || return 1
   jq -se --argjson w "$TRIAGE_SKIP_WINDOW_SECONDS" '
     (map(.event == "labeled" and .label == "archon:skipped") | rindex(true)) as $i
     | $i != null and $i > 0
@@ -1106,7 +1111,7 @@ claim_triage_skip() {
            | $t.event == "unlabeled" and $t.label == "archon:triage-in-progress"
              and $t.actor == $s.actor
              and ($s.at | fromdateiso8601) - ($t.at | fromdateiso8601) <= $w)' \
-    <<<"$events" >/dev/null 2>&1
+    <<<"$1" >/dev/null 2>&1
 }
 
 # claim_release_triage_skip <project> <issue> — remove the factory triage's
@@ -1382,7 +1387,8 @@ lachesis_hold_untrusted() {
 
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
 # when it launched or a check held it, 2 when claim_ok refused it as reserved
-# for the owner (CLAIM_RESERVED_LABEL), 3 when it was refused otherwise.
+# for the owner (CLAIM_RESERVED_LABEL) or its triage archon:skipped could not
+# be removed (read again next tick), 3 when it was refused otherwise.
 lachesis_try() {
   local project="$1" issue="$2" view rc
 
@@ -1463,14 +1469,15 @@ lachesis_try() {
   if [ -n "$CLAIM_TRIAGE_SKIP" ] && ! claim_release_triage_skip "$project" "$issue"; then
     log "$project: #$issue — not claimed: its archon:skipped from the factory's triage could not be removed"
     SUMMARY_NOTE="#$issue not claimed: its triage archon:skipped could not be removed"
-    return 3
+    CLAIM_RESERVED_LABEL="archon:skipped"
+    return 2
   fi
   fire_ship "$project" "$issue"
 }
 
 # lachesis_fall_through <project> <offered> — past <offered>, which claim_ok
-# reserved for the owner (a human-intent label or the owner's archon:skipped),
-# tries the next issues of Lachesis's own
+# reserved for the owner (a human-intent label or the owner's archon:skipped)
+# or whose triage archon:skipped could not be removed this tick, tries the next issues of Lachesis's own
 # backlog order (get_backlog), in the same tick. Lachesis does not know these
 # labels, so next_issue offers <offered> again every tick, and without this
 # nothing behind it ever ran (#428, #451). Skipped as next_issue skips them: issues
@@ -1509,7 +1516,7 @@ lachesis_fall_through() {
       reserved) reserved+=("$n"); continue ;;
       held) held+=("#$n"); continue ;;
     esac
-    log "$project: #$offered is reserved for the owner ($label); trying #$n, next in backlog order${reserved[1]:+ past $(( ${#reserved[@]} - 1 )) more reserved ($(printf '#%s ' "${reserved[@]:1}" | sed 's/ $//'))}"
+    log "$project: #$offered is passed over ($label); trying #$n, next in backlog order${reserved[1]:+ past $(( ${#reserved[@]} - 1 )) more reserved ($(printf '#%s ' "${reserved[@]:1}" | sed 's/ $//'))}"
     rc=0; SUMMARY_NOTE=""; lachesis_try "$project" "$n" || rc=$?
     case "$rc" in
       2) reserved+=("$n") ;;
