@@ -25,7 +25,7 @@ setup() {
     export GH_CALLS="$TEST_TMP/gh-calls"
     export ARCHON_DB="$TEST_TMP/none.db"
     export LACHESIS_CALL_CMD="$TEST_TMP/lachesis"
-    unset LACHESIS_FAIL GH_FAIL
+    unset LACHESIS_FAIL GH_FAIL GH_COMMENTS_FAIL
     offer '{"repo":"alexsiri7/reli","kind":"security","capability":null,"model":"claude"}'
 
     local repo
@@ -57,7 +57,8 @@ case "\$1 \$2" in
   "issue list") echo '[]' ;;
   "api user") echo "\${STUB_FACTORY_LOGIN:-factory-bot}" ;;
   "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
-  "api repos/"*/comments*) cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*/comments*) [ -n "\${GH_COMMENTS_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
+    cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*/issues*)
     case "\$*" in
       *labels=*) cat "$TEST_TMP/issues-labelled.json" 2>/dev/null || cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
@@ -475,6 +476,28 @@ pulls_fixture() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# read_findings's grouped-issue branch guards its per-candidate comments
+# fetch with `|| return 1` (sweep-audits.sh:300) the same way its other
+# GitHub reads are guarded, so an outage there is reported failed rather than
+# misread as "no qualifying comment" (clean). Every other requirements test
+# above leaves GitHub readable, and the two existing GH_FAIL tests fail the
+# very first call (the pulls listing) before read_findings ever reaches this
+# branch — none of them would catch a regression dropping this guard (review
+# #447 R2). GH_COMMENTS_FAIL targets only the comments fetch, leaving the
+# candidate listing (and its stale, pre-since created_at, which is what
+# makes read_findings fetch this issue's comments at all) to succeed.
+@test "a requirements run's grouped-issue comments fetch failing is reported failed, not clean" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    export GH_COMMENTS_FAIL=1
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues/55/comments?since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","failed",[]]' ]
+    grep -q '^Sweep unread: reli' "$HOME/ntfy"
 }
 
 @test "the grouped issue's title-prefix filter excludes a differently-titled fresh issue from the same creator" {

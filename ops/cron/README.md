@@ -465,7 +465,7 @@ everything, one section.
 | `lib/factory-close.sh` | sourced by `lib/settle-ship-outcome.sh` and `pipeline-health-cron.sh` (its label only) | the closes the factory takes without the owner |
 | `lib/screen.sh` | sourced by `issue-pickup-cron.sh`, `screen-bridge-issues.sh` | screening of bridge-filed issues |
 | `screen-bridge-issues.sh` | manual | dry run of the screening over past issues (`--days N`), no GitHub writes |
-| `lib/trust.sh` | sourced by `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | the trust gate |
+| `lib/trust.sh` | sourced by `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh`, `sweep-audits.sh` | the trust gate |
 | `lib/build-drift.sh` | sourced by `pipeline-health-cron.sh` | the daily build-drift re-run and its judge |
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |

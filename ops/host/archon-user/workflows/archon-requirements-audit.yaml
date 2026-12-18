@@ -554,7 +554,10 @@ nodes:
       5. When the group issue exists, add only the items its `## Items` list does not
          already have (judge by the behavior, not the wording): write its whole body with
          the new item lines appended to `## Items`, then
-         `gh issue edit <n> --body-file "$ARTIFACTS_DIR/undocumented-body.md"`, then one
+         `gh issue edit <n> --body-file "$ARTIFACTS_DIR/undocumented-body.md"`. Post the
+         "Added <k> items..." comment below only once that edit succeeds; if it fails, do
+         not comment, and report the edit failure and which items were not added in your
+         final response instead. Only when the edit succeeded:
          `gh issue comment <n> --body "Added <k> items from the requirements audit."`.
          Change none of its labels. When nothing is new, edit nothing.
       6. Then close each recheck undocumented issue now listed in the group issue (unless
