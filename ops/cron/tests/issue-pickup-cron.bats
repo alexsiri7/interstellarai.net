@@ -1371,8 +1371,8 @@ JSON
 # (or fails with LACHESIS_ASK_RC), list_open_questions prints
 # fixtures/questions.json (or fails with LACHESIS_LIST_RC), answer_question
 # fails with LACHESIS_ANSWER_RC, get_backlog prints fixtures/backlog.json
-# (or fails with LACHESIS_BACKLOG_RC), and list_notes prints fixtures/notes.json
-# (or fails with LACHESIS_NOTES_RC).
+# (or fails with LACHESIS_BACKLOG_RC), list_notes prints fixtures/notes.json
+# (or fails with LACHESIS_NOTES_RC), and add_note fails with LACHESIS_NOTE_RC.
 # shellcheck disable=SC2034  # read by the functions under test
 lachesis_on() {
     LACHESIS_PICKUP_ON=1
@@ -1396,6 +1396,7 @@ case "$1" in
                 cat "$GH_FIXTURES/backlog.json" ;;
   list_notes)   [ -n "${LACHESIS_NOTES_RC:-}" ] && exit "$LACHESIS_NOTES_RC"
                 cat "$GH_FIXTURES/notes.json" 2>/dev/null ;;
+  add_note)     exit "${LACHESIS_NOTE_RC:-0}" ;;
 esac
 STUB
     chmod +x "$T/bin/lachesis"
@@ -1820,7 +1821,7 @@ pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
 
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
-    grep -q "testproj: every issue left is reserved for the owner: 3" "$LOGGED"
+    grep -q "testproj: every issue left is passed over: 3" "$LOGGED"
     [ "$(gh_calls -- 'issues/43 ')" -eq 0 ]
     [ "$(gh_calls -- 'issues/44 ')" -eq 0 ]
     [ "$(pickup_status refused_since)" = 0 ]
@@ -1974,7 +1975,7 @@ triage_skipped() {
 
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
-    grep -q "testproj: every issue left is reserved for the owner: 2" "$LOGGED"
+    grep -q "testproj: every issue left is passed over: 2" "$LOGGED"
     [ "$(pickup_status refused_since)" = 0 ]
 }
 
@@ -2064,6 +2065,22 @@ triage_skipped() {
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "pickup #42" ]
+    grep -q -- "^issue edit 42 --repo alexsiri7/testproj --remove-label archon:skipped$" "$GH_ARGV"
+    grep -q -- "^issue edit 42 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "lachesis: a triage archon:skipped is still removed and claimed when its Lachesis note fails (#451)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    triage_skipped 42
+    export LACHESIS_NOTE_RC=1
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    grep -q "^add_note " "$LACHESIS_ARGV"
     grep -q -- "^issue edit 42 --repo alexsiri7/testproj --remove-label archon:skipped$" "$GH_ARGV"
     grep -q -- "^issue edit 42 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
 }

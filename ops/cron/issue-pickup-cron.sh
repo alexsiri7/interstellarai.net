@@ -1237,8 +1237,9 @@ pick_and_fire() {
 # Each repo whose slot is free launches its own entry; a repo with a live or
 # parked run keeps the no-stacking guards. Labels gate only the claim
 # (claim_ok), and an entry reserved for the owner (a human-intent label or
-# the owner's archon:skipped) hands the repo's pickup to the next issue in its
-# backlog (lachesis_fall_through). Every wait
+# the owner's archon:skipped), or whose triage archon:skipped could not be
+# removed, hands the repo's pickup to the next issue in its backlog
+# (lachesis_fall_through). Every wait
 # for the author is a Lachesis question, which labels the issue needs-author so
 # next_issue passes over it: a stranger's issue or comment (prompt-injection
 # gate, lib/trust.sh) and a ship circuit-breaker park. A settle question whose
@@ -1488,11 +1489,11 @@ lachesis_try() {
 # budget, pace or estimate fit, which hold only non-security work: an offer
 # that is not a security issue proves budget and pace admit work this tick,
 # while past a security offer only security issues are taken. The walk stops
-# at the first issue tried that is not reserved for the owner:
+# at the first issue tried that is not passed over the way <offered> was:
 # 0 when it launched, 3 when it was refused otherwise or held (the tick still
 # ended on <offered>'s refusal), or when nothing past <offered> could be tried
 # (the backlog unreadable, or eligible issues held for the budget's sake); 4
-# when every issue left is reserved for the owner.
+# when every issue left is passed over.
 lachesis_fall_through() {
   local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_RESERVED_LABEL"
   local refused="$SUMMARY_NOTE" backlog listed lines kind n rc
@@ -1531,8 +1532,8 @@ lachesis_fall_through() {
     SUMMARY_NOTE="$refused; ${#held[@]} issues past it wait: only security work is taken past a security issue"
     return 3
   fi
-  log "$project: every issue left is reserved for the owner: ${#reserved[@]} carry a human-intent label or the owner's archon:skipped ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
-  SUMMARY_NOTE="$refused; every issue left is reserved for the owner (${#reserved[@]})"
+  log "$project: every issue left is passed over: ${#reserved[@]} carry a human-intent label or an archon:skipped that stays on ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
+  SUMMARY_NOTE="$refused; every issue left is passed over (${#reserved[@]})"
   return 4
 }
 
