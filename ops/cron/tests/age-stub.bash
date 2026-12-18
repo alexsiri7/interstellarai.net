@@ -7,8 +7,9 @@
 # An "identity" is any stdin with a line starting AGE-SECRET-KEY-; its
 # recipient is always age1stubrecipient. `age -r R -o OUT IN` writes a header
 # line followed by IN's bytes (with AGE_STUB_FAIL set it fails and writes
-# nothing); `age -d -i - -o OUT IN` writes IN minus that header line. Every
-# age call appends its argv to $AGE_STUB_ARGV.
+# nothing; with AGE_STUB_EMPTY set it exits 0 but writes an empty OUT, as a
+# real `age` can on a tool outage); `age -d -i - -o OUT IN` writes IN minus
+# that header line. Every age call appends its argv to $AGE_STUB_ARGV.
 
 age_stub() {
     mkdir -p "$1"
@@ -42,6 +43,9 @@ if [ -n "$decrypt" ]; then
 fi
 if [ -n "${AGE_STUB_FAIL:-}" ]; then
     echo "age: error: stub failure" >&2; exit 1
+fi
+if [ -n "${AGE_STUB_EMPTY:-}" ]; then
+    : > "$out"; exit 0
 fi
 { echo age-encryption.org/v1; cat "$in"; } > "$out"
 STUB

@@ -407,6 +407,16 @@ STUB
     grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
 }
 
+@test "age exiting 0 with an empty .age fails the project, leaves no .age, keeps the plaintext" {
+    export AGE_STUB_EMPTY=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli backup FAILED — cannot encrypt for Google Drive:"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+}
+
 @test "only .age and .meta are uploaded, and only for projects that did not fail" {
     rclone_gdrive
     printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
@@ -428,6 +438,9 @@ STUB
     a="$(basename "$(archives)")"
     grep -qx -- "$a.age" "$T/rclone.copies"
     grep -qx -- "$a.meta" "$T/rclone.copies"
+    # Exactly the "copy ..." line plus those two files — no plaintext line.
+    [ "$(wc -l < "$T/rclone.copies")" -eq 3 ]
+    ! grep -qx -- "$a" "$T/rclone.copies"
 }
 
 @test "a .meta orphaned by an earlier failed encryption is not uploaded without its .age" {

@@ -250,7 +250,16 @@ if command -v rclone &>/dev/null && grep -q "^gdrive:" <<< "$(rclone listremotes
         # encryption failed on an earlier run leaves an orphaned .meta next
         # to it, and that sidecar must never reach Drive without the archive
         # it describes.
-        files_from=$(mktemp)
+        if ! files_from=$(mktemp); then
+            log "ERROR: $name upload skipped — cannot create a temp file-list"
+            new_ok=()
+            for n in "${OK[@]}"; do
+                [ "$n" = "$name" ] || new_ok+=("$n")
+            done
+            OK=("${new_ok[@]}")
+            FAILED+=("$name")
+            continue
+        fi
         while IFS= read -r age_file; do
             rel="${age_file#"$BACKUP_ROOT/$name/"}"
             printf '%s\n' "$rel" >> "$files_from"
