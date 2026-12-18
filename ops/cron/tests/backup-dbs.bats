@@ -471,6 +471,34 @@ STUB
     [[ "$output" == *"ERROR: backup FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
 }
 
+@test "mktemp failing for the upload file-list is a FAILED backup, not a silent OK (#444 R1)" {
+    rclone_gdrive
+    export NTFY_TOPIC=t
+    # The second mktemp call in a reli-only run is the upload loop's
+    # files_from; the first is backup_project's own errfile=$(mktemp).
+    real_mktemp="$(command -v mktemp)"
+    cat > "$T/bin/mktemp" <<STUB
+#!/usr/bin/env bash
+n_file="$T/mktemp-count"
+n=0
+[ -f "\$n_file" ] && n=\$(cat "\$n_file")
+n=\$((n + 1))
+echo "\$n" > "\$n_file"
+[ "\$n" -eq 2 ] && exit 1
+exec "$real_mktemp" "\$@"
+STUB
+    chmod +x "$T/bin/mktemp"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli upload skipped — cannot create a temp file-list"* ]]
+    [[ "$output" == *"ERROR: backup FAILED for: reli"* ]]
+    [[ "$output" != *"ok: reli"* ]]
+    grep -q '^last_run_status=failed$' "$T/state/db-backup-status"
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+    [ -f "$T/ntfy-called" ]
+    [ ! -f "$T/rclone.copies" ]
+}
+
 @test "real age: the uploaded .age decrypts, with the identity from secrets, to the verified archive" {
     rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
     command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
