@@ -64,15 +64,29 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     itself would not need to change; otherwise state the stop in ordinary prose
     (never this form) so the owner is asked. Always phrase a CRITICAL or HIGH
     finding in ordinary prose too.
+  - *Accept the bounded rest of a finding whose main fix merged, in a fixed
+    grammar.* A LOW security finding (the `security` label; its body states
+    `**Severity:** LOW`) whose main fix has merged, where what remains exposes no
+    data and an existing limit bounds the harm, and no other reason above applies
+    (#427): declare `BLOCKED` with `blocked_reason` exactly
+    `a residual risk: <what can still happen, one sentence>; main fix: #<N>
+    merged; bound: <the existing limit that bounds the harm, one sentence>; data
+    exposed: none`, where `#<N>` is the merged pull request (`owner/repo#<N>` when
+    it merged in another repository) and each part has no semicolon inside it.
+    `ops/cron/lib/settle-ship-outcome.sh` checks on GitHub that the pull request
+    merged, then decides alone. Use it only when all four hold; otherwise state
+    the stop in ordinary prose so the owner is asked. Never use it for MEDIUM or
+    above.
   - *The factory's own records are direction.* A comment headed
     `Scope (factory split, <date>)` is a split made under this rule: judge the item as
     scoped to what it keeps, as for an owner's dated scope section. A comment headed
     `Decision (factory, <date>): land it here` settles where the change lands. One
     headed `Decision (factory, <date>): accept and document` settles a MEDIUM or LOW
-    security finding whose trade-off a requirement already made (#377): record it as
+    security finding whose trade-off a requirement already made (#377), or a LOW one
+    whose main fix merged and whose rest an existing limit bounds (#427): record it as
     an accepted risk in the project's security notes (what can happen, what bounds the
-    worst case, the requirement that chose it) and close the item; never `BLOCKED` on
-    whether to accept it.
+    worst case, and the requirement that chose it or the merged fix) and close the
+    item; never `BLOCKED` on whether to accept it.
 - **Everything else goes to the owner.** Ask only when closing would change what the
   project should be (a spec decision: say that the spec would have to change), or when
   no reason above applies and no rule above decides it, or when the item waits on a

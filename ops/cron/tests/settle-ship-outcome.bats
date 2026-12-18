@@ -3765,6 +3765,105 @@ LOG
     [[ "$output" == *"#506 — released, but could not comment the accept-and-document decision"* ]]
 }
 
+# ── Accepting a LOW finding whose main fix merged (#427) ──────────────────────
+
+# musenmingle #506 (a reusable contact-form token): its main fix merged in
+# #548 and the per-visitor rate limit bounded the rest, but no requirement
+# covered it, so the #377 grammar never fit and the owner was asked. The
+# second fixed grammar in triage.md names the merged fix, the bound and that
+# no data is exposed; settle checks the merge on GitHub.
+residual_risk_issue() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on a residual risk: a contact-form token stays reusable for up to 24 hours; main fix: #548 merged; bound: the per-visitor rate limit caps how often it can be replayed; data exposed: none. The token replay window is all that remains of the finding.
+- `Impact:` a replayed token can send a few more contact messages; no data is exposed.
+- `Likelihood:` low — it needs a captured token and stays under the rate limit.
+- `Options:` (a) accept the remaining window, no effort (recommended); (b) single-use tokens, a day of work.
+Report: /x/triage.md
+LOG
+    fixture title-506 '[Security] SEC-L3: Contact-form token reusable for 24 hours'
+    fixture body-506 "$(printf '**Severity:** LOW\n\n**Location:** `src/routes/contact.ts:30`\n\n**Description:** A contact-form token can be replayed until it expires.')"
+    fixture labels-506 "$(printf 'security\narchon:in-progress')"
+    ref 548 merged-pr
+}
+
+@test "residual risk, pickup on: a LOW finding whose main fix merged is accepted and runs again, asking nothing" {
+    lachesis_on
+    residual_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "\*\*Decision (factory, [0-9-]*): accept and document.\*\* This LOW security finding's main fix merged in #548" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
+    [ "$(gh_calls 'api repos/alexsiri7/testproj/issues/548 ')" -eq 1 ]
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 506 and (.text | contains("Accepted LOW security finding #506 as a documented risk"))'
+    [[ "$output" == *"#506 — accepted as a documented risk (main fix #548 merged)"* ]]
+}
+
+@test "residual risk: a main fix merged in another repository is checked there" {
+    lachesis_on
+    residual_risk_issue
+    sed -i 's|main fix: #548 merged|main fix: alexsiri7/musenmingle#548 merged|' "$RUN_LOG"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "main fix merged in alexsiri7/musenmingle#548" "$GH_ARGV"
+    [ "$(gh_calls 'api repos/alexsiri7/musenmingle/issues/548 ')" -eq 1 ]
+}
+
+@test "residual risk, pickup off: re-queued with the decision as direction" {
+    residual_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506 "--add-label archon:queued"
+    grep -q -- "This LOW security finding's main fix merged in #548" "$GH_ARGV"
+}
+
+@test "residual risk not taken: MEDIUM or above, LOW not the first severity, no severity, no security label, a fix GitHub does not show merged, any part of the grammar missing or changed, free prose, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+    lachesis_on
+    for case in medium high critical severity-low-not-first no-severity no-label \
+        fix-not-merged fix-is-issue fix-lookup-fails no-main-fix-token fix-not-said-merged \
+        data-exposed no-data-token no-bound-token free-prose owner-only-step marker tier3 health; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        residual_risk_issue
+        case "$case" in
+            medium) fixture body-506 '**Severity:** MEDIUM' ;;
+            high) fixture body-506 '**Severity:** HIGH' ;;
+            critical) fixture body-506 '**Severity:** CRITICAL' ;;
+            severity-low-not-first) fixture body-506 "$(printf '**Severity:** HIGH\n\n**Severity:** LOW')" ;;
+            no-severity) fixture body-506 'A contact-form token can be replayed until it expires.' ;;
+            no-label) fixture labels-506 'archon:in-progress' ;;
+            fix-not-merged) ref 548 pr ;;
+            fix-is-issue) ref 548 closed-issue ;;
+            fix-lookup-fails) rm -f "$T/fixtures/ref-548" ;;
+            no-main-fix-token) sed -i 's/main fix: #548 merged; //' "$RUN_LOG" ;;
+            fix-not-said-merged) sed -i 's/main fix: #548 merged/main fix: #548/' "$RUN_LOG" ;;
+            data-exposed) sed -i "s/data exposed: none/data exposed: the visitor's email/" "$RUN_LOG" ;;
+            no-data-token) sed -i 's/; data exposed: none//' "$RUN_LOG" ;;
+            no-bound-token) sed -i 's/; bound:/;/' "$RUN_LOG" ;;
+            free-prose) sed -i '1c Not done: blocked on whether to accept that a contact-form token stays reusable for up to 24 hours now that #548 merged; the per-visitor rate limit bounds it and no data is exposed.' "$RUN_LOG" ;;
+            owner-only-step) sed -i 's/The token replay window/Single-use tokens need owner-only steps in the GitHub console. The token replay window/' "$RUN_LOG" ;;
+            marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
+            tier3) sed -i 's/The token replay window/Single-use tokens need a production database migration. The token replay window/' "$RUN_LOG" ;;
+            health) fixture body-506 "$(printf '**Severity:** LOW\nAuto-filed by `pipeline-health-cron.sh`')" ;;
+        esac
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'archon-settle-accept-risk')" -eq 0 ] || { echo "case $case accepted"; return 1; }
+        assert_parked 506
+        grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
 # ── Archon v0.18: archon-ship's typed result (#410) ─────────────────────────
 # From 0.15 archon-ship returns build__report, which relays build__outcome
 # (.archon/workflows/sdlc/build-route/scripts/outcome.ts at v0.18.0):
