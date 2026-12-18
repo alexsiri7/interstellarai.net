@@ -174,6 +174,22 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     node_block group-undocumented | grep -qF "gh issue create --title \"$prefix"
 }
 
+# sweep-audits.sh counts the grouped issue as findings only when it sees a
+# comment matching this regex, written by an LLM prompt node instructed to
+# produce the literal text (review #447 R2) — nothing enforced the two sides
+# agreeing, unlike the title prefix above. This reads the regex out of
+# sweep-audits.sh and the instructed literal out of the workflow, instead of
+# hand-typing either a second time, and proves one matches the other.
+@test "the grouped issue's 'Added N items' comment agrees with sweep-audits.sh's own regex match" {
+    local regex literal instance
+    regex=$(sed -n 's/.*test("\(\^Added[^"]*\)").*/\1/p' "$BATS_TEST_DIRNAME/../sweep-audits.sh")
+    [ -n "$regex" ]
+    literal=$(node_block group-undocumented | sed -n 's/.*--body "\(Added[^"]*\)".*/\1/p')
+    [ -n "$literal" ]
+    instance=${literal/<k>/3}
+    [ "$(jq -n --arg s "$instance" --arg r "$regex" '$s | test($r)')" = true ]
+}
+
 @test "every node that closes an issue marks its comment with the marker the morning pass reads" {
     local marker
     marker=$(sed -n "s/^REQUIREMENTS_AUDIT_SETTLED_MARKER='\(.*\)'$/\1/p" "$MORNING_PASS")

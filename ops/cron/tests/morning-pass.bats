@@ -400,6 +400,25 @@ EOF
     [[ "$output" == *"req-4 is covered"* ]]
 }
 
+@test "two trusted markers on the same issue show the later evidence, not the earlier one" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":1,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    # Both comments are from the owner's own trusted login — e.g. he reopened
+    # after the first close ("reopen if this is wrong") and the audit
+    # reclosed it within the same 24h window with updated evidence. The
+    # unconditional-overwrite loop and an untested first-trusted-marker-wins
+    # variant produce identical output on every other fixture in this file;
+    # only two trusted markers on one issue tells them apart (#447 R4).
+    printf '%s' '[{"body":"Settled: streaks are counted daily, first pass.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}},{"body":"Settled: streaks are counted weekly after a re-check.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"1 requirements-gap issues the requirements audit closed in the last 24h"* ]]
+    [[ "$output" == *"counted weekly after a re-check"* ]]
+    [[ "$output" != *"counted daily, first pass"* ]]
+}
+
 @test "a failing search for closed requirements-gap issues is a snapshot line, and the pass still builds its prompt" {
     export GH_SEARCH_FAIL=1
     run "$SCRIPT" --dry-run
