@@ -294,6 +294,12 @@ EOF
 # way the marker test above reads the marker out of morning-pass.sh instead
 # of hardcoding it a second time.
 @test "the workflow's hardcoded labels still agree with the live ingest/human-label arrays" {
+    local file_issues_label group_label
+    file_issues_label=$(node_block file-issues | sed -n 's/.*gh label create \([^ ]*\).*/\1/p' | head -1)
+    group_label=$(node_block group-undocumented | sed -n 's/.*--label \([^ ]*\).*/\1/p' | head -1)
+    [ -n "$file_issues_label" ]
+    [ -n "$group_label" ]
+
     local ingest_line
     ingest_line=$(grep '^INGEST_LABELS=' "$BATS_TEST_DIRNAME/../issue-pickup-cron.sh")
     [[ "$ingest_line" == *'"enhancement"'* ]]
@@ -302,6 +308,8 @@ EOF
     # shellcheck source=../lib/human-labels.sh
     source "$BATS_TEST_DIRNAME/../lib/human-labels.sh"
     [ "$REQUIREMENTS_GAP_LABEL" = "requirements-gap" ]
+    [ "$file_issues_label" = "$REQUIREMENTS_GAP_LABEL" ]
+    [ "$group_label" = "enhancement" ]
     local l enhancement_is_human=0 gap_is_human=0
     for l in "${HUMAN_LABELS[@]}"; do
         [ "$l" = "enhancement" ] && enhancement_is_human=1

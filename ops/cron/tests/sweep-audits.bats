@@ -511,6 +511,24 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
 }
 
+# read_findings's two reads (the issue_label-matched listing and the
+# group_title_prefix-matched grouped-issue listing) are unioned at
+# sweep-audits.sh:308. Every other requirements test above leaves one of the
+# two branches empty or coincident with the other, so none of them would
+# notice a regression that reassigned `issues` from one branch alone instead
+# of folding both in (review #447 R2). This gives the label branch a
+# requirements-gap issue (41) and the group branch a distinct grouped issue
+# (55) in the same window, and asserts the run's findings carry both.
+@test "a requirements run's findings include both its own requirements-gap issue and a distinct grouped issue in the same window" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[41,55]]' ]
+}
+
 @test "a requirements offer runs archon-requirements-audit, telling it openspec/specs/ comes before requirements.yaml" {
     offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
     run "$SCRIPT"
