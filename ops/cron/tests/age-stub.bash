@@ -55,3 +55,28 @@ age_stub_seal() {
     age -r age1stubrecipient -o "$1.age" "$1"
     touch -r "$1" "$1.age"
 }
+
+# age_hide — rewrite $PATH so neither `age` nor `age-keygen` resolves at all,
+# even where the real binaries are installed system-wide (CI apt-installs
+# age). Any PATH directory holding either name is replaced by a symlink
+# mirror of its other entries, so the rest of PATH still works. Tests proving
+# the "age is not installed" diagnosis call this after removing any stub.
+age_hide() {
+    local dir shadow entry base newpath=
+    local IFS=:
+    for dir in $PATH; do
+        if [ -e "$dir/age" ] || [ -e "$dir/age-keygen" ]; then
+            shadow="$(mktemp -d "${BATS_TMPDIR:-${TMPDIR:-/tmp}}/age-hidden-XXXXXX")"
+            for entry in "$dir"/*; do
+                base="${entry##*/}"
+                [ "$base" = age ] && continue
+                [ "$base" = age-keygen ] && continue
+                [ -e "$entry" ] && ln -s "$entry" "$shadow/$base"
+            done
+            dir="$shadow"
+        fi
+        newpath="${newpath:+$newpath:}$dir"
+    done
+    PATH="$newpath"
+    hash -r
+}

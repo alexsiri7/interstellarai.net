@@ -445,6 +445,16 @@ SQL
     [ -z "$(cluster_dirs)" ]
 }
 
+@test "age not installed: the specific diagnosis is reported (#444 R2)" {
+    rm "$T/bin/age" "$T/bin/age-keygen"
+    age_hide
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli restore FAILED — age is not installed (sudo apt-get install age)"* ]]
+    [ ! -f "$T/restored-restore_reli.sql" ]
+    [ -z "$(cluster_dirs)" ]
+}
+
 @test "an archive the identity cannot decrypt fails with age's reason, the key never shown" {
     printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
         'BACKUP_AGE_IDENTITY=SOME-OTHER-KEY' > "$T/secrets.env"

@@ -376,6 +376,16 @@ STUB
     [ -f "$T/ntfy-called" ]
 }
 
+@test "age not installed: the specific diagnosis is reported, not the malformed-identity one (#444 R1)" {
+    rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
+    age_hide
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli backup FAILED — cannot encrypt for Google Drive: age is not installed (sudo apt-get install age; ops/cron/README.md, Encrypted backups)"* ]]
+    [[ "$output" != *"is not a single age identity"* ]]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+}
+
 @test "an identity age-keygen cannot read fails the backup without encrypting anything" {
     printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
         'BACKUP_AGE_IDENTITY=not-a-key' > "$T/secrets.env"
