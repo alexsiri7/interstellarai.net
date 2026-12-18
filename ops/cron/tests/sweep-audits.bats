@@ -339,6 +339,13 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[41]]' ]
 }
 
+@test "a requirements offer runs archon-requirements-audit, telling it openspec/specs/ comes before requirements.yaml" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q ' workflow run archon-requirements-audit .*openspec/specs/ where it exists, else requirements/requirements.yaml' "$HOME/archon-calls"
+}
+
 @test "the run's own PR makes it findings; another run's PR in the repo does not" {
     pulls_fixture archon/task-archon-security-audit-9999999999999
     run "$SCRIPT"

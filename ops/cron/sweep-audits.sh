@@ -12,7 +12,9 @@
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
 # loop stops at the first failure, since a failed audit stays due.
 #
-# Five kinds have a workflow (audit_spec). When the offer is
+# Five kinds have a workflow (audit_spec). The requirements kind's is the
+# override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
+# which picks its specification itself and ignores the prompt. When the offer is
 # another kind, the sweep runs the oldest due workflow-backed audit from
 # read_audit_history instead, in a repo with no open audit issue, so an
 # unrunnable kind never stalls it. An audit Lachesis names a non-Claude model
@@ -114,7 +116,7 @@ audit_spec() {
       prompt="Audit the codebase against Robert C. Martin's Clean Code standards — above all, keep business rules apart from I/O, frameworks and delivery — and file one issue per coherent refactor" ;;
     requirements)
       workflow=archon-requirements-audit issue_label=$REQUIREMENTS_GAP_LABEL
-      prompt="Audit requirements-to-code traceability — verify each requirement in requirements/requirements.yaml is implemented and tested, regenerate requirements/coverage.yaml, and file requirements-gap issues for uncovered or stale requirements and orphaned behavior" ;;
+      prompt="Audit the requirements against the code — read the specification from openspec/specs/ where it exists, else requirements/requirements.yaml; first recheck the open requirements-gap issues, closing each one the current code or specification settles with its evidence and updating the ones that changed; file a requirements-gap issue for each disagreement between the app and the specification, saying what the app does, what the specification says and which side to change; and add behaviour no requirement describes to the project's one open 'Write down the existing behaviour no requirement describes' issue (enhancement, not requirements-gap)" ;;
     *) return 1 ;;
   esac
 }
