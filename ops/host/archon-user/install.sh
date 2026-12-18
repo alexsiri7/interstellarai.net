@@ -953,10 +953,10 @@ else run install -m 0755 -o root -g root "$APP_MINT_SRC" "$LIBDIR/factory-gh-app
 APP_ENV_LIB_SRC="$SCRIPT_DIR/../factory-gh-app/app-env.sh"
 if [ -r "$LIBDIR/factory-gh-app/app-env.sh" ] && cmp -s "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh"; then done_ "$LIBDIR/factory-gh-app/app-env.sh already done"
 else run install -m 0644 -o root -g root "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh" && done_ "installed $LIBDIR/factory-gh-app/app-env.sh"; fi
-# The "is this origin a plain github.com/<owner>/<repo> URL" predicate
-# archon-as-archon's github_origin sources (interstellarai.net#440 review
-# R1); pipeline-health-cron.sh's github_repo_of uses the same file straight
-# from the repo checkout.
+# The "is this origin a plain github.com/<owner>/<repo> URL" predicate and
+# its owner/repo extraction, that archon-as-archon's github_origin/
+# github_repo source (interstellarai.net#440 review R1); pipeline-health-
+# cron.sh uses the same file straight from the repo checkout.
 GITHUB_ORIGIN_LIB_SRC="$SCRIPT_DIR/../../cron/lib/github-origin.sh"
 if [ -r "$LIBDIR/github-origin.sh" ] && cmp -s "$GITHUB_ORIGIN_LIB_SRC" "$LIBDIR/github-origin.sh"; then done_ "$LIBDIR/github-origin.sh already done"
 else run install -m 0644 -o root -g root "$GITHUB_ORIGIN_LIB_SRC" "$LIBDIR/github-origin.sh" && done_ "installed $LIBDIR/github-origin.sh"; fi

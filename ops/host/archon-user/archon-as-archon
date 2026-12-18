@@ -87,9 +87,10 @@ APP_ENV_LIB=/usr/local/lib/archon-user/factory-gh-app/app-env.sh
 # The App's installation-token minter (installed by install.sh step 7); gh-probe
 # uses it for factory repos that moved off $GH_OWNER.
 APP_MINTER=/usr/local/lib/archon-user/factory-gh-app/factory-gh-token
-# The "is this origin a plain github.com/<owner>/<repo> URL" predicate,
-# shared with pipeline-health-cron.sh's github_repo_of, which sources it
-# straight from the checkout (interstellarai.net#440 review R1).
+# The "is this origin a plain github.com/<owner>/<repo> URL" predicate and
+# its owner/repo extraction, shared with pipeline-health-cron.sh, which
+# sources this same file straight from the checkout (interstellarai.net#440
+# review R1).
 GITHUB_ORIGIN_LIB=/usr/local/lib/archon-user/github-origin.sh
 GITHUB_API=https://api.github.com
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
@@ -422,13 +423,25 @@ verb_validate() {
 # JSON request or a gh argv. The origin, not $GH_OWNER, names a factory repo:
 # filmduel moved to Alex-Siri-ltd (#399, #417). The predicate is
 # $GITHUB_ORIGIN_LIB's github_origin_of, the installed copy of
-# ops/cron/lib/github-origin.sh that pipeline-health-cron.sh's github_repo_of
-# sources straight from the checkout (interstellarai.net#440 review R1).
+# ops/cron/lib/github-origin.sh that pipeline-health-cron.sh sources straight
+# from the checkout (interstellarai.net#440 review R1).
 github_origin() {
     [ -r "$GITHUB_ORIGIN_LIB" ] || return 1
     # shellcheck disable=SC1090
     source "$GITHUB_ORIGIN_LIB" || return 1
     github_origin_of "$1"
+}
+
+# github_repo <dir> — <owner>/<repo> of <dir>'s origin (see github_origin).
+# The strip is $GITHUB_ORIGIN_LIB's github_repo_of, the same function
+# pipeline-health-cron.sh's autoclean_stale_worktrees calls — the one place
+# a validated origin URL turns into owner/repo (interstellarai.net#440
+# review R1).
+github_repo() {
+    [ -r "$GITHUB_ORIGIN_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    source "$GITHUB_ORIGIN_LIB" || return 1
+    github_repo_of "$1"
 }
 
 verb_forge_check() {
@@ -596,10 +609,9 @@ verb_worktree_trim() {
     local p repo open wt_base wt_path name removed candidates=0 total=0 size d
     for p in "${PROJECTS[@]}"; do
         [ -d "$REPOS_DIR/$p/.git" ] || continue
-        if ! repo=$(github_origin "$REPOS_DIR/$p"); then
+        if ! repo=$(github_repo "$REPOS_DIR/$p"); then
             echo "autoclean: no GitHub origin for $p — skipping its worktrees"; continue
         fi
-        repo=${repo#https://github.com/}; repo=${repo%.git}
         if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$repo" --state open --limit 200 \
                 --json headRefName --jq '.[].headRefName' 2>/dev/null) \
            && ! open=$(app_open_pr_heads "$p"); then

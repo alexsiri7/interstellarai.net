@@ -1895,18 +1895,6 @@ archon_project_worktrees() {
   done
 }
 
-# github_repo_of <dir> — <owner>/<repo> of <dir>'s origin, when it is a plain
-# https://github.com/<owner>/<repo>[.git] URL. The origin, not a fixed owner:
-# a repo can move (filmduel to Alex-Siri-ltd, #417). The predicate itself is
-# lib/github-origin.sh's github_origin_of, shared with archon-as-archon's
-# github_origin (interstellarai.net#440 review R1).
-github_repo_of() {
-  local url
-  url=$(github_origin_of "$1") || return 1
-  url=${url#https://github.com/}
-  printf '%s\n' "${url%.git}"
-}
-
 # autoclean_stale_worktrees [--dry-run] — remove Archon task worktrees whose
 # branch has no open PR and that nothing has touched for 4h. Covers the
 # retry-loop accumulation pattern (hundreds of failed task dirs from a broken

@@ -18,3 +18,15 @@ github_origin_of() {
     [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
     printf '%s\n' "$url"
 }
+
+# github_repo_of <dir> — <owner>/<repo> of <dir>'s origin (see
+# github_origin_of). The one place this strip happens, so
+# pipeline-health-cron.sh and archon-as-archon's worktree-trim can't drift
+# apart on how a validated origin URL turns into owner/repo
+# (interstellarai.net#440 review R1).
+github_repo_of() {
+    local url
+    url=$(github_origin_of "$1") || return 1
+    url=${url#https://github.com/}
+    printf '%s\n' "${url%.git}"
+}
