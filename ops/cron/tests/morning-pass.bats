@@ -422,6 +422,24 @@ EOF
     [[ "$output" == *"filmduel#12: could not read its comments"* ]]
 }
 
+@test "a thread with a non-string comment body is a visible line, not a silent drop, and the other issue still reports" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":2,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
+ {"number":12,"title":"[req-gap] REQ-4: stale check","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    printf '%s' '[{"body":"Settled: streaks are counted daily.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-11.json"
+    # A comment with a non-string body used to crash the jq that hunts for the
+    # settled marker across the whole thread; 2>/dev/null swallowed it and the
+    # caller read "no marker found", silently dropping issue 12 instead of
+    # reporting it the way a comments-fetch failure already is (#447 R5).
+    printf '%s' '[{"body":null,"user":{"login":"some-stranger"}},{"body":"Settled: req-4 is covered.\n\n<!-- requirements-audit:settled -->","user":{"login":"alexsiri7"}}]' > "$T/gh-comments-12.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"daily streaks"* ]]
+    [[ "$output" == *"filmduel#12: could not read its settled marker"* ]]
+}
+
 @test "more than 100 closed requirements-gap issues leaves a truncation notice" {
     cat > "$T/gh-search.json" <<'EOF'
 {"total_count":101,"items":[

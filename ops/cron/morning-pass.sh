@@ -298,18 +298,23 @@ snap_requirements_closed() {
     # Last marker comment *from a trusted login*: a later untrusted comment
     # must never override genuine audit evidence, but an untrusted marker
     # earlier in the thread must never count either.
-    local idx login marker_idx=""
+    local idx login marker_idx="" markers
+    if ! markers=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" '
+      [.[] | select(.body | contains($m))] | to_entries[]
+      | "\(.key)\t\(.value.user.login // "")"' <<<"$comments" 2>/dev/null); then
+      lines+="$repo#$n: could not read its settled marker"$'\n'; continue
+    fi
     while IFS=$'\t' read -r idx login; do
       [ -n "$idx" ] || continue
       trust_issue_ok "$login" && marker_idx="$idx"
-    done < <(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" '
-      [.[] | select(.body | contains($m))] | to_entries[]
-      | "\(.key)\t\(.value.user.login // "")"' <<<"$comments" 2>/dev/null)
+    done <<<"$markers"
     [ -n "$marker_idx" ] || continue
-    evidence=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" --argjson i "$marker_idx" '
+    if ! evidence=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" --argjson i "$marker_idx" '
       [.[] | select(.body | contains($m))] | .[$i].body
       | split("\n") | map(select(test("^\\s*<!--") | not)) | join(" ")
-      | gsub("\\s+"; " ") | ltrimstr(" ") | .[0:240]' <<<"$comments" 2>/dev/null) || continue
+      | gsub("\\s+"; " ") | ltrimstr(" ") | .[0:240]' <<<"$comments" 2>/dev/null); then
+      lines+="$repo#$n: could not read its settled marker"$'\n'; continue
+    fi
     [ -n "$evidence" ] || continue
     count=$((count + 1))
     lines+="${repo#*/}: $title — $evidence $url"$'\n'

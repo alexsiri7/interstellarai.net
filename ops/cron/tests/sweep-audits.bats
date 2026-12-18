@@ -57,7 +57,11 @@ case "\$1 \$2" in
   "issue list") echo '[]' ;;
   "api user") echo factory-bot ;;
   "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
-  "api repos/"*/issues*) cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*/issues*)
+    case "\$*" in
+      *labels=*) cat "$TEST_TMP/issues-labelled.json" 2>/dev/null || cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+      *) cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+    esac ;;
   "api repos/"*/pulls*) cat "$TEST_TMP/pulls.json" 2>/dev/null || echo '[]' ;;
 esac
 exit 0
@@ -358,6 +362,25 @@ pulls_fixture() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
+}
+
+# The group branch's title-prefix filter (sweep-audits.sh:289) is the only
+# thing excluding an unrelated issue the same creator touched, since that
+# listing carries no label at all. Every fixture above has at most one fresh
+# candidate issue in the unlabelled listing, so none of them would notice a
+# regression dropping the startswith($prefix) clause (review #447 R3). This
+# gives the unlabelled creator-listing two fresh issues — one correctly
+# titled, one not — with the labelled listing emptied out so only the group
+# branch's own filter can be responsible for which one survives.
+@test "the grouped issue's title-prefix filter excludes a differently-titled fresh issue from the same creator" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"},
+           {"number":56,"title":"Unrelated issue the bot also touched","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
 }
 
 @test "a requirements offer runs archon-requirements-audit, telling it openspec/specs/ comes before requirements.yaml" {

@@ -495,10 +495,14 @@ nodes:
       The items are the summary's Undocumented behavior entries and the recheck's
       undocumented issues. When there are none, do nothing and say so.
 
-      1. Find the group issue: the oldest open issue whose title starts with
+      1. Find the group issue: the oldest open issue authored by this run's own login
+         (`gh api user --jq .login`) whose title starts with
          `Write down the existing behaviour no requirement describes`:
-         `gh issue list --state open --search "in:title \"Write down the existing behaviour no requirement describes\"" --limit 20 --json number,title,body,labels,createdAt`
-         (check the title prefix yourself; the search is loose).
+         `gh issue list --state open --author @me --search "in:title \"Write down the existing behaviour no requirement describes\"" --limit 20 --json number,title,body,labels,createdAt,author`
+         (check the title prefix and author yourself; the search is loose). An issue of
+         the right title but a different author is never "the" group issue — skip it and
+         create a new one in step 4, the same way `sweep-audits.sh`'s own `creator=$login`
+         match for this issue treats it.
       2. When it carries the `archon:in-progress` label, the factory is working it: add
          nothing, close nothing, and report the items as left for the next run.
       3. Body files are written with Bash under `$ARTIFACTS_DIR` (Write is denied), e.g.

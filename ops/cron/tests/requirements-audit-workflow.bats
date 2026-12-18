@@ -26,6 +26,10 @@ node_bash() {
 
 spec_source() { (cd "$REPO" && bash -c "$(node_bash spec-source)"); }
 
+# validate_node — validate run against $REPO/requirements/coverage.yaml, the
+# way spec_source/load_spec run spec-source/load-spec.
+validate_node() { (cd "$REPO" && bash -c "$(node_bash validate)"); }
+
 # load_spec — load-spec run on spec-source's output, substituted the way the
 # engine substitutes a node output into a bash node (single-quoted).
 load_spec() {
@@ -90,6 +94,30 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     [[ "$output" != *'--label "requirements-gap"'* ]]
 }
 
+# group-undocumented's issue-selection step used to pick the oldest open
+# issue of the right title by ANY author, with no author check (review #447
+# R1) — on a public repo a stranger's issue of the right title could become
+# "the" group issue that a privileged session reads, edits and closes real
+# findings against. sweep-audits.sh's own match for this issue
+# (`creator=$login`) already scopes it to the factory's own login.
+@test "the group issue is looked up scoped to the run's own author, not any author" {
+    local block
+    block=$(node_block group-undocumented)
+    grep -qF -- '--author @me' <<<"$block"
+    grep -qF 'gh api user --jq .login' <<<"$block"
+}
+
+# The grouped issue's title prefix is hand-duplicated between sweep-audits.sh
+# and this workflow (review #447 R2) — unlike the marker and label pairs
+# below, nothing enforced the two sides agreeing. This reads the prefix out
+# of sweep-audits.sh instead of hardcoding it a second time.
+@test "the grouped issue's title agrees with sweep-audits.sh's own title-prefix match" {
+    local prefix
+    prefix=$(sed -n 's/^ *group_title_prefix="\(.\{1,\}\)"$/\1/p' "$BATS_TEST_DIRNAME/../sweep-audits.sh")
+    [ -n "$prefix" ]
+    node_block group-undocumented | grep -qF "gh issue create --title \"$prefix"
+}
+
 @test "every node that closes an issue marks its comment with the marker the morning pass reads" {
     local marker
     marker=$(sed -n "s/^REQUIREMENTS_AUDIT_SETTLED_MARKER='\(.*\)'$/\1/p" "$MORNING_PASS")
@@ -107,6 +135,33 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     for node in validate create-pr; do
         node_block "$node" | grep -qxF "    when: \"\$spec-source.output == 'requirements-yaml'\""
     done
+}
+
+# Nothing ran validate's own bash body before (#447 R4) — only that its
+# `when:` matched create-pr's. A regression weakening its structural check
+# (e.g. dropping the coverage: key assertion) would report PASS on a
+# malformed coverage.yaml and no test would notice.
+@test "validate fails a missing or structurally broken coverage.yaml, and passes a well-formed one" {
+    run validate_node
+    [[ "$output" == *"VALIDATION_STATUS: FAIL"* ]]
+
+    mkdir -p "$REPO/requirements"
+    cat > "$REPO/requirements/coverage.yaml" <<'EOF'
+meta:
+  generated: 2026-01-01
+orphans: []
+EOF
+    run validate_node
+    [[ "$output" == *"VALIDATION_STATUS: FAIL"* ]]
+
+    cat > "$REPO/requirements/coverage.yaml" <<'EOF'
+meta:
+  generated: 2026-01-01
+coverage: []
+orphans: []
+EOF
+    run validate_node
+    [[ "$output" == *"VALIDATION_STATUS: PASS"* ]]
 }
 
 # create-pr used to receive validate's VALIDATION_STATUS as inert context,

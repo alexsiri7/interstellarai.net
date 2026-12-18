@@ -912,11 +912,13 @@ with no open audit issue. An audit Lachesis names a non-Claude model for is not 
 outcome `clean`, `findings` (the run opened a PR on its own
 `archon/task-<workflow>-<launch ms>` branch, or the factory login opened an issue under
 the label its workflow files findings with: `security`, `requirements-gap`,
-`clean-code`) or `failed` (the workflow failed, or GitHub would not show what it filed,
-with an ntfy), the issues it filed, its tokens from archon.db
-(`lib/archon_run_tokens.py`), the model and capability Lachesis named; a failed run is
-reported too, so Lachesis keeps it due, and a report Lachesis refuses gets an ntfy. An
-audit whose workflow fails at the same node (the first `[<node>] Failed:` in its log; a
+`clean-code`, or — for the requirements kind's grouped undocumented-behaviour issue —
+`enhancement` (matched by title, not label)) or `failed` (the workflow failed, or
+GitHub would not show what it filed, with an ntfy), the issues it filed, its tokens
+from archon.db (`lib/archon_run_tokens.py`), the model and capability Lachesis named;
+a failed run is reported too, so Lachesis keeps it due, and a report Lachesis refuses
+gets an ntfy. An audit whose workflow fails at the same node (the first
+`[<node>] Failed:` in its log; a
 failure that names no node ends the streak) in two consecutive runs is held: one high
 ntfy (another one when the hold file or the streak file cannot be written, and it is
 not held), then the sweep passes over it like a kind with no workflow until
