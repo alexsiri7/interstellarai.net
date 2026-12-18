@@ -164,13 +164,20 @@ lachesis_wait_on() {
   lachesis_call ask_question "$args" >/dev/null
 }
 
+# lachesis_ask_marker <project> <issue> <key> — the marker lachesis_ask_once
+# leaves once it has asked.
+lachesis_ask_marker() {
+  echo "$LACHESIS_STATE_DIR/asked-$1-$2-$3"
+}
+
 # lachesis_ask_once <project> <issue> <key> <question> [context] — lachesis_ask,
 # once per (project, issue, key): a marker in LACHESIS_STATE_DIR keeps a
 # question whose cause outlives its answer (a stranger's comment left in
 # place) from being asked again every tick. True when it is (or already was)
 # recorded.
 lachesis_ask_once() {
-  local marker="$LACHESIS_STATE_DIR/asked-$1-$2-$3"
+  local marker
+  marker=$(lachesis_ask_marker "$1" "$2" "$3")
   [ -e "$marker" ] && return 0
   lachesis_ask "$1" "$2" "$4" "${5:-}" || return 1
   mkdir -p "$LACHESIS_STATE_DIR" 2>/dev/null && : > "$marker"
