@@ -541,16 +541,20 @@ build_dir() {
     [ -d "$bd/bb/live" ] && [ -d "$bd/cc/registry" ] && [ -d "$bd/dd/fresh" ] && [ -d "$bd/ee/empty" ]
 }
 
-@test "worktree-trim drops the build dir of a worktree whose pull request is closed, keeps one whose run has no PR" {
+@test "worktree-trim drops the build dir of a worktree whose pull request is closed, keeps one whose run has no PR or an open one" {
     echo testproj > "$T/projects"
     mkdir -p "$T/home/repos/testproj/.git"
     wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon"
-    mkdir -p "$wt/task-archon-ship-merged/src" "$wt/task-archon-ship-running/src"
-    touch "$wt/task-archon-ship-merged/src/lib.rs" "$wt/task-archon-ship-running/src/lib.rs"
-    # The stub stands in for gh and its --jq filter: no open PRs, one merged.
+    mkdir -p "$wt/task-archon-ship-merged/src" "$wt/task-archon-ship-running/src" "$wt/task-archon-ship-reopened/src"
+    touch "$wt/task-archon-ship-merged/src/lib.rs" "$wt/task-archon-ship-running/src/lib.rs" "$wt/task-archon-ship-reopened/src/lib.rs"
+    # The stub stands in for gh and its --jq filter: one merged PR, and a
+    # branch with both a closed PR and an open one.
     cat > "$T/home/.local/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-case "$*" in *"--state all"*) echo archon/task-archon-ship-merged ;; esac
+case "$*" in
+    *"--state open"*) echo archon/task-archon-ship-reopened ;;
+    *"--state all"*) printf '%s\n' archon/task-archon-ship-merged archon/task-archon-ship-reopened ;;
+esac
 exit 0
 STUB
     chmod +x "$T/home/.local/bin/gh"
@@ -558,15 +562,16 @@ STUB
     build_dir "$bd/aa/merged" "$wt/task-archon-ship-merged/src/lib.rs"
     build_dir "$bd/bb/running" "$wt/task-archon-ship-running/src/lib.rs"
     build_dir "$bd/cc/merged-fresh" "$wt/task-archon-ship-merged/src/lib.rs"; touch "$bd/cc/merged-fresh/debug/deps/x.d"
+    build_dir "$bd/dd/reopened" "$wt/task-archon-ship-reopened/src/lib.rs"
     run "$W" worktree-trim --dry-run
     [ "$status" -eq 0 ]
     [[ "$output" == *"would remove cargo build dir $bd/aa/merged ("*"MB, pull request closed)"* ]]
-    [[ "$output" != *running* && "$output" != *merged-fresh* ]]
+    [[ "$output" != *running* && "$output" != *merged-fresh* && "$output" != *reopened* ]]
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
     [[ "$output" == *"removed 1 cargo build dirs whose pull request is closed"* ]]
-    [ ! -e "$bd/aa/merged" ] && [ -d "$bd/bb/running" ] && [ -d "$bd/cc/merged-fresh" ]
-    [ -d "$wt/task-archon-ship-merged" ] && [ -d "$wt/task-archon-ship-running" ]
+    [ ! -e "$bd/aa/merged" ] && [ -d "$bd/bb/running" ] && [ -d "$bd/cc/merged-fresh" ] && [ -d "$bd/dd/reopened" ]
+    [ -d "$wt/task-archon-ship-merged" ] && [ -d "$wt/task-archon-ship-running" ] && [ -d "$wt/task-archon-ship-reopened" ]
 }
 
 # 2026-10-02/03: pipeline-health ran worktree-trim from asiri's home, which
