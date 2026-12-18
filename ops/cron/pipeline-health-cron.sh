@@ -2213,27 +2213,22 @@ $top"
 # Every tick: archon's own /tmp and TMPDIR entries nothing wrote to for 12h
 # (archon-as-archon worktree-trim --tmp-only, no gh calls). asiri cannot
 # delete them, and agents build there under arbitrary names (#133).
-check_archon_tmp_trim() {
-  runas_archon || return 0
-  local out
-  if out=$(runas_wrapper worktree-trim --tmp-only 2>&1); then
-    [ -n "$out" ] && printf '%s\n' "$out" | while IFS= read -r l; do log "[archon] $l"; done
-  else
-    log "autoclean: archon worktree-trim --tmp-only failed: $(tail -n 1 <<<"$out")"
-  fi
-  return 0
-}
+check_archon_tmp_trim() { archon_tick_trim --tmp-only; }
 
 # Every tick: archon's Cargo build dirs whose run worktree or scratch dir is
 # gone (archon-as-archon worktree-trim --cargo-orphans, no gh calls), so the
 # disk need not reach 85% before check_disk's full trim removes them (#452).
-check_archon_cargo_orphans() {
+check_archon_cargo_orphans() { archon_tick_trim --cargo-orphans; }
+
+# archon_tick_trim <flag> — archon-as-archon worktree-trim <flag> as archon,
+# its output logged with an [archon] prefix; nothing when not cut over.
+archon_tick_trim() {
   runas_archon || return 0
   local out
-  if out=$(runas_wrapper worktree-trim --cargo-orphans 2>&1); then
+  if out=$(runas_wrapper worktree-trim "$1" 2>&1); then
     [ -n "$out" ] && printf '%s\n' "$out" | while IFS= read -r l; do log "[archon] $l"; done
   else
-    log "autoclean: archon worktree-trim --cargo-orphans failed: $(tail -n 1 <<<"$out")"
+    log "autoclean: archon worktree-trim $1 failed: $(tail -n 1 <<<"$out")"
   fi
   return 0
 }
