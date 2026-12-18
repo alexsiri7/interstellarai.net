@@ -1436,17 +1436,15 @@ run_report() {
   [ -n "$report" ] && [ -r "$report" ] && echo "$report"
 }
 
-# report_handoff — prints the owner-question section of the run's report
-# ("## Handoff" in a triage report, "## Open questions" in a plan). Runs write
-# the full owner question there, not in the one-line verdict (#426: the
-# kith#96 and musenmingle#505/#506 runs did). Only that section is read:
+# report_handoff <report> — prints the owner-question section of the run's
+# report ("## Handoff" in a triage report, "## Open questions" in a plan).
+# Runs write the full owner question there, not in the one-line verdict (#426:
+# the kith#96 and musenmingle#505/#506 runs did). Only that section is read:
 # elsewhere a report quotes the issue's own **Impact:**, which is not the
 # run's framing.
 report_handoff() {
-  local report
-  report=$(run_report) || return 1
   awk 'tolower($0) ~ /^##?[ \t]+(handoff|open questions)[ \t]*$/ {p=1; next}
-       /^##?[ \t]/ {p=0} p' "$report"
+       /^##?[ \t]/ {p=0} p' "$1"
 }
 
 # not_owner_choice — true when the stop is not a design choice for the owner,
@@ -1508,11 +1506,12 @@ owner_secret=0
 # so security_finding is false for it and it falls through to the ordinary
 # fallback below — the pre-existing "any gh failure parks" promise still
 # holds for it.
-risk_gate="" risk_missing="" risk_text="$verdict_block" risk_report=""
+risk_gate="" risk_missing="" risk_text="$verdict_block" risk_report="" risk_report_path=""
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
   risk_missing=$(risk_framing_missing "$verdict_block")
-  if [ -n "$risk_missing" ] && risk_report=$(report_handoff) && [ -n "$risk_report" ] \
+  if [ -n "$risk_missing" ] && risk_report_path=$(run_report) \
+      && risk_report=$(report_handoff "$risk_report_path") && [ -n "$risk_report" ] \
       && [ -z "$(risk_framing_missing "$risk_report")" ]; then
     risk_text="$risk_report" risk_missing=""
   fi
@@ -1581,7 +1580,6 @@ The run's verdict: ${verdict_block:0:600}"
 
 From its report:
 $risk_report_parts"
-    risk_report_path=$(run_report)
     ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${risk_report_path:+$risk_report_path }${run_log}" ;;
 esac
 

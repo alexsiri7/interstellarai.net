@@ -981,6 +981,18 @@ archon-ship finished on #9 without a PR"* ]]
     grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
 }
 
+@test "security: parts split between the verdict and its report are not stitched together (#426)" {
+    lachesis_on
+    security_report_verdict Handoff
+    sed -i '/^Impact:/d' "$T/report/triage.md"
+    sed -i '1a Impact: a stolen refresh token keeps working for 30 days; account data is readable with it.' "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    assert_released 9
+    grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
+}
+
 @test "security: a second question carries the parts the report does have (#426)" {
     lachesis_on
     security_report_verdict Handoff
