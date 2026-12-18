@@ -4337,6 +4337,15 @@ ${lines}
     assert_parked 505
     [[ "$output" == *"is not in the morning pass's form"* ]]
 
+    # A record that does not open with the form's heading.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 1 1
+    jq '.[1].body |= "Quoting the morning pass:\n\n" + .' "$T/fixtures/comments-json-505" > "$T/c" \
+        && mv "$T/c" "$T/fixtures/comments-json-505"
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+
     # The finding's change is not merged.
     : > "$GH_ARGV"
     setting_record alexsiri7 OWNER 1 1
