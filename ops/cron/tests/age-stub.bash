@@ -48,9 +48,10 @@ STUB
     chmod +x "$1/age" "$1/age-keygen"
 }
 
-# age_stub_seal FILE — FILE.age as the stub's `age -r` writes it, with FILE's
-# mtime: an archive backup-dbs.sh would have encrypted.
+# age_stub_seal FILE — FILE.age encrypted by the stub `age` (so age_stub's
+# bindir must be on PATH), with FILE's mtime: an archive backup-dbs.sh would
+# have encrypted.
 age_stub_seal() {
-    { echo age-encryption.org/v1; cat "$1"; } > "$1.age"
+    age -r age1stubrecipient -o "$1.age" "$1"
     touch -r "$1" "$1.age"
 }

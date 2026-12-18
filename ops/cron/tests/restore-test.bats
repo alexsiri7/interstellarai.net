@@ -294,7 +294,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     rm "$T/backups/reli/reli-20260919-091701.sql.gz.meta"
     {
         echo "[db-backup] 2026-09-19 06:17:11 OK: reli backed up: $T/backups/reli/reli-20260919-061701.sql.gz (16K, 21 rows in reli.things, pg_dump v17 from /x/pg_dump, server v17)"
-        echo "[db-backup] 2026-09-19 09:17:11 OK: reli backed up: $T/backups/reli/reli-20260919-091701.sql.gz (16K, 224 rows in reli.things, pg_dump v17 from /x/pg_dump, server v17)"
+        echo "[db-backup] 2026-09-19 09:17:11 OK: reli backed up: $T/backups/reli/reli-20260919-091701.sql.gz (16K, 224 rows in reli.things, pg_dump v17 from /x/pg_dump, server v17), encrypted to $T/backups/reli/reli-20260919-091701.sql.gz.age"
     } > "$T/db-backup.log"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
@@ -525,7 +525,7 @@ SQL
 }
 
 @test "real age: an archive encrypted to the identity in secrets decrypts and is restored" {
-    rm "$T/bin/age" "$T/bin/age-keygen"
+    rm "$T/bin/age" "$T/bin/age-keygen"; hash -r
     command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
     age-keygen -o "$T/identity" 2>/dev/null
     f="$T/backups/reli/reli-20260919-091701.sql.gz"

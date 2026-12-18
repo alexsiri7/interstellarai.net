@@ -431,3 +431,18 @@ STUB
     cmp "$a" "$T/decrypted.sql.gz"
     [[ "$output" != *"AGE-SECRET-KEY"* ]]
 }
+
+@test "real age: an identity holding two keys is refused, nothing encrypted, key never shown" {
+    rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
+    command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
+    age-keygen -o "$T/one" 2>/dev/null
+    age-keygen -o "$T/two" 2>/dev/null
+    { echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres'
+      printf "BACKUP_AGE_IDENTITY='%s'\n" "$(cat "$T/one" "$T/two")"; } > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot encrypt for Google Drive: BACKUP_AGE_IDENTITY is not a single age identity"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    [[ "$output" != *"AGE-SECRET-KEY"* ]]
+}
