@@ -267,8 +267,10 @@ sweep_once() {
   # ones the factory login opened since then under its workflow's issue_label,
   # plus — for a kind with a group_title_prefix — the one grouped issue the
   # run created or added items to (it carries no distinct label, so it is
-  # matched by title prefix and counted whenever GitHub shows it updated since
-  # since_iso, not just created then). Fails when GitHub could not be read.
+  # matched by title prefix and counted when either it was created since
+  # since_iso, or the run's own login left its "Added <k> items..." comment on
+  # it since then — not merely touched, e.g. by the factory picking it up).
+  # Fails when GitHub could not be read.
   read_findings() {
     local since_iso="$1" pulls login listing group_issues="[]"
     pulls=$(gh_factory_gh api "repos/$repo/pulls?state=all&sort=created&direction=desc&per_page=100") || return 1
@@ -285,8 +287,19 @@ sweep_once() {
     fi
     if [ -n "$group_title_prefix" ]; then
       listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&state=all&since=$since_iso&per_page=100") || return 1
-      group_issues=$(jq -c --arg s "$since_iso" --arg prefix "$group_title_prefix" \
-        '[.[] | select((has("pull_request") | not) and ((.title // "") | startswith($prefix)) and .updated_at >= $s) | .number]' <<<"$listing") || return 1
+      local candidates n comments
+      candidates=$(jq -c --arg prefix "$group_title_prefix" \
+        '[.[] | select((has("pull_request") | not) and ((.title // "") | startswith($prefix)))]' <<<"$listing") || return 1
+      group_issues=$(jq -c --arg s "$since_iso" \
+        '[.[] | select(.created_at >= $s) | .number]' <<<"$candidates") || return 1
+      for n in $(jq -r --arg s "$since_iso" '.[] | select(.created_at < $s) | .number' <<<"$candidates"); do
+        comments=$(gh_factory_gh api "repos/$repo/issues/$n/comments?since=$since_iso&per_page=100") || return 1
+        jq -e --arg login "$login" \
+          'any(.[]; (.user.login | if test("^app/") then sub("^app/";"") + "[bot]" else . end) == $login
+            and (.body // "" | test("^Added [0-9]+ items from the requirements audit")))' \
+          <<<"$comments" >/dev/null \
+          && group_issues=$(jq -cn --argjson a "$group_issues" --argjson b "$n" '$a + [$b]')
+      done
       issues=$(jq -cn --argjson a "$issues" --argjson b "$group_issues" '($a + $b) | unique') || return 1
     fi
   }

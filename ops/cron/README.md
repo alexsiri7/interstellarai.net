@@ -904,7 +904,8 @@ specification settles (its closing comment names the evidence and ends with
 `<!-- requirements-audit:settled -->`, the line the morning pass looks for), files each
 app/specification disagreement as a `requirements-gap` issue, and adds behaviour no
 requirement describes to the project's one open `enhancement` issue titled `Write down
-the existing behaviour no requirement describes`; it regenerates `coverage.yaml` in a
+the existing behaviour no requirement describes (<n> items from the requirements
+audit)`; it regenerates `coverage.yaml` in a
 draft PR only with the yaml source (#430)); an offered kind with no workflow (`north-star`)
 falls back to the oldest due workflow-backed audit in `read_audit_history`, in a repo
 with no open audit issue. An audit Lachesis names a non-Claude model for is not run

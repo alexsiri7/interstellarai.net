@@ -38,6 +38,24 @@ load_spec() {
     (cd "$REPO" && bash -c "$(node_bash load-spec | sed "s/\\\$spec-source\\.output/'$src'/g")")
 }
 
+# group_undocumented_login — group-undocumented-login run with a stub gh on
+# PATH, the way spec_source/load_spec run their nodes, so a branch swap is
+# caught by which branch actually executes rather than only by substrings
+# present somewhere in the node's text (review #447 R6).
+group_undocumented_login() {
+    local bin="$BATS_TEST_TMPDIR/bin"
+    mkdir -p "$bin"
+    cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "called" >> "$GH_CALLS"
+echo "stub-login"
+EOF
+    chmod +x "$bin/gh"
+    : > "$BATS_TEST_TMPDIR/gh-calls"
+    env GITHUB_APP_SLUG="${GITHUB_APP_SLUG:-}" GH_CALLS="$BATS_TEST_TMPDIR/gh-calls" PATH="$bin:$PATH" \
+        bash -c "$(node_bash group-undocumented-login)"
+}
+
 spec() { mkdir -p "$REPO/openspec/specs/$1"; printf '%s\n' "${@:2}" > "$REPO/openspec/specs/$1/spec.md"; }
 yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: login}]" > "$REPO/requirements/requirements.yaml"; }
 
@@ -121,6 +139,26 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     [[ "$block" == *'gh api user --jq .login'* ]]
 }
 
+# The substring test above proves both branches' text exists, but not which
+# one runs — a branch swap (if/else bodies exchanged) would still pass it
+# (review #447 R6). This executes the node for real, the way spec_source/
+# load_spec already do for their nodes.
+@test "the group issue's login node actually takes the App-mode branch when GITHUB_APP_SLUG is set" {
+    GITHUB_APP_SLUG=alex-siri-ltd-factory
+    run group_undocumented_login
+    [ "$status" -eq 0 ]
+    [ "$output" = "alex-siri-ltd-factory[bot]" ]
+    [ ! -s "$BATS_TEST_TMPDIR/gh-calls" ]
+}
+
+@test "the group issue's login node actually falls back to gh api user when GITHUB_APP_SLUG is unset" {
+    unset GITHUB_APP_SLUG
+    run group_undocumented_login
+    [ "$status" -eq 0 ]
+    [ "$output" = "stub-login" ]
+    grep -qx called "$BATS_TEST_TMPDIR/gh-calls"
+}
+
 @test "the group issue's login node runs before the node that consumes it" {
     node_block group-undocumented | grep -q 'depends_on:.*group-undocumented-login'
 }
@@ -167,6 +205,17 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     cat > "$REPO/requirements/coverage.yaml" <<'EOF'
 meta:
   generated: 2026-01-01
+orphans: []
+EOF
+    run validate_node
+    [[ "$output" == *"VALIDATION_STATUS: FAIL"* ]]
+
+    # coverage: present, meta: absent — isolates the meta half of the
+    # conjunction (review #447 R5): a regression dropping it would still
+    # report PASS here, since the only other fixture missing a key is this
+    # one's mirror image (coverage: absent).
+    cat > "$REPO/requirements/coverage.yaml" <<'EOF'
+coverage: []
 orphans: []
 EOF
     run validate_node

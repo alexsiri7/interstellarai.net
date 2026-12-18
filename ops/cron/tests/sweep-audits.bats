@@ -57,6 +57,7 @@ case "\$1 \$2" in
   "issue list") echo '[]' ;;
   "api user") echo factory-bot ;;
   "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
+  "api repos/"*/comments*) cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*/issues*)
     case "\$*" in
       *labels=*) cat "$TEST_TMP/issues-labelled.json" 2>/dev/null || cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
@@ -364,21 +365,52 @@ pulls_fixture() {
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
 }
 
-# The group branch deliberately filters on .updated_at, not .created_at
-# (sweep-audits.sh:268-271,289), since the grouped issue is created once and
-# then edited by every later night that adds more undocumented behaviour —
-# a later night must still count it as "findings" via its updated_at, since
-# its created_at is long past. Every other group-branch fixture keeps both
-# fields in lockstep, so none would notice a regression that silently swaps
-# in .created_at (review #447 R3). This issue is old by created_at (would
-# read "clean" on that field) but fresh by updated_at (must read "findings").
-@test "a requirements run's grouped issue is still findings by its updated_at, even with a long-past created_at" {
+# The group branch used to count the grouped issue as findings whenever
+# GitHub showed it .updated_at since the last run, with no check that this
+# run's own login made the update (review #447 R3) — any touch during the
+# run window (most plausibly the factory itself picking the issue up to work
+# it, a state this same workflow's group-undocumented node anticipates and
+# handles) bumped updated_at and got misreported as findings. This issue is
+# old by created_at and carries no qualifying comment, so a regression that
+# brings back the bare .updated_at check would wrongly flip this to findings.
+@test "a requirements run's grouped issue with only a bumped updated_at, and no qualifying comment, stays out of its findings" {
     offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
     echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
       > "$TEST_TMP/issues.json"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
+}
+
+# The fix for review #447 R3: a grouped issue old by created_at is still
+# findings when the run's own login left the workflow's "Added <k> items..."
+# comment on it since the last run — the one signal that distinguishes this
+# run genuinely adding items from some other touch (e.g. the factory working
+# the issue) bumping updated_at.
+@test "a requirements run's grouped issue is findings when its own login added an 'Added N items' comment since the last run, even with a long-past created_at" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"factory-bot"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues/55/comments?since=' "$GH_CALLS"
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# Same comment, but from a different login (e.g. a human replying on the
+# issue) — must not count, since only this run's own login adding items
+# should flip the outcome to findings.
+@test "a requirements run's grouped issue stays out of its findings when the qualifying comment is from a different login" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"someone-else"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
 }
 
 # The group branch's title-prefix filter (sweep-audits.sh:289) is the only
