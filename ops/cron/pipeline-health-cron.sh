@@ -65,7 +65,8 @@
 #      manual-review issue on interstellarai.net + ntfy per signature episode
 #      (#342)
 #  9e. Claude accounts: once a day, a real request against every config dir in
-#      CLAUDE_ACCOUNTS (lib/claude-auth.sh) → ntfy once per day per failing
+#      CLAUDE_ACCOUNTS, and main while ARCHON_MAIN_ACCOUNT is on
+#      (lib/claude-auth.sh) → ntfy once per day per failing
 #      account + one `human-needed` tracking issue, closed on recovery
 #  9f. Crons silent: issue-pickup, pr-maintenance or a cron with no status
 #      file of its own missed two expected ticks → ntfy once per episode
@@ -155,6 +156,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
+# shellcheck source=lib/main-account.sh
+source "$SCRIPT_DIR/lib/main-account.sh"
 # shellcheck source=lib/antigravity.sh
 source "$SCRIPT_DIR/lib/antigravity.sh"
 # NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
@@ -3578,7 +3581,9 @@ check_restore_test() {
 # Check 9e: Claude account auth. The nightly sweep probes only the accounts it
 #   reaches, so an expired token on the other one would sit unnoticed until its
 #   slot; probe every CLAUDE_ACCOUNTS dir once a day (the first tick after
-#   midnight) so it surfaces within a day. Alerting, the tracking issue and
+#   midnight) so it surfaces within a day, and the owner's main account too
+#   while ARCHON_MAIN_ACCOUNT is on (each probe is a request on that account,
+#   so not while it is off). Alerting, the tracking issue and
 #   recovery are lib/claude-auth.sh's.
 # ----------------------------------------------------------------------------
 check_claude_auth() {
@@ -3588,6 +3593,7 @@ check_claude_auth() {
   mkdir -p "$CLAUDE_AUTH_STATE_DIR"
   local -a accounts
   IFS=':' read -ra accounts <<< "$(runas_claude_accounts)"
+  main_account_enabled && accounts+=(main)
   for dir in "${accounts[@]}"; do
     claude_auth_check "$dir" && log "claude-auth: $dir ok"
   done
