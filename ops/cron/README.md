@@ -784,8 +784,11 @@ owners when `/tmp` is on the mount it is about (`tmp_top_consumers`; `/` until
 `ops/host/install.sh` step 11 moves `/tmp` to the NVMe, #133). Every tick, once cut over
 to `archon`, `check_archon_tmp_trim` runs `archon-as-archon worktree-trim --tmp-only`:
 archon's own top-level `/tmp` and `~archon/tmp` entries that nothing wrote to for 12
-hours go (asiri cannot delete them). Every step logs its result and MB freed, and a
-failing step logs its exit code instead of being swallowed. `PIPELINE_HEALTH_TMP_ROOT`,
+hours go (asiri cannot delete them). Each tick also runs `archon-as-archon worktree-trim
+--cargo-orphans` (`check_archon_cargo_orphans`), which removes archon's Cargo build dirs
+whose run worktree or scratch dir is gone, without waiting for the disk to reach 85%
+(#452). Every step logs its result and MB freed, and a failing step logs its exit code
+instead of being swallowed. `PIPELINE_HEALTH_TMP_ROOT`,
 `PIPELINE_HEALTH_GRADLE_CACHES` and `PIPELINE_HEALTH_APK_DIR` override the targets for
 tests. Files a `manual-review`-labeled GH issue on 3-strike escalation (main CI, PR CI
 or stuck PR; not re-ingested by `issue-pickup-cron.sh`): main CI one per SHA, a PR one

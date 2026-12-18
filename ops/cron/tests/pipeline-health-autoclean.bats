@@ -789,6 +789,19 @@ make_cargo_config_sandbox() {
     [ -z "$output" ]
 }
 
+@test "check_archon_cargo_orphans runs the wrapper's --cargo-orphans trim as archon, and nothing when not cut over" {
+    load_fn check_archon_cargo_orphans
+    runas_wrapper() { echo "wrapper $*"; }
+    runas_archon() { return 0; }
+    run check_archon_cargo_orphans
+    [ "$status" -eq 0 ]
+    [[ "$output" == "[archon] wrapper worktree-trim --cargo-orphans" ]]
+    runas_archon() { return 1; }
+    run check_archon_cargo_orphans
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
 @test "ensure_cargo_build_dir_config configures a workspace dir shared through a symlink once, for the first project" {
     make_cargo_config_sandbox
     mkdir -p "$BASE_DIR/thaleia"

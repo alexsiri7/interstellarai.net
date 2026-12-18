@@ -2224,6 +2224,20 @@ check_archon_tmp_trim() {
   return 0
 }
 
+# Every tick: archon's Cargo build dirs whose run worktree or scratch dir is
+# gone (archon-as-archon worktree-trim --cargo-orphans, no gh calls), so the
+# disk need not reach 85% before check_disk's full trim removes them (#452).
+check_archon_cargo_orphans() {
+  runas_archon || return 0
+  local out
+  if out=$(runas_wrapper worktree-trim --cargo-orphans 2>&1); then
+    [ -n "$out" ] && printf '%s\n' "$out" | while IFS= read -r l; do log "[archon] $l"; done
+  else
+    log "autoclean: archon worktree-trim --cargo-orphans failed: $(tail -n 1 <<<"$out")"
+  fi
+  return 0
+}
+
 # At 80-84% on / the light autoclean runs once a day instead of waiting for
 # the weekly --trim; from 85% check_disk runs it as part of autoclean_root.
 # The marker is written first so a failing trim is not retried every tick. A
@@ -4005,6 +4019,7 @@ check_host_wide_failures
 check_daily_trim
 check_disk
 check_archon_tmp_trim
+check_archon_cargo_orphans
 ensure_cargo_build_dir_config
 ensure_cargo_tmp_build_link
 check_db_backup
