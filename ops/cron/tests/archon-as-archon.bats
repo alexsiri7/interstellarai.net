@@ -18,6 +18,7 @@ setup() {
     export ARCHON_AS_HOME="$T/home" ARCHON_AS_PROJECTS_FILE="$T/projects" ARCHON_AS_OWNER_BASE="$T/owner"
     export ARCHON_AS_ARCHON_BIN=/usr/local/lib/archon-user/bin/archon
     export ARCHON_AS_APP_ENV_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../host/factory-gh-app" && pwd)/app-env.sh"
+    export ARCHON_AS_GITHUB_ORIGIN_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../lib" && pwd)/github-origin.sh"
     unset SUDO_USER
     # A secret in the caller's environment must never reach the child.
     export RELI_DB_URL=postgres://secret NTFY_TOPIC=secret-topic GH_TOKEN=ghp_secret CLAUDE_CONFIG_DIR=/home/asiri/.claude
@@ -519,7 +520,9 @@ STUB
 
 @test "worktree-trim started from a directory find cannot work in removes nothing fresh" {
     echo testproj > "$T/projects"
-    mkdir -p "$T/home/repos/testproj/.git" "$T/no-entry"
+    git init -q "$T/home/repos/testproj"
+    git -C "$T/home/repos/testproj" remote add origin https://github.com/alexsiri7/testproj.git
+    mkdir -p "$T/no-entry"
     wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon"
     mkdir -p "$wt/task-archon-ship-1" "$wt/task-archon-ship-2"
     touch -d '5 hours ago' "$wt/task-archon-ship-1"
@@ -536,6 +539,91 @@ STUB
     [ ! -e "$wt/task-archon-ship-1" ]      # idle 5h: still trimmed
     [ -d "$wt/task-archon-ship-2" ]        # fresh: a live run's
     [ -d "$bd/cd/new1" ]
+}
+
+@test "worktree-trim asks gh about the repo the clone's origin names; no GitHub origin, nothing trimmed" {
+    printf 'filmduel\nreli\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel" "$T/home/repos/reli"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    git init -q "$T/home/repos/reli"
+    git -C "$T/home/repos/reli" remote add origin git@example.com:reli.git
+    local p
+    for p in filmduel reli; do
+        mkdir -p "$T/home/.archon/workspaces/alexsiri7/$p/worktrees/archon/task-archon-ship-1"
+        touch -d '5 hours ago' "$T/home/.archon/workspaces/alexsiri7/$p/worktrees/archon/task-archon-ship-1"
+    done
+    printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh-calls" > "$T/home/.local/bin/gh"; chmod +x "$T/home/.local/bin/gh"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    grep -q '^pr list --repo Alex-Siri-ltd/filmduel ' "$T/gh-calls"
+    [ "$(wc -l < "$T/gh-calls")" -eq 1 ]
+    [ ! -e "$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1" ]
+    [ -d "$T/home/.archon/workspaces/alexsiri7/reli/worktrees/archon/task-archon-ship-1" ]
+    [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
+}
+
+# #417: ensure_clone's origin still names alexsiri7/filmduel after the move, and
+# archon's PAT cannot list the repo's PRs at either path; the App can.
+@test "worktree-trim lists a moved repo's open PRs through the GitHub App; no listing, nothing trimmed" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    printf 'filmduel\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/alexsiri7/filmduel.git
+    cat > "$T/home/.local/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+[ "${GH_TOKEN:-}" = ghs_apptoken ] || { echo "GraphQL: forbids access" >&2; exit 1; }
+[ -e LISTING_FAILS ] && exit 1
+[[ "$*" == "pr list --repo Alex-Siri-ltd/filmduel --state open "* ]] || exit 1
+printf 'dependabot/1\narchon/task-archon-ship-2\narchon/task-archon-ship-3\n'
+STUB
+    sed -i "s#LISTING_FAILS#$T/listing-fails#" "$T/home/.local/bin/gh"   # gh runs with archon's env only
+    wt="$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon"
+    mkdir -p "$wt/task-archon-ship-1" "$wt/task-archon-ship-2" "$wt/task-archon-ship-3"
+    touch -d '5 hours ago' "$wt"/task-archon-ship-*
+    touch "$T/listing-fails"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh pr list failed for filmduel — skipping its worktrees"* ]]
+    [ -d "$wt/task-archon-ship-1" ]
+    rm "$T/listing-fails"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"failed for filmduel"* && "$output" != *ghs_apptoken* ]]
+    [ ! -e "$wt/task-archon-ship-1" ]
+    [ -d "$wt/task-archon-ship-2" ] && [ -d "$wt/task-archon-ship-3" ]
+}
+
+@test "worktree-trim with App mode off skips a repo the PAT cannot list, trimming nothing" {
+    stub_moved_repo
+    printf 'filmduel\n' > "$T/projects"
+    rm -rf "$T/home/repos/filmduel"
+    git init -q "$T/home/repos/filmduel"
+    git -C "$T/home/repos/filmduel" remote add origin https://github.com/alexsiri7/filmduel.git
+    # App mode is off (FACTORY_APP_ENABLED unset), but stub_moved_repo's minter
+    # and curl still work — only app_mode_on stands between app_write_owner and
+    # a real token. So this gh must succeed on that token, not fail
+    # unconditionally: a gate that is deleted or inverted would still reach
+    # here with GH_TOKEN=ghs_apptoken, list a branch that doesn't cover
+    # task-archon-ship-1, and trim it — catching the regression a stub that
+    # always exits 1 cannot.
+    cat > "$T/home/.local/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+[ "${GH_TOKEN:-}" = ghs_apptoken ] && { printf 'dependabot/unrelated\n'; exit 0; }
+exit 1
+STUB
+    chmod +x "$T/home/.local/bin/gh"
+    wt="$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1"
+    mkdir -p "$wt"; touch -d '5 hours ago' "$wt"
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh pr list failed for filmduel — skipping its worktrees"* ]]
+    [[ "$output" != *ghs_apptoken* ]]
+    [ -d "$wt" ]
 }
 
 @test "worktree-trim keeps whatever find cannot vouch for" {

@@ -138,6 +138,8 @@ source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/archon-projects.sh
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 load_archon_projects REPOS
+# shellcheck source=lib/github-origin.sh
+source "$SCRIPT_DIR/lib/github-origin.sh"
 # shellcheck source=lib/throttle.sh
 source "$SCRIPT_DIR/lib/throttle.sh"
 # shellcheck source=lib/ship-workflow.sh
@@ -1905,21 +1907,27 @@ archon_project_worktrees() {
 # (~/.archon/worktrees is a symlink to it), which held 509 dirs / 148 GB by
 # 2026-09-21 because only the first was scanned. Both register against the
 # main checkout at $BASE_DIR/<project>, so one `worktree prune` there covers
-# either. A project whose `gh pr list` fails is skipped: an empty answer
-# would read as "no open PRs" and delete live work.
+# either. Only registered projects ($REPOS) are scanned. A project whose origin
+# names no GitHub repo, or whose `gh pr list` fails, is skipped: an empty
+# answer would read as "no open PRs" and delete live work.
 # --dry-run logs each candidate with its size and a total, removes nothing.
 autoclean_stale_worktrees() {
   local dry_run=0
   [ "${1:-}" = "--dry-run" ] && dry_run=1
   local candidates=0 total_mb=0
-  for repo_dir in "$BASE_DIR"/*/; do
+  local project repo_dir gh_repo
+  for project in "${REPOS[@]}"; do
+    repo_dir="$BASE_DIR/$project"
     [ -d "$repo_dir/.git" ] || continue
-    local project; project=$(basename "$repo_dir")
+    if ! gh_repo=$(github_repo_of "$repo_dir"); then
+      log "autoclean: no GitHub origin for $project — skipping its worktrees"
+      continue
+    fi
 
     # One API call per repo to get all open PR branches. gh's default page is
     # 30; a PR past that would read as "no open PR" and its worktree deleted.
     local open_branches
-    if ! open_branches=$(gh pr list --repo "alexsiri7/$project" --state open --limit 200 \
+    if ! open_branches=$(gh pr list --repo "$gh_repo" --state open --limit 200 \
         --json headRefName --jq '.[].headRefName' 2>/dev/null); then
       log "autoclean: gh pr list failed for $project — skipping its worktrees"
       continue

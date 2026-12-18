@@ -40,6 +40,7 @@ section_lines() {
 ROW_ONLY='`generate-android-keystore.sh`
 `logrotate.conf`
 `lib/archon-projects.sh`
+`lib/github-origin.sh`
 `screen-bridge-issues.sh`
 `lib/ci-skip.sh`
 `doppler-push.sh`

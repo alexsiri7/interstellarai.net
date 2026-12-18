@@ -20,6 +20,7 @@ setup() {
 
     # One project with one stale worktree under the legacy layout.
     git init -q "$BASE_DIR/reli"
+    git -C "$BASE_DIR/reli" remote add origin https://github.com/alexsiri7/reli.git
     export STALE="$BASE_DIR/.archon/worktrees/ext-fast/reli/archon/task-archon-ship-1"
     mkdir -p "$STALE"
     dd if=/dev/zero of="$STALE/blob" bs=1M count=3 status=none

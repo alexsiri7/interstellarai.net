@@ -87,6 +87,11 @@ APP_ENV_LIB=/usr/local/lib/archon-user/factory-gh-app/app-env.sh
 # The App's installation-token minter (installed by install.sh step 7); gh-probe
 # uses it for factory repos that moved off $GH_OWNER.
 APP_MINTER=/usr/local/lib/archon-user/factory-gh-app/factory-gh-token
+# The "is this origin a plain github.com/<owner>/<repo> URL" predicate and
+# its owner/repo extraction, shared with pipeline-health-cron.sh, which
+# sources this same file straight from the checkout (interstellarai.net#440
+# review R1).
+GITHUB_ORIGIN_LIB=/usr/local/lib/archon-user/github-origin.sh
 GITHUB_API=https://api.github.com
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
 GH_SHIM_DIR=/usr/local/lib/archon-user/gh-shim
@@ -109,6 +114,7 @@ if [ "${ARCHON_AS_TEST:-}" = 1 ] && [ -z "${SUDO_USER:-}" ]; then
     FUEL_PROBE="${ARCHON_AS_FUEL_PROBE:-$FUEL_PROBE}"
     APP_ENV_LIB="${ARCHON_AS_APP_ENV_LIB:-$APP_ENV_LIB}"
     APP_MINTER="${ARCHON_AS_APP_MINTER:-$APP_MINTER}"
+    GITHUB_ORIGIN_LIB="${ARCHON_AS_GITHUB_ORIGIN_LIB:-$GITHUB_ORIGIN_LIB}"
     GITHUB_API="${ARCHON_AS_GITHUB_API:-$GITHUB_API}"
     GH_SHIM_DIR="${ARCHON_AS_GH_SHIM_DIR:-$GH_SHIM_DIR}"
     SYSTEM_PATH_TAIL="${ARCHON_AS_SYSTEM_PATH_TAIL:-$SYSTEM_PATH_TAIL}"
@@ -412,16 +418,40 @@ verb_validate() {
     run_in "$dir" "$ARCHON_BIN" validate "$sub" "${OUT[@]}"
 }
 
+# github_origin <dir> — <dir>'s origin URL, only when it is a plain
+# https://github.com/<owner>/<repo>[.git] URL, so nothing else can reach a
+# JSON request or a gh argv. The origin, not $GH_OWNER, names a factory repo:
+# filmduel moved to Alex-Siri-ltd (#399, #417). The predicate is
+# $GITHUB_ORIGIN_LIB's github_origin_of, the installed copy of
+# ops/cron/lib/github-origin.sh that pipeline-health-cron.sh sources straight
+# from the checkout (interstellarai.net#440 review R1).
+github_origin() {
+    [ -r "$GITHUB_ORIGIN_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    source "$GITHUB_ORIGIN_LIB" || return 1
+    github_origin_of "$1"
+}
+
+# github_repo <dir> — <owner>/<repo> of <dir>'s origin (see github_origin).
+# The strip is $GITHUB_ORIGIN_LIB's github_repo_of, the same function
+# pipeline-health-cron.sh's autoclean_stale_worktrees calls — the one place
+# a validated origin URL turns into owner/repo (interstellarai.net#440
+# review R1).
+github_repo() {
+    [ -r "$GITHUB_ORIGIN_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    source "$GITHUB_ORIGIN_LIB" || return 1
+    github_repo_of "$1"
+}
+
 verb_forge_check() {
     parse "--cwd" "" 0 0 name "$@"
     local dir url; dir=$(resolve_dir "$CWD_ARG" 0)
     # v0.15+ reads "remote" as a git remote URL, not a remote name: "origin"
     # names no forge host and answers no_plugin_for_host (forge.md, "Check
-    # forge access"). Pass the clone's own origin URL, and only a plain GitHub
-    # https URL, so nothing else can reach the JSON request.
-    url=$(git -C "$dir" remote get-url origin 2>/dev/null) || die 1 "no origin remote in $dir"
-    [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] \
-        || die 1 "origin of $dir is not a plain https://github.com/<owner>/<repo> URL"
+    # forge access"). Pass the clone's own origin URL.
+    url=$(github_origin "$dir") \
+        || die 1 "origin of $dir is missing or not a plain https://github.com/<owner>/<repo> URL"
     run_in "$dir" "$ARCHON_BIN" forge check --json \
         --data "{\"remote\":\"$url\",\"operations\":[\"pr.view\",\"pr.create\",\"pr.merge\"]}"
 }
@@ -482,6 +512,22 @@ app_write_owner() {
         [ "$st" = 422 ] && { printf '%s' "$o"; return 0; }
     done < <(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --installations 2>/dev/null || true)
     return 1
+}
+
+# app_open_pr_heads <project> — the head branch of every open PR of a factory
+# repo that moved off $GH_OWNER, listed through the App installation
+# app_write_owner finds: the PAT cannot list them at the old path or the new
+# one (#417). The token is minted and used inside one shell, so it never
+# reaches an argv.
+app_open_pr_heads() {
+    local p="$1" o
+    o=$(app_write_owner "$p") || return 1
+    # shellcheck disable=SC2016  # expanded by the sub_in'd shell
+    sub_in "$ARCHON_HOME_DIR" bash -c \
+        't=$("$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
+         GH_TOKEN=$t exec gh pr list --repo "$2/$3" --state open --limit 200 \
+             --json headRefName --jq ".[].headRefName" 2>/dev/null' \
+        _ "$APP_MINTER" "$o" "$p"
 }
 
 verb_gh_probe() {
@@ -560,11 +606,15 @@ verb_worktree_trim() {
     # A directory archon can always enter (see recently_written).
     cd "$ARCHON_HOME_DIR" 2>/dev/null || cd / || exit 1
     if [ "$tmp_only" = 1 ]; then trim_tmp "$dry"; return 0; fi
-    local p open wt_base wt_path name removed candidates=0 total=0 size d
+    local p repo open wt_base wt_path name removed candidates=0 total=0 size d
     for p in "${PROJECTS[@]}"; do
         [ -d "$REPOS_DIR/$p/.git" ] || continue
-        if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$GH_OWNER/$p" --state open --limit 200 \
-                --json headRefName --jq '.[].headRefName' 2>/dev/null); then
+        if ! repo=$(github_repo "$REPOS_DIR/$p"); then
+            echo "autoclean: no GitHub origin for $p — skipping its worktrees"; continue
+        fi
+        if ! open=$(sub_in "$ARCHON_HOME_DIR" gh pr list --repo "$repo" --state open --limit 200 \
+                --json headRefName --jq '.[].headRefName' 2>/dev/null) \
+           && ! open=$(app_open_pr_heads "$p"); then
             echo "autoclean: gh pr list failed for $p — skipping its worktrees"; continue
         fi
         removed=0
