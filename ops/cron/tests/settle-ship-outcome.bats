@@ -853,6 +853,8 @@ asked() { sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -r "$1"; }
         grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
         grep -q -- "Missing: impact,likelihood,options." "$GH_ARGV"
         grep -q -- '^- `Impact:` what an attacker can actually do' "$GH_ARGV"
+        grep -q -- "Handoff / Open questions section of its report" "$GH_ARGV"
+        grep -q -- "the fix belongs in" "$GH_ARGV"
         sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 9 and (.text | contains("lacked impact,likelihood,options"))'
         [[ "$output" == *"#9 — security finding whose question lacks impact,likelihood,options: not asked"* ]]
     done
@@ -911,7 +913,7 @@ archon-ship finished on #9 without a PR"*"Close the issue"* ]]
     asked_proceed
 }
 
-@test "security: a second question still lacking the parts asks about the factory, with no default and none of the verdict" {
+@test "security: a second question still lacking the parts asks the owner with the run's verdict, with no default (#426)" {
     lachesis_on
     security_unframed_verdict
     fixture labels-9 security
@@ -920,12 +922,134 @@ archon-ship finished on #9 without a PR"*"Close the issue"* ]]
     [ "$status" -eq 0 ]
     assert_parked 9
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 1 ]
-    [[ "$(asked .question)" == *"for the second time its question for the owner does not say in plain words"* ]]
+    local q
+    q=$(asked .question)
+    [[ "$q" == *"for the second time"* ]]
+    [[ "$q" == *"rate-limit lockout"* ]]
+    [[ "$q" == *"HMAC-tagged refresh tokens"* ]]
+    [[ "$q" != *"From its report:"* ]]
     [[ "$(asked .context)" == "Missing from the run's question: impact,likelihood,options (#357)."* ]]
-    [[ "$(asked .context)" != *"rate-limit lockout"* ]]
-    [[ "$(asked .question)" != *"rate-limit lockout"* ]]
     sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") or has("options") or has("wait_days") | not'
     [[ "$output" == *"default none (security question withheld)"* ]]
+}
+
+# security_report_verdict <section> — a security finding's verdict without the
+# risk parts, whose triage report carries complete ones under <section>.
+security_report_verdict() {
+    fixture labels-9 security
+    mkdir -p "$T/report"
+    printf 'Not done: blocked on an owner choice on the session token store.\nReport: %s\n' "$T/report/triage.md" > "$RUN_LOG"
+    cat > "$T/report/triage.md" <<REPORT
+# Triage: #9
+
+## $1
+
+Impact: a stolen refresh token keeps working for 30 days; account data is readable with it.
+Likelihood: low; the attacker needs the device or its backup first.
+Options: (a) rotate refresh tokens on use, two days of work (recommended); (b) shorten their life to a day, users sign in more often.
+
+## Contract
+
+**READY.**
+REPORT
+}
+
+@test "security: a verdict without the parts asks with them when its report's Handoff carries them (#426)" {
+    lachesis_on
+    security_report_verdict Handoff
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
+
+Impact: a stolen refresh token keeps working for 30 days; account data is readable with it.
+Likelihood: low; the attacker needs the device or its backup first.
+Options: (a) rotate refresh tokens on use, two days of work (recommended); (b) shorten their life to a day, users sign in more often.
+
+archon-ship finished on #9 without a PR"* ]]
+}
+
+@test "security: parts the report quotes outside its Handoff are not the run's framing (#426)" {
+    lachesis_on
+    security_report_verdict 'Source and outcome'
+    printf '\n## Handoff\n\nThe owner picks the token store.\n' >> "$T/report/triage.md"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    assert_released 9
+    grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
+}
+
+@test "security: a second question carries the parts the report does have (#426)" {
+    lachesis_on
+    security_report_verdict Handoff
+    sed -i -e '/^Impact:/d' -e 's/ (recommended)//' "$T/report/triage.md"
+    fixture comments-9 '<!-- archon-settle-risk-reframe -->'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    local q
+    q=$(asked .question)
+    [[ "$q" == *"for the second time"* ]]
+    [[ "$q" == *"From its report:
+Likelihood: low; the attacker needs the device or its backup first.
+Options: (a) rotate refresh tokens on use"* ]]
+    [[ "$q" != *"Impact:"* ]]
+    [[ "$(asked .context)" == *"$T/report/triage.md"* ]]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") | not'
+}
+
+# The real musenmingle#505 verdict (2026-12-17): one read-only production
+# check only an operator can make, no choice for the owner.
+@test "security: a stop on an operator-only dashboard check is asked as an owner-only blocker, never withheld (#426)" {
+    lachesis_on
+    fixture labels-9 security
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on Confirming production's TRUSTED_PROXY_COUNT is actually 1 is a Railway-dashboard-only check: .railway/railway.ts:33 deliberately preserve()s that variable, so no coding run can set, read, or verify it. PR #545 (merged) already delivers both code-deliverable acceptance items (startup log of the effective value, README documentation); only this operator-only confirmation remains, and the project's triage policy routes anything outside its named closable-without-a-person reasons to the owner.
+Report: /x/triage.md
+LOG
+    ref 545 merged-pr
+    local marker
+    for marker in none present; do
+        : > "$LACHESIS_ARGV"; : > "$GH_ARGV"
+        [ "$marker" = present ] && fixture comments-9 '<!-- archon-settle-risk-reframe -->'
+        run "$SCRIPT" testproj 9 "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked 9
+        [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ] || { echo "marker $marker reframed"; return 1; }
+        [ "$(asked_default)" = "" ]
+        [[ "$(asked .question)" != *"for the second time"* ]] || { echo "marker $marker withheld"; return 1; }
+        [[ "$output" == *"(owner-only blocker)"* ]]
+    done
+}
+
+@test "security: a secret, a fix in an unregistered repo or a dependency elsewhere is asked, never withheld (#426)" {
+    lachesis_on
+    local case
+    for case in secret unregistered dependency; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        case $case in
+            secret)
+                fixture labels-9 security
+                printf 'Not done: blocked on the owner must set FEEDBACK_API_TOKEN as a Worker secret before the signature check can run.\nReport: /x\n' > "$RUN_LOG" ;;
+            unregistered)
+                fix_elsewhere_verdict
+                lachesis_registers alexsiri7/lachesis ;;
+            dependency)
+                fixture labels-9 security
+                printf 'Not done: blocked on the token check depends on alexsiri7/other#3 landing first.\nReport: /x\n' > "$RUN_LOG" ;;
+        esac
+        local n=9
+        [ "$case" = unregistered ] && { n=477; fixture labels-477 security; }
+        run "$SCRIPT" testproj "$n" "$RUN_LOG"
+        [ "$status" -eq 0 ]
+        assert_parked "$n"
+        [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ] || { echo "case $case reframed"; return 1; }
+        [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 1 ] || { echo "case $case not asked"; return 1; }
+        [[ "$(asked .question)" != *"for the second time"* ]]
+        [ "$case" != secret ] || [[ "$(asked .question)" == *"waits on a secret or credential"* ]]
+    done
 }
 
 @test "security: an issue that cannot be read is not gated as a security finding, and keeps the ordinary unreadable-issue fallback (#357)" {
