@@ -377,6 +377,20 @@ EOF
     grep -q 'label:requirements-gap is:issue is:closed closed:>=' "$T/argv"
 }
 
+# Review #447 round-1-this-cycle R1: the search used to hardcode
+# "user:alexsiri7" instead of reading $TRUST_OWNER, even though this script
+# sources lib/trust.sh (which sets TRUST_OWNER, overridable via
+# ARCHON_CRON_TRUST_FILE) a few lines above. Behavior-preserving under the
+# default (TRUST_OWNER unset expands to alexsiri7 either way) — this proves
+# the override path specifically.
+@test "the closed requirements-gap search follows an overridden TRUST_OWNER, not a hardcoded login" {
+    export TRUST_OWNER=someone-else
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    grep -q 'user:someone-else label:requirements-gap is:issue is:closed closed:>=' "$T/argv"
+    ! grep -q 'user:alexsiri7 label:requirements-gap' "$T/argv" || false
+}
+
 @test "an untrusted commenter's settled marker is never read as the audit's own evidence" {
     cat > "$T/gh-search.json" <<'EOF'
 {"total_count":2,"items":[

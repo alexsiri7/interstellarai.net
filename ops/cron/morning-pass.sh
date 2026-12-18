@@ -289,7 +289,7 @@ snap_pickup() {
 snap_requirements_closed() {
   local since found repo n title url comments evidence count=0 lines=""
   since=$(date -u -d '-24 hours' +%FT%TZ)
-  if ! found=$(timeout 30 gh api -X GET search/issues -f q="user:alexsiri7 label:$REQUIREMENTS_GAP_LABEL is:issue is:closed closed:>=$since" -f per_page=100 2>/dev/null); then
+  if ! found=$(timeout 30 gh api -X GET search/issues -f q="user:$TRUST_OWNER label:$REQUIREMENTS_GAP_LABEL is:issue is:closed closed:>=$since" -f per_page=100 2>/dev/null); then
     echo "could not search the closed requirements-gap issues"; return
   fi
   while IFS=$'\t' read -r repo n title url; do

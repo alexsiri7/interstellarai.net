@@ -497,6 +497,47 @@ pulls_fixture() {
     [ "$(report | jq -c '[.outcome, .issues]')" = '["clean",[]]' ]
 }
 
+# Review #447 round-1-this-cycle R2: audit_spec resets group_title_prefix="" at
+# its own top, the only thing stopping a requirements audit's unlabelled
+# grouped-issue search from leaking into a later, different-kind audit later
+# the same night — both run in the same shell process, with no subshell
+# boundary between them, via the top-level `while` loop's repeated
+# sweep_once/audit_spec calls. Runs a requirements audit on reli, then (still
+# the same process, SWEEP_MAX_AUDITS=2) a security audit on filmduel, and
+# checks filmduel's read_findings never issues the unlabelled search that only
+# a requirements-kind audit's grouped issue should trigger.
+@test "a requirements audit's grouped-issue search does not leak into a later different-kind audit the same night" {
+    export SWEEP_MAX_AUDITS=2
+    jq -nc '{reason: "selected", audit: {repo: "alexsiri7/reli", kind: "requirements", capability: null, model: "claude"}}' \
+      > "$TEST_TMP/next-1.json"
+    jq -nc '{reason: "selected", audit: {repo: "alexsiri7/filmduel", kind: "security", capability: null, model: "claude"}}' \
+      > "$TEST_TMP/next-2.json"
+    cat > "$TEST_TMP/lachesis" <<EOF
+#!/usr/bin/env bash
+echo "\$1 \$2" >> "\$HOME/lachesis-calls"
+case "\$1" in
+  next_issue)
+    n=\$(grep -c '^next_issue ' "\$HOME/lachesis-calls")
+    if [ "\$n" -le 1 ]; then cat "$TEST_TMP/next-1.json"; else cat "$TEST_TMP/next-2.json"; fi
+    ;;
+  read_audit_history) cat "$TEST_TMP/history.json" ;;
+  *) echo '{}' ;;
+esac
+EOF
+    chmod +x "$TEST_TMP/lachesis"
+
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 2 ]
+    # the requirements audit on reli does reach the grouped search — otherwise
+    # this test would pass vacuously without the mechanism it's checking.
+    grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
+    # the security audit on filmduel reads only its own labelled listing...
+    grep -q '^api repos/alexsiri7/filmduel/issues?creator=factory-bot&labels=security&state=all&since=' "$GH_CALLS"
+    # ...and never the unlabelled grouped-issue search reli's requirements audit used.
+    ! grep -q '^api repos/alexsiri7/filmduel/issues?creator=factory-bot&state=all&since=' "$GH_CALLS" || false
+}
+
 @test "GitHub unreadable after the run: reported failed, not clean, and notified" {
     export GH_FAIL=1
     run "$SCRIPT"
