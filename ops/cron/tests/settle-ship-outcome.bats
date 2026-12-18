@@ -4373,6 +4373,66 @@ ${lines}
     assert_parked 505
 }
 
+@test "setting read: a tier-3 finding closes too, since the record stands in for the owner's answer" {
+    setting_issue
+    tier_outcome 3 'Not done: blocked on a confirmed production setting: `TRUSTED_PROXY_COUNT` = `1`; merged: #510'
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+}
+
+@test "setting read: only the latest record counts, whichever value an older one read" {
+    # two_records <older value> <newer value> — both the owner's, in the form.
+    two_records() {
+        setting_record alexsiri7 OWNER 1 "$1"
+        mv "$T/fixtures/comments-json-505" "$T/older"
+        setting_record alexsiri7 OWNER 1 "$2"
+        jq -s '.[0] + [.[1][1] | .html_url |= sub("-2$"; "-3")]' "$T/older" "$T/fixtures/comments-json-505" > "$T/c" \
+            && mv "$T/c" "$T/fixtures/comments-json-505"
+    }
+    setting_issue
+    two_records 1 2
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"issuecomment-3 reads \`2\`, not the \`1\` the finding needs"* ]]
+
+    : > "$GH_ARGV"
+    two_records 2 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "issues/505#issuecomment-3):" "$GH_ARGV"
+}
+
+# FC_SETTING_RE hand-copies this grammar from triage.md, as SPLIT_RE does the
+# split's: a reword of the policy must still be recognized.
+@test "setting read: FC_SETTING_RE still matches the exact grammar triage.md specifies" {
+    local triage_md template filled
+    triage_md="$(cd "$(dirname "$SCRIPT")/../../.." && pwd)/.archon/sdlc/policy/triage.md"
+    template=$(grep -oE '`a confirmed production setting: .*#<PR>`' "$triage_md" | sed -E 's/^`//; s/`$//')
+    [ -n "$template" ]
+    filled=${template//<SETTING>/TRUSTED_PROXY_COUNT}
+    filled=${filled//<value the finding needs>/1}
+    filled=${filled//#<PR>, #<PR>/#510, #511}
+    [ "$filled" != "$template" ]
+    [[ "$filled" != *"<"* ]]
+
+    setting_issue
+    printf 'Not done: blocked on %s\nReport: /x/triage.md\n' "$filled" > "$RUN_LOG"
+    ref 511 merged-pr
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "its changes are merged (#510 #511)" "$GH_ARGV"
+}
+
 @test "setting read: the morning pass's prompt gives the record form settle reads" {
     source "$(dirname "$SCRIPT")/factory-close.sh"
     prompt="$(dirname "$SCRIPT")/../prompts/morning-pass.md"
