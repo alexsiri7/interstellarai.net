@@ -28,6 +28,26 @@ bash -c 'source /mnt/ext-fast/interstellarai.net/ops/cron/lib/lachesis.sh && lac
 
 `read_fuel` answers for both Claude accounts (`factory` and `main`) in one call; report each one.
 
+### A production setting read in the startup logs
+
+When a security finding waits only on the value of a setting in production (say, is `TRUSTED_PROXY_COUNT` 1?), and the app's own startup log states it, read it there and record the reading on the issue, so the factory can close the finding without asking the owner (#455). Use it only for a setting whose value the app itself prints at startup, read in its own startup log lines, never in a config store, Doppler, an environment dump or a secrets file. Never for a secret (a key, token, password, credential, DSN, or anything that grants access): never record its value, anywhere; put the question in the message instead. Read every startup the logs still hold, and record what each one says, even when they disagree; the factory, not you, judges whether the value is the one the finding needs.
+
+Post the record with `gh issue comment <n> --repo alexsiri7/<repo> --body-file <a file in the run directory>` from this session's shell, never through Lachesis `post_comment`: the factory accepts it only from the owner's own GitHub account, the one this shell's `gh` uses. It is exactly this form, one `- ` line per startup, oldest first, each with that startup's value and its log line verbatim:
+
+```
+Production setting read in the app's startup logs (morning pass, <today, YYYY-MM-DD>)
+
+Setting: `<SETTING>`
+Value: `<the value>`
+Startups: <number of startups>, <first startup's YYYY-MM-DD> to <last startup's YYYY-MM-DD>
+- <YYYY-MM-DD HH:MM> value `<the value this startup logged>`: <the startup log line, verbatim>
+
+<!-- morning-pass:production-setting -->
+<!-- lachesis:automated -->
+```
+
+Name the reading in the message's `Fixed:` line, and log it in `actions.log`.
+
 ## Host health
 
 The snapshot at the end of this prompt was collected by the cron just before this session started. Use it, and check anything you are about to act on again live first: it may be minutes old.

@@ -30,6 +30,10 @@
 #                  spec file that exists on the default branch.
 #   feedback       in-app feedback whose text describes no defect, which the
 #                  verdict calls praise or no defect.
+#   setting-read   a security finding that waits only on a production
+#                  setting's value, which the morning pass read in the app's
+#                  own startup logs and recorded on the issue (#455). No cue:
+#                  the verdict's fixed grammar (FC_SETTING_RE) names it.
 #
 # The caller vetoes precedent, spec and feedback on a tier-3 outcome
 # (lib/severity.sh) and on a verdict that leaves a spec decision to the owner
@@ -202,6 +206,58 @@ fc_owner_decision() {
   text=$(tr '\n' ' ' <<<"$text" | sed -E 's/ +/ /g; s/^ //; s/ $//')
   [ "${#text}" -gt 300 ] && text="${text:0:300}…"
   printf '%s\t%s\n' "$url" "$text"
+}
+
+# The blocked_reason this project's triage policy gives a security finding
+# that waits only on a production setting the morning pass read (#455):
+#   a confirmed production setting: `<SETTING>` = `<value the finding needs>`; merged: #<PR>, #<PR>
+# shellcheck disable=SC2016,SC2034  # the backticks are literal; read by settle
+FC_SETTING_RE='a confirmed production setting: `([A-Za-z_][A-Za-z0-9_.-]*)` = `([^`]+)`; merged: (#[0-9]+(, #[0-9]+)*)'
+# A setting whose name says it holds a credential. Its value is never
+# recorded, so no reading of it can confirm anything.
+# shellcheck disable=SC2034
+FC_SECRET_SETTING_RE='KEY|TOKEN|SECRET|PASS|CREDENTIAL|PRIVATE|DSN|AUTH|COOKIE|SALT|CERT'
+# The first line of the morning pass's record (prompts/morning-pass.md, "A
+# production setting read in the startup logs") and its marker.
+FC_SETTING_HEAD="Production setting read in the app's startup logs (morning pass, "
+FC_SETTING_MARKER='<!-- morning-pass:production-setting -->'
+
+# fc_setting_reading <repo> <issue> <setting> <value> — echoes the evidence
+# paragraph, and is true, when the morning pass's latest record of <setting>
+# on the issue shows <value> at every startup it covers. Otherwise echoes why
+# not and is false. The morning pass posts with the owner's own gh, so a
+# record counts only from the repository owner's login with OWNER
+# association: anyone can comment the same text on a public repository, or
+# type the lachesis:automated marker. A record must open with
+# FC_SETTING_HEAD, which no settle or park comment does.
+# shellcheck disable=SC2016  # the backticks are the record's markdown
+fc_setting_reading() {
+  local repo="$1" issue="$2" setting="$3" want="$4" owner="${1%%/*}" last url rec
+  local value count first lastd lines n values
+  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
+  jqf+=" | select((.body // \"\") | gsub(\"\\r\"; \"\") | startswith(\"$FC_SETTING_HEAD\")"
+  jqf+=" and contains(\"$FC_SETTING_MARKER\") and contains(\"\\nSetting: \`$setting\`\\n\"))"
+  jqf+=" | [.html_url // \"\", (.body | gsub(\"\\r\"; \"\"))] | @json"
+  if ! last=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq "$jqf" 2>/dev/null | tail -n 1); then
+    echo "its comments could not be read"; return 1
+  fi
+  [ -n "$last" ] || { echo "no morning-pass record of \`$setting\` is on the issue"; return 1; }
+  url=$(jq -r '.[0]' <<<"$last") rec=$(jq -r '.[1]' <<<"$last")
+  value=$(sed -nE 's/^Value: `([^`]+)`$/\1/p' <<<"$rec" | head -1)
+  read -r count first lastd < <(sed -nE \
+    's/^Startups: ([0-9]+), ([0-9]{4}-[0-9]{2}-[0-9]{2}) to ([0-9]{4}-[0-9]{2}-[0-9]{2})$/\1 \2 \3/p' <<<"$rec" | head -1)
+  lines=$(grep -E '^- [0-9]{4}-[0-9]{2}-[0-9]{2}[^`]* value `[^`]+`: .+' <<<"$rec")
+  n=$(grep -c . <<<"$lines")
+  if [ -z "$value" ] || [ -z "$count" ] || [ "$count" -lt 1 ] || [ "$n" -ne "$count" ]; then
+    echo "the record $url is not in the morning pass's form"; return 1
+  fi
+  values=$(sed -E 's/^[^`]* value `([^`]+)`: .*/\1/' <<<"$lines" | sort -u)
+  if [ "$values" != "$value" ]; then
+    echo "the startups the record $url covers disagree on the value ($(paste -sd, - <<<"$values"))"; return 1
+  fi
+  [ "$value" = "$want" ] || { echo "the record $url reads \`$value\`, not the \`$want\` the finding needs"; return 1; }
+  printf 'the morning pass read `%s` = `%s` in the app'\''s own startup log at all %s startups from %s to %s (%s):\n%s\n' \
+    "$setting" "$value" "$count" "$first" "$lastd" "$url" "$(sed -E 's/^- /> /' <<<"$lines")"
 }
 
 # fc_spec_paths <repo> <verdict text> — echoes the spec files the verdict
