@@ -560,7 +560,9 @@ issue), carries `Impact:` (saying whether data is exposed), `Likelihood:` and
 another repository (#370) — has nothing to frame and gets its ordinary question (#426).
 Otherwise it is not asked: the issue runs again once with that direction (an
 `archon-settle-risk-reframe` comment marker), and after that the owner is asked with
-the run's verdict and whatever parts its report has, with no default; an issue that
+the run's verdict and whatever labelled parts its report has, or the report's own
+text when it has content but none of it carries a label (options written as plain
+prose, say), with no default; an issue that
 cannot be read carries no label or title to check, so it is not gated here and keeps the
 ordinary any-`gh`-failure park. Under the same gates, a `Not done: blocked on` verdict on a
 `security`-labelled issue whose body states `**Severity:** MEDIUM` or `LOW` (as

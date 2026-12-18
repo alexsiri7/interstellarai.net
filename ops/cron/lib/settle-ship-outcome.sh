@@ -1500,8 +1500,11 @@ owner_secret=0
 # owner (not_owner_choice) has nothing to frame and gets its ordinary question
 # (#426). Any other one lacking them is not asked: the issue runs again once
 # with that direction, and if the next run still lacks them the owner is
-# asked with the run's verdict and whatever parts its report has, but no
-# default. With pickup off settle asks nothing, so nothing here applies. An
+# asked with the run's verdict and whatever labelled parts its report has;
+# when the report is non-empty but none of its parts carry a label (options
+# written as plain prose, say), the report's own text stands in for them
+# instead of being dropped, still with no default. With pickup off settle
+# asks nothing, so nothing here applies. An
 # issue that could not be read carries no labels or title (view_ok=0 above),
 # so security_finding is false for it and it falls through to the ordinary
 # fallback below — the pre-existing "any gh failure parks" promise still
@@ -1576,6 +1579,7 @@ ${question}" ;;
 
 The run's verdict: ${verdict_block:0:600}"
     risk_report_parts=$(risk_framing_parts "$risk_report" | grep -vE '^(Impact|Likelihood|Options): *$')
+    [ -z "$risk_report_parts" ] && [ -n "$risk_report" ] && risk_report_parts="${risk_report:0:600}"
     [ -n "$risk_report_parts" ] && question+="
 
 From its report:

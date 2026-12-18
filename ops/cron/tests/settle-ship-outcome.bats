@@ -1012,6 +1012,39 @@ Options: (a) rotate refresh tokens on use"* ]]
     sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") | not'
 }
 
+# musenmingle#506 (2026-12-18): the run named its options in the Handoff
+# section's prose, as the issue itself described, but without the
+# Impact:/Likelihood:/Options: labels risk_framing_parts looks for. The
+# labelled extraction then has nothing to show, and the owner's framed
+# question must fall back to the report's own text rather than dropping it.
+@test "security: a second question falls back to the report's own words when none of them carry a label (#426)" {
+    lachesis_on
+    fixture labels-9 security
+    mkdir -p "$T/report"
+    printf 'Not done: blocked on an owner choice on the session token store.\nReport: %s\n' "$T/report/triage.md" > "$RUN_LOG"
+    cat > "$T/report/triage.md" <<'REPORT'
+# Triage: #9
+
+## Handoff
+
+A stolen refresh token keeps working for 30 days and account data is readable with it. The owner can rotate refresh tokens on use, two days of work, or shorten their life to a day so users sign in more often.
+
+## Contract
+
+**READY.**
+REPORT
+    fixture comments-9 '<!-- archon-settle-risk-reframe -->'
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    local q
+    q=$(asked .question)
+    [[ "$q" == *"for the second time"* ]]
+    [[ "$q" == *"From its report:"*"A stolen refresh token keeps working for 30 days"*"shorten their life to a day so users sign in more often."* ]]
+    [[ "$(asked .context)" == *"$T/report/triage.md"* ]]
+    sed -n 's/^ask_question //p' "$LACHESIS_ARGV" | jq -e 'has("default") | not'
+}
+
 # The real musenmingle#505 verdict (2026-12-17): one read-only production
 # check only an operator can make, no choice for the owner.
 @test "security: a stop on an operator-only dashboard check is asked as an owner-only blocker, never withheld (#426)" {
