@@ -17,6 +17,9 @@ setup() {
     # them) comes from claim-<N>; absent = open with no labels; GH_CLAIM_FAIL
     # fails it. claim_factory_park's park comments, from park-comment-<N>
     # (created_at per line), its labeled events from events-<N>.
+    # claim_triage_skip's archon:skipped and archon:triage-in-progress label
+    # events, from label-events-<N> (`created_at<TAB>event<TAB>label<TAB>actor`
+    # lines, oldest first); absent = none.
     # The api stubs return what `gh api --jq` would print: a count for
     # blocked_by/sub_issues (has_open_blockers only reads the length), a bare
     # timestamp for /events (when the label was last added; absent = never).
@@ -85,6 +88,7 @@ case "$*" in
   *"pr list"*)                                 echo 0 ;;
   *dependencies/blocked_by*)                   cat "$GH_FIXTURES/blockers-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
   *sub_issues*)                                cat "$GH_FIXTURES/children-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
+  */events*unlabeled*)                         cat "$GH_FIXTURES/label-events-$(issue_of "$3")" 2>/dev/null || true ;;
   */events*)                                   cat "$GH_FIXTURES/events-$(issue_of "$*")" 2>/dev/null || true ;;
   *"issue edit"*)                              exit "${GH_EDIT_RC:-0}" ;;
   *"issue close"*)                             exit "${GH_CLOSE_RC:-0}" ;;
@@ -138,7 +142,7 @@ STUB
     PROMOTED_ISSUES=()
 
     # shellcheck disable=SC1090
-    source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN)_SECONDS=' "$SCRIPT_FILE")
+    source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN|TRIAGE_SKIP_WINDOW)_SECONDS=' "$SCRIPT_FILE")
     # shellcheck source=../lib/human-labels.sh
     source "$(dirname "$SCRIPT_FILE")/lib/human-labels.sh"
     # shellcheck source=../lib/ship-verdict.sh
@@ -154,6 +158,8 @@ STUB
     load_fn fire_ship
     load_fn claim_ok
     load_fn claim_factory_park
+    load_fn claim_triage_skip
+    load_fn claim_release_triage_skip
     # Lachesis pickup is the owner's switch (lib/lachesis.sh); off unless a
     # test turns it on.
     LACHESIS_PICKUP_ON=0
@@ -1698,7 +1704,7 @@ pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
     issue_json 43
     issue_json 44
     claim_fixture 42 open '["factory-gap"]'
-    claim_fixture 43 open '["bug","archon:skipped"]'
+    claim_fixture 43 open '["bug","archon:in-progress"]'
     backlog_of 42 43 44
     listed_labels 42=factory-gap 43=bug 44=bug
 
@@ -1773,24 +1779,37 @@ pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
     [ "$(pickup_status refusals)" = 2 ]
 }
 
-@test "lachesis: an owner-skipped offer holds the repo and is recorded as a refusal; a launch ends the streak" {
+@test "lachesis: an owner-skipped offer is passed for the next eligible one, in the same tick (#451)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    issue_json 43
+    issue_json 44
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    claim_fixture 43 open '["bug","archon:skipped"]'
+    echo 2026-12-04T14:29:37Z > "$T/fixtures/events-42"
+    backlog_of 42 43 44
+    listed_labels 42=bug,archon:skipped 43=bug,archon:skipped 44=bug
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #44" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 1 ]
+    grep -q -- "issue edit 44 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(pickup_status refusals)" = 0 ]
+}
+
+@test "lachesis: a backlog the owner skipped launches nothing and is not a refusal streak" {
     lachesis_on
     next_offers alexsiri7/testproj 42
     issue_json 42
     claim_fixture 42 open '["bug","archon:skipped"]'
+    backlog_of 42
 
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "none" ]
-    [ "$(grep -c '^get_backlog' "$LACHESIS_ARGV")" -eq 0 ]
-    [ "$(pickup_status refusals)" = 1 ]
-    [ "$(pickup_status refused_since)" -gt 0 ]
-    [ "$(pickup_status reason)" = "#42 not claimed: it is labelled archon:skipped" ]
-
-    rm "$T/fixtures/claim-42"
-    lachesis_pick testproj
-    [ "$SUMMARY_ACTION" = "pickup #42" ]
-    [ "$(pickup_status refusals)" = 0 ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
     [ "$(pickup_status refused_since)" = 0 ]
 }
 
@@ -2339,11 +2358,12 @@ claim_fixture() {
     issue_json 42
     claim_fixture 42 open '["bug","archon:skipped"]'
     echo 2026-12-04T14:29:37Z > "$T/fixtures/events-42"
+    backlog_of 42
 
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "none" ]
-    [ "$SUMMARY_NOTE" = "#42 not claimed: it is labelled archon:skipped" ]
+    [ "$SUMMARY_NOTE" = "#42 not claimed: it is labelled archon:skipped; every issue left is reserved for the owner (1)" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
 }
 
@@ -2373,6 +2393,94 @@ claim_fixture() {
 
     [ "$SUMMARY_ACTION" = "pickup #42" ]
     grep -q -- "issue edit 42 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+# vlc-subtitle-sync #17's label events (2026-12-17): released by settle, then
+# labelled archon:skipped by archon-triage-issue's apply-label step.
+triage_skip_events() {
+    printf '%s\t%s\t%s\t%s\n' \
+        2026-12-17T12:17:57Z labeled archon:triage-in-progress alexsiri7 \
+        2026-12-17T12:18:24Z unlabeled archon:triage-in-progress 'alex-siri-ltd-factory[bot]' \
+        2026-12-17T12:18:25Z labeled archon:skipped 'alex-siri-ltd-factory[bot]' > "$T/fixtures/label-events-$1"
+}
+
+@test "claim: lachesis_pick removes the factory triage's archon:skipped and claims the issue (#451)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    triage_skip_events 42
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    [ "$(gh_calls -- 'issue comment 42 ')" -eq 1 ]
+    [ "$(grep -n -- '^issue edit 42 --repo alexsiri7/testproj --remove-label archon:skipped$' "$GH_ARGV" | cut -d: -f1)" -lt \
+      "$(grep -n -- '^issue edit 42 --repo alexsiri7/testproj --add-label archon:in-progress$' "$GH_ARGV" | cut -d: -f1)" ]
+    grep -q '^add_note .*"issue":42' "$LACHESIS_ARGV"
+}
+
+@test "claim: an archon:skipped the owner adds after the factory triage's is the owner's" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    triage_skip_events 42
+    printf '%s\t%s\t%s\t%s\n' \
+        2026-12-17T13:00:00Z unlabeled archon:skipped alexsiri7 \
+        2026-12-17T13:00:05Z labeled archon:skipped alexsiri7 >> "$T/fixtures/label-events-42"
+    backlog_of 42
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment')" -eq 0 ]
+    [[ "$SUMMARY_NOTE" == "#42 not claimed: it is labelled archon:skipped;"* ]]
+}
+
+@test "claim: the owner's own triage-then-skip a while later is the owner's" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    printf '%s\t%s\t%s\t%s\n' \
+        2026-12-17T12:17:57Z labeled archon:triage-in-progress alexsiri7 \
+        2026-12-17T12:18:24Z unlabeled archon:triage-in-progress alexsiri7 \
+        2026-12-17T12:30:00Z labeled archon:skipped alexsiri7 > "$T/fixtures/label-events-42"
+    backlog_of 42
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+}
+
+@test "claim: a factory triage's archon:skipped that cannot be removed is not claimed" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    claim_fixture 42 open '["bug","archon:skipped"]'
+    triage_skip_events 42
+
+    GH_EDIT_RC=1 lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue comment')" -eq 0 ]
+    [ "$(gh_calls -- '--add-label archon:in-progress')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 1 ]
+}
+
+@test "claim: label pickup refuses a factory triage's archon:skipped" {
+    echo '[{"number":20}]' > "$T/fixtures/queued.json"
+    claim_fixture 20 open '["archon:queued","archon:skipped"]'
+    triage_skip_events 20
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls 'issue edit 20 ')" -eq 0 ]
 }
 
 @test "claim: the fresh read is the REST issue, not the lagging search listing" {
