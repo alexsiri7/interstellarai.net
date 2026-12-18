@@ -126,8 +126,8 @@
 # marker with #377; MEDIUM and above, or any verdict not in the form, still
 # ask.
 #
-# A security finding that waits only on a production setting's value closes
-# with the reasons above, pickup on or off and on any tier (#455), when triage
+# A security finding that waits only on a production setting's value is one
+# of the closes with a reason, pickup on or off and on any tier (#455): it closes when triage
 # says so in the fixed grammar FC_SETTING_RE (lib/factory-close.sh), the
 # setting is no secret, every PR it names is merged, and the morning pass's
 # latest record of that setting on the issue, posted from the owner's own
