@@ -3,6 +3,7 @@
 # Usage:
 #   source "$SCRIPT_DIR/lib/claude-auth.sh"
 #   claude_auth_check "$dir"    # probe one config dir, alert/recover, 0 = usable
+#   claude_auth_check main      # the owner's main account (lib/main-account.sh)
 #
 # `claude auth status` still reports loggedIn: true for a config dir whose
 # OAuth token the API rejects (401 on ~/.claude-secondary from 2026-09-11 lost
@@ -30,6 +31,8 @@ _ARCHON_CLAUDE_AUTH_SH=1
 source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
+# shellcheck source=lib/main-account.sh
+source "$(dirname "${BASH_SOURCE[0]}")/main-account.sh"
 
 # Colon-separated config dirs; Doppler may override (secrets_load runs later).
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
@@ -39,13 +42,16 @@ CLAUDE_AUTH_PROBE_TIMEOUT="${CLAUDE_AUTH_PROBE_TIMEOUT:-90}"
 
 # Echoes the probe's last output line (the API error on failure).
 # The account "archon" (lib/run-as.sh, ARCHON_RUN_AS=archon) is the factory
-# user's own credential, probed as that user through the wrapper.
+# user's own credential and "main" the owner's main account the factory falls
+# back to (lib/main-account.sh); both are probed as that user through the wrapper.
 claude_auth_probe() {
   local dir="$1" out rc
-  if [ "$dir" = archon ]; then
+  if [ "$dir" = archon ] || [ "$dir" = main ]; then
+    local -a account=()
+    [ "$dir" = main ] && account=(--account main)
     out=$(timeout "$((CLAUDE_AUTH_PROBE_TIMEOUT + 15))" \
       sudo -n -u "${ARCHON_AS_USER:-archon}" "${ARCHON_AS_WRAPPER:-/usr/local/bin/archon-as-archon}" \
-      claude-probe "$CLAUDE_AUTH_PROBE_TIMEOUT" </dev/null 2>&1)
+      "${account[@]}" claude-probe "$CLAUDE_AUTH_PROBE_TIMEOUT" </dev/null 2>&1)
   else
     out=$(CLAUDE_CONFIG_DIR="$dir" CLAUDECODE=0 \
       timeout "$CLAUDE_AUTH_PROBE_TIMEOUT" claude -p --model haiku "ok" </dev/null 2>&1)
@@ -60,10 +66,19 @@ claude_auth_issue_title() { echo "Claude account auth failing: $1"; }
 
 # The command that fixes a failing account.
 claude_auth_login_cmd() {
-  if [ "$1" = archon ]; then
-    echo "claude setup-token   # then: sudo /mnt/ext-fast/interstellarai.net/ops/host/archon-user/install.sh --set-claude-token"
+  case "$1" in
+    archon) echo "claude setup-token   # then: sudo /mnt/ext-fast/interstellarai.net/ops/host/archon-user/install.sh --set-claude-token" ;;
+    main) echo "claude setup-token   # logged in as the main account; then: sudo /mnt/ext-fast/interstellarai.net/ops/host/archon-user/install.sh --set-claude-token --account main" ;;
+    *) echo "CLAUDE_CONFIG_DIR=$1 claude auth login" ;;
+  esac
+}
+
+# What a failing account stops, for its tracking issue.
+claude_auth_impact() {
+  if [ "$1" = main ]; then
+    echo "so the factory cannot fall back to it while its own account is rate limited (\`lib/main-account.sh\`)"
   else
-    echo "CLAUDE_CONFIG_DIR=$1 claude auth login"
+    echo "so cron jobs that use it (the nightly sweep-audits audit) cannot run on it; \`sweep-audits.sh\` falls back to another account in \`CLAUDE_ACCOUNTS\` meanwhile"
   fi
 }
 
@@ -95,7 +110,7 @@ claude_auth_failed() {
         --color D93F0B --description "Needs a human — not picked up by archon" >/dev/null 2>&1 || true
       if gh issue create --repo "$CLAUDE_AUTH_ISSUE_REPO" --label "$HUMAN_NEEDED_LABEL" \
           --title "$(claude_auth_issue_title "$dir")" --body "$(cat <<EOF
-The Claude account in \`$dir\` fails a real request, so cron jobs that use it (the nightly sweep-audits audit) cannot run on it:
+The Claude account in \`$dir\` fails a real request, $(claude_auth_impact "$dir"):
 
 \`\`\`
 $detail
@@ -107,7 +122,7 @@ Log in again:
 $(claude_auth_login_cmd "$dir")
 \`\`\`
 
-Auto-filed by \`ops/cron/lib/claude-auth.sh\`; \`sweep-audits.sh\` falls back to another account in \`CLAUDE_ACCOUNTS\` meanwhile. This issue is closed automatically once the probe passes again.
+Auto-filed by \`ops/cron/lib/claude-auth.sh\`. This issue is closed automatically once the probe passes again.
 EOF
 )" >/dev/null 2>&1; then
         log "claude-auth: opened tracking issue for $dir"

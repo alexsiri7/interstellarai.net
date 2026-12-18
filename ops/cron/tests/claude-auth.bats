@@ -216,3 +216,70 @@ $BAD" ]
     [[ "$(claude_auth_login_cmd archon)" == "claude setup-token"* ]]
     [ "$(claude_auth_login_cmd /x/.claude)" = "CLAUDE_CONFIG_DIR=/x/.claude claude auth login" ]
 }
+
+# A sudo stub for the wrapper: --account main answers like a dead main token
+# while $TEST_TMP/main-broken exists.
+stub_wrapper() {
+    cat > "$TEST_TMP/bin/sudo" <<EOF2
+#!/usr/bin/env bash
+echo "\$*" >> "$TEST_TMP/sudo-calls"
+if [[ " \$* " == *" --account main "* ]] && [ -e "$TEST_TMP/main-broken" ]; then
+  echo "Failed to authenticate. API Error: 401 OAuth access token is invalid."
+  exit 1
+fi
+echo ok
+EOF2
+    chmod +x "$TEST_TMP/bin/sudo"
+}
+
+source_check_claude_auth() {
+    SCRIPT_FILE="$BATS_TEST_DIRNAME/../pipeline-health-cron.sh"
+    source "$BATS_TEST_DIRNAME/../lib/run-as.sh"
+    # shellcheck disable=SC1090
+    source <(awk '/^check_claude_auth\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
+    CLAUDE_ACCOUNTS="$GOOD"
+}
+
+main_account_on() {
+    export MAIN_ACCOUNT_FLAG_TEST=1 MAIN_ACCOUNT_FLAG="$TEST_TMP/main-account"
+    echo "ARCHON_MAIN_ACCOUNT=${1:-on}" > "$MAIN_ACCOUNT_FLAG"
+}
+
+@test "with ARCHON_MAIN_ACCOUNT on, a failing main account gets its own ntfy and issue, through the wrapper" {
+    source_check_claude_auth
+    stub_wrapper
+    main_account_on
+    touch "$TEST_TMP/main-broken"
+    run check_claude_auth
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_TMP/claude-calls")" = "$GOOD" ]
+    [[ "$(cat "$TEST_TMP/sudo-calls")" == "-n -u archon /usr/local/bin/archon-as-archon --account main claude-probe "* ]]
+    grep '^issue create' "$GH_CALLS" | grep -q -- "--title Claude account auth failing: main"
+    grep -q -- "--set-claude-token --account main" "$GH_CALLS"    # issue body
+    grep -q "^Claude account auth failing: main |.*--set-claude-token --account main" "$NTFY_SENTINEL"
+}
+
+@test "a main account that passes the probe again has its issue closed" {
+    source_check_claude_auth
+    stub_wrapper
+    main_account_on
+    touch "$TEST_TMP/main-broken"
+    claude_auth_check main || true
+    open_issue_for main
+    rm "$TEST_TMP/main-broken"
+    run check_claude_auth
+    [ "$status" -eq 0 ]
+    grep -q '^issue close 7' "$GH_CALLS"
+    [[ "$output" == *"main recovered — closed #7"* ]]
+    [ ! -e "$CLAUDE_AUTH_STATE_DIR/main.failing" ]
+}
+
+@test "with ARCHON_MAIN_ACCOUNT off, main is not probed at all" {
+    source_check_claude_auth
+    stub_wrapper
+    main_account_on off
+    run check_claude_auth
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_TMP/claude-calls")" = "$GOOD" ]
+    [ ! -e "$TEST_TMP/sudo-calls" ]
+}
