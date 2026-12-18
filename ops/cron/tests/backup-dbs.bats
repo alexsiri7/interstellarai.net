@@ -3,11 +3,13 @@
 # Covers the #64 regressions: empty dump rejected and deleted, wrong/missing
 # schema rejected before dumping, client older than server rejected; and the
 # PATH ordering that makes cron pick the ~/.local/bin pg_dump 17 over the
-# distro's v16.
+# distro's v16. And the age encryption: only .age + .meta reach Google
+# Drive, and an archive that cannot be encrypted is a FAILED backup.
 #
 # Run: bunx bats ops/cron/tests/backup-dbs.bats
 
 load doppler-stub
+load age-stub
 
 setup() {
     export T="$BATS_TMPDIR/backup-dbs-$$"
@@ -24,8 +26,13 @@ setup() {
     export STUB_ENV="$T/env"
     export ARCHON_CRON_SECRETS="$T/secrets.env"
     # Only reli configured; the others must be reported as skipped, not failed.
-    echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' > "$T/secrets.env"
+    printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
     export NTFY_TOPIC=""
+    # The script puts ~/.local/bin and /usr/local/bin before the inherited
+    # PATH, so stubs that must beat a host install go in $T/.local/bin.
+    age_stub "$T/.local/bin"
+    export AGE_STUB_ARGV="$T/age.argv"
 
     # rclone: no gdrive remote → SKIP branch.
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/rclone"
@@ -70,11 +77,36 @@ teardown() {
 }
 
 archives() { find "$T/backups/reli" -name '*.sql.gz' 2>/dev/null; }
+encrypted() { find "$T/backups/reli" -name '*.sql.gz.age' 2>/dev/null; }
+
+# rclone_gdrive — an rclone with a gdrive: remote whose `copy` records
+# "copy <src> <dst>" plus the sorted --files-from contents (one file per
+# line) in $T/rclone.copies, and exits $STUB_RCLONE_RC.
+rclone_gdrive() {
+    cat > "$T/.local/bin/rclone" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    listremotes) echo gdrive: ;;
+    copy)
+        shift
+        src="$1" dst="$2"; shift 2
+        files=""
+        while [ "$#" -gt 0 ]; do
+            [ "$1" = "--files-from" ] && files="$2"
+            shift
+        done
+        { echo "copy $src $dst"; [ -n "$files" ] && sort "$files"; } >> "$T/rclone.copies"
+        exit "${STUB_RCLONE_RC:-0}"
+        ;;
+esac
+STUB
+    chmod +x "$T/.local/bin/rclone"
+}
 
 @test "with no secrets.env, Doppler supplies the URL of every PG_BACKUP_PROJECTS entry" {
     rm "$T/secrets.env"
     doppler_stub "$T/bin"
-    echo '{"RELI_DB_URL":"postgresql://alice:p%40ss@db.example.com:5432/postgres"}' > "$T/doppler.json"
+    echo '{"RELI_DB_URL":"postgresql://alice:p%40ss@db.example.com:5432/postgres","BACKUP_AGE_IDENTITY":"AGE-SECRET-KEY-1STUB"}' > "$T/doppler.json"
     export DOPPLER_STUB_JSON="$T/doppler.json"
     echo dp.st.fake > "$T/doppler.token"
     export ARCHON_CRON_DOPPLER_TOKEN="$T/doppler.token"
@@ -226,21 +258,26 @@ archives() { find "$T/backups/reli" -name '*.sql.gz' 2>/dev/null; }
     [ "$(find "$T/backups/reli" -name '*.meta' 2>/dev/null | wc -l)" -eq 0 ]
 }
 
-@test "rotation removes the .meta sidecar together with its archive" {
+@test "rotation removes the .meta sidecar and the .age copy together with their archive" {
     mkdir -p "$T/backups/reli"
-    printf 'old' > "$T/backups/reli/reli-20260901-001701.sql.gz"
-    printf 'rows=1\ntable=reli.things\n' > "$T/backups/reli/reli-20260901-001701.sql.gz.meta"
-    touch -d '10 days ago' "$T/backups/reli/reli-20260901-001701.sql.gz" "$T/backups/reli/reli-20260901-001701.sql.gz.meta"
+    old="$T/backups/reli/reli-20260901-001701.sql.gz"
+    printf 'old' > "$old"
+    printf 'rows=1\ntable=reli.things\n' > "$old.meta"
+    printf 'old' > "$old.age"
+    touch -d '10 days ago' "$old" "$old.meta" "$old.age"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ ! -f "$T/backups/reli/reli-20260901-001701.sql.gz" ]
-    [ ! -f "$T/backups/reli/reli-20260901-001701.sql.gz.meta" ]
+    [ ! -f "$old" ]
+    [ ! -f "$old.meta" ]
+    [ ! -f "$old.age" ]
     [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 1 ]
 }
 
 @test "kindred-auth dumps --schema=auth and musenmingle --schema=events through their own URLs, each verified on its sanity table" {
     printf '%s\n' 'KINDRED_DB_URL=postgresql://kindred:k@kindred.example.com:5432/postgres' \
-        'MUSENMINGLE_DB_URL=postgresql://musenmingle:t@shared.example.com:5432/postgres' > "$T/secrets.env"
+        'MUSENMINGLE_DB_URL=postgresql://musenmingle:t@shared.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
     mkdir -p "$T/dumps"
     pad() { head -c 300000 /dev/urandom | base64; }
     { echo "CREATE TABLE public.entries ("; echo ");"; pad; } > "$T/dumps/public.sql"
@@ -310,4 +347,184 @@ archives() { find "$T/backups/reli" -name '*.sql.gz' 2>/dev/null; }
     echo x | gzip > "$T/backups/reli/reli-recent.sql.gz"
     run "$SCRIPT"
     [[ "$output" == *"OK: reli backed up"* ]]
+}
+
+@test "a verified backup is age-encrypted beside the plaintext, to the identity's recipient, the key never shown" {
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    a=$(archives)
+    [ -f "$a" ]
+    [ "$(encrypted)" = "$a.age" ]
+    [ -f "$a.meta" ]
+    grep -qx -- "-r age1stubrecipient -o $a.age $a" "$AGE_STUB_ARGV"
+    [[ "$output" == *"OK: reli backed up: $a ("*"server v17), encrypted to $a.age"* ]]
+    [[ "$output" != *"AGE-SECRET-KEY"* ]]
+    ! grep -q 'AGE-SECRET-KEY' "$AGE_STUB_ARGV"
+}
+
+@test "BACKUP_AGE_IDENTITY missing: the backup FAILED, its verified plaintext kept locally, exit 1, ntfy" {
+    echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' > "$T/secrets.env"
+    export NTFY_TOPIC=t
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli backup FAILED — cannot encrypt for Google Drive: BACKUP_AGE_IDENTITY is not set"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ -f "$(archives).meta" ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    grep -q '^last_run_status=failed$' "$T/state/db-backup-status"
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+    [ -f "$T/ntfy-called" ]
+}
+
+@test "age not installed: the specific diagnosis is reported, not the malformed-identity one (#444 R1)" {
+    rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
+    age_hide
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli backup FAILED — cannot encrypt for Google Drive: age is not installed (sudo apt-get install age; ops/cron/README.md, Encrypted backups)"* ]]
+    [[ "$output" != *"is not a single age identity"* ]]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+}
+
+@test "an identity age-keygen cannot read fails the backup without encrypting anything" {
+    printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=not-a-key' > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot encrypt for Google Drive: BACKUP_AGE_IDENTITY is not a single age identity"* ]]
+    [[ "$output" != *"not-a-key"* ]]
+    [ ! -f "$AGE_STUB_ARGV" ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+}
+
+@test "age failing to encrypt fails the project, leaves no .age, keeps the plaintext" {
+    export AGE_STUB_FAIL=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot encrypt for Google Drive: age: error: stub failure"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+}
+
+@test "age exiting 0 with an empty .age fails the project, leaves no .age, keeps the plaintext" {
+    export AGE_STUB_EMPTY=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli backup FAILED — cannot encrypt for Google Drive:"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+}
+
+@test "only .age and .meta are uploaded, and only for projects that did not fail" {
+    rclone_gdrive
+    printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
+        'KITH_DB_URL=postgresql://kith:k@db.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
+    # kith's dump lacks its sanity table, so kith fails; reli is fine.
+    mkdir -p "$T/dumps" "$T/backups/kith"
+    cp "$T/good.sql" "$T/dumps/reli.sql"
+    { echo "CREATE TABLE kith.other ("; echo ");"; head -c 300000 /dev/urandom | base64; } > "$T/dumps/kith.sql"
+    # A plaintext-only kith archive from an earlier run must not go up either.
+    echo x | gzip > "$T/backups/kith/kith-earlier.sql.gz"
+    export STUB_DUMP_DIR="$T/dumps"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: backup FAILED for: kith"* ]]
+    [[ "$output" == *"SKIP: kith not uploaded — backup failed this run"* ]]
+    [ "$(grep -c '^copy ' "$T/rclone.copies")" -eq 1 ]
+    grep -qx -- "copy $T/backups/reli gdrive:backups/gas-town/reli" "$T/rclone.copies"
+    a="$(basename "$(archives)")"
+    grep -qx -- "$a.age" "$T/rclone.copies"
+    grep -qx -- "$a.meta" "$T/rclone.copies"
+    # Exactly the "copy ..." line plus those two files — no plaintext line.
+    [ "$(wc -l < "$T/rclone.copies")" -eq 3 ]
+    ! grep -qx -- "$a" "$T/rclone.copies"
+}
+
+@test "a .meta orphaned by an earlier failed encryption is not uploaded without its .age" {
+    rclone_gdrive
+    mkdir -p "$T/backups/reli"
+    # Left behind by a run whose encryption failed: the plaintext and its
+    # sidecar exist, but there is no .age to pair the sidecar with.
+    echo x | gzip > "$T/backups/reli/reli-orphan.sql.gz"
+    printf 'rows=1\ntable=reli.things\n' > "$T/backups/reli/reli-orphan.sql.gz.meta"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    a="$(basename "$(archives | grep -v orphan)")"
+    grep -qx -- "$a.age" "$T/rclone.copies"
+    grep -qx -- "$a.meta" "$T/rclone.copies"
+    ! grep -qx -- "reli-orphan.sql.gz.meta" "$T/rclone.copies"
+}
+
+@test "an rclone copy failure is a FAILED backup with a status file, not an aborted run" {
+    rclone_gdrive
+    export STUB_RCLONE_RC=1 NTFY_TOPIC=t
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli upload to Google Drive FAILED (rclone exit 1)"* ]]
+    grep -q '^last_run_status=failed$' "$T/state/db-backup-status"
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+    [ -f "$T/ntfy-called" ]
+    # #444 R1: a project whose upload fails must not also be reported OK.
+    [[ "$output" == *"ERROR: backup FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
+}
+
+@test "mktemp failing for the upload file-list is a FAILED backup, not a silent OK (#444 R1)" {
+    rclone_gdrive
+    export NTFY_TOPIC=t
+    # The second mktemp call in a reli-only run is the upload loop's
+    # files_from; the first is backup_project's own errfile=$(mktemp).
+    real_mktemp="$(command -v mktemp)"
+    cat > "$T/bin/mktemp" <<STUB
+#!/usr/bin/env bash
+n_file="$T/mktemp-count"
+n=0
+[ -f "\$n_file" ] && n=\$(cat "\$n_file")
+n=\$((n + 1))
+echo "\$n" > "\$n_file"
+[ "\$n" -eq 2 ] && exit 1
+exec "$real_mktemp" "\$@"
+STUB
+    chmod +x "$T/bin/mktemp"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli upload skipped — cannot create a temp file-list"* ]]
+    [[ "$output" == *"ERROR: backup FAILED for: reli"* ]]
+    [[ "$output" != *"ok: reli"* ]]
+    grep -q '^last_run_status=failed$' "$T/state/db-backup-status"
+    grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+    [ -f "$T/ntfy-called" ]
+    [ ! -f "$T/rclone.copies" ]
+}
+
+@test "real age: the uploaded .age decrypts, with the identity from secrets, to the verified archive" {
+    rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
+    command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
+    age-keygen -o "$T/identity" 2>/dev/null
+    { echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres'
+      printf "BACKUP_AGE_IDENTITY='%s'\n" "$(cat "$T/identity")"; } > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    a=$(archives)
+    [ "$(head -1 "$a.age")" = "age-encryption.org/v1" ]
+    age -d -i "$T/identity" -o "$T/decrypted.sql.gz" "$a.age"
+    cmp "$a" "$T/decrypted.sql.gz"
+    [[ "$output" != *"AGE-SECRET-KEY"* ]]
+}
+
+@test "real age: an identity holding two keys is refused, nothing encrypted, key never shown" {
+    rm "$T/.local/bin/age" "$T/.local/bin/age-keygen"
+    command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
+    age-keygen -o "$T/one" 2>/dev/null
+    age-keygen -o "$T/two" 2>/dev/null
+    { echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres'
+      printf "BACKUP_AGE_IDENTITY='%s'\n" "$(cat "$T/one" "$T/two")"; } > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot encrypt for Google Drive: BACKUP_AGE_IDENTITY is not a single age identity"* ]]
+    [ "$(archives | wc -l)" -eq 1 ]
+    [ "$(encrypted | wc -l)" -eq 0 ]
+    [[ "$output" != *"AGE-SECRET-KEY"* ]]
 }

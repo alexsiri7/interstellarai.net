@@ -2,7 +2,14 @@
 # Backup Annie, Reli, FilmDuel, Kindred (+ its Supabase Auth users), Lachesis,
 # Muse & Mingle, Kith, Punland (pg_dump, one schema per entry of PG_BACKUP_PROJECTS)
 # - Local: /mnt/steam-slow/backups/<project>/ (7-day rotation)
-# - Remote: Google Drive via rclone (if configured)
+# - Remote: Google Drive via rclone (if configured) — only the age-encrypted
+#   copy (<archive>.age) and the .meta sidecar, never the plaintext
+#
+# The verified archive is encrypted with age to the recipient of
+# BACKUP_AGE_IDENTITY (Doppler factory/prd, the private key; it never leaves
+# this process). The plaintext stays local. A project whose archive cannot be
+# encrypted is a FAILED backup: its verified plaintext is kept locally and
+# nothing of it is uploaded (ops/cron/README.md, Encrypted backups).
 #
 # Every backup is verified before it counts: the pg_dump on PATH must be at
 # least the server's major version, the schema must exist, the archive must
@@ -32,12 +39,12 @@ export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/pg-backup.sh
 . "$CRON_DIR/lib/pg-backup.sh"
-# Secrets: every URL variable of PG_BACKUP_PROJECTS (+ optional NTFY_TOPIC),
-# from Doppler factory/prd.
+# Secrets: every URL variable of PG_BACKUP_PROJECTS, the age identity the
+# archives are encrypted to (+ optional NTFY_TOPIC), from Doppler factory/prd.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
-secrets_load NTFY_TOPIC "${url_vars[@]}"
+secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 
 BACKUP_ROOT="${BACKUP_ROOT:-/mnt/steam-slow/backups}"
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
@@ -54,6 +61,35 @@ STATUS_FILE="$DB_BACKUP_STATE_DIR/db-backup-status"
 PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+# The public recipient is derived from the identity, so the two can never
+# diverge; the identity itself is dropped right after and never reaches argv
+# or the log (printf is a builtin).
+AGE_RECIPIENT="" AGE_ERROR=""
+if [ -z "${BACKUP_AGE_IDENTITY:-}" ]; then
+    AGE_ERROR="BACKUP_AGE_IDENTITY is not set in Doppler factory/prd (ops/cron/README.md, Encrypted backups)"
+elif ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
+    AGE_ERROR="age is not installed (sudo apt-get install age; ops/cron/README.md, Encrypted backups)"
+elif ! AGE_RECIPIENT=$(printf '%s\n' "$BACKUP_AGE_IDENTITY" | age-keygen -y - 2>/dev/null) \
+        || ! [[ "$AGE_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]; then
+    AGE_RECIPIENT=""
+    AGE_ERROR="BACKUP_AGE_IDENTITY is not a single age identity"
+fi
+unset BACKUP_AGE_IDENTITY
+[ -z "$AGE_ERROR" ] || log "ERROR: $AGE_ERROR — every backup this run stays local only"
+
+# encrypt_archive FILE → 0 with FILE.age written, 1 with the reason on stdout
+# and no FILE.age left behind.
+encrypt_archive() {
+    local file="$1" err
+    if [ -n "$AGE_ERROR" ]; then echo "$AGE_ERROR"; return 1; fi
+    if err=$(age -r "$AGE_RECIPIENT" -o "$file.age" "$file" 2>&1) && [ -s "$file.age" ]; then
+        return 0
+    fi
+    rm -f "$file.age"
+    echo "${err%%$'\n'*}"
+    return 1
+}
 
 # backup_due <name>: 0 when the project's newest archive is older than its
 # PG_BACKUP_EVERY_HOURS interval (less a 30-minute slack for cron jitter), or
@@ -81,7 +117,7 @@ notify() {
 
 rotate_backups() {
     local dir="$1" pattern="$2" name="$3"
-    find "$dir" \( -name "$pattern" -o -name "$pattern.meta" \) -mtime +"$KEEP_DAYS" -delete 2>/dev/null || true
+    find "$dir" \( -name "$pattern" -o -name "$pattern.meta" -o -name "$pattern.age" \) -mtime +"$KEEP_DAYS" -delete 2>/dev/null || true
     log "Rotated $name backups older than ${KEEP_DAYS} days"
 }
 
@@ -159,7 +195,17 @@ backup_project() {
         fail "cannot write $out.meta"; return 1
     fi
 
-    log "OK: $name backed up: $out ($(du -h "$out" | cut -f1), $rows rows in ${schema}.${table}, pg_dump v$client_major from $(command -v pg_dump), server v$server_major)"
+    # Not fail(): the verified plaintext stays, so a key or tool outage loses
+    # no local backup, and backup_due still sees it (Supabase egress budget).
+    if ! reason=$(encrypt_archive "$out"); then
+        log "ERROR: $name backup FAILED — cannot encrypt for Google Drive: $reason; the verified $out stays local only, nothing uploaded"
+        rm -f "$errfile"
+        pg_clear_env
+        return 1
+    fi
+
+    # restore-test.sh parses this line up to the closing parenthesis.
+    log "OK: $name backed up: $out ($(du -h "$out" | cut -f1), $rows rows in ${schema}.${table}, pg_dump v$client_major from $(command -v pg_dump), server v$server_major), encrypted to $out.age"
     if [ "$rows" = "0" ]; then
         log "WARNING: $name backup has 0 rows in ${schema}.${table} — possible data loss!"
     fi
@@ -190,12 +236,56 @@ for entry in "${PROJECTS[@]}"; do
 done
 
 # --- Google Drive sync (if rclone configured) ---
-if command -v rclone &>/dev/null && rclone listremotes 2>/dev/null | grep -q "^gdrive:"; then
+# Only the encrypted archives and their PII-free .meta sidecars, and nothing
+# of a project that failed this run.
+if command -v rclone &>/dev/null && grep -q "^gdrive:" <<< "$(rclone listremotes 2>/dev/null)"; then
     for entry in "${PROJECTS[@]}"; do
         name="${entry%%|*}"
-        [ -d "$BACKUP_ROOT/$name" ] && rclone copy "$BACKUP_ROOT/$name" "$RCLONE_REMOTE/$name" --max-age 2d -q
+        if [[ " ${FAILED[*]-} " == *" $name "* ]]; then
+            log "SKIP: $name not uploaded — backup failed this run"; continue
+        fi
+        [ -d "$BACKUP_ROOT/$name" ] || continue
+
+        # A .meta goes up only alongside its own .age: an archive whose
+        # encryption failed on an earlier run leaves an orphaned .meta next
+        # to it, and that sidecar must never reach Drive without the archive
+        # it describes.
+        if ! files_from=$(mktemp); then
+            log "ERROR: $name upload skipped — cannot create a temp file-list"
+            new_ok=()
+            for n in "${OK[@]}"; do
+                [ "$n" = "$name" ] || new_ok+=("$n")
+            done
+            OK=("${new_ok[@]}")
+            FAILED+=("$name")
+            continue
+        fi
+        while IFS= read -r age_file; do
+            rel="${age_file#"$BACKUP_ROOT/$name/"}"
+            printf '%s\n' "$rel" >> "$files_from"
+            if [ -f "${age_file%.age}.meta" ]; then
+                printf '%s\n' "${rel%.age}.meta" >> "$files_from"
+            fi
+        done < <(find "$BACKUP_ROOT/$name" -maxdepth 1 -name '*.sql.gz.age' -mtime -2)
+
+        if [ ! -s "$files_from" ]; then
+            rm -f "$files_from"; continue
+        fi
+
+        rc=0
+        rclone copy "$BACKUP_ROOT/$name" "$RCLONE_REMOTE/$name" -q --files-from "$files_from" || rc=$?
+        rm -f "$files_from"
+        if [ "$rc" -ne 0 ]; then
+            log "ERROR: $name upload to Google Drive FAILED (rclone exit $rc)"
+            new_ok=()
+            for n in "${OK[@]}"; do
+                [ "$n" = "$name" ] || new_ok+=("$n")
+            done
+            OK=("${new_ok[@]}")
+            FAILED+=("$name")
+        fi
     done
-    log "Synced to Google Drive ($RCLONE_REMOTE)"
+    log "Synced encrypted archives to Google Drive ($RCLONE_REMOTE)"
 else
     log "SKIP: rclone/gdrive not configured, local backup only"
 fi
@@ -220,7 +310,7 @@ fi
 if [ ${#FAILED[@]} -gt 0 ]; then
     log "ERROR: backup FAILED for: $failed_csv (ok: ${OK[*]-none}; skipped: ${SKIPPED[*]-none})"
     notify "DB backup FAILED: $failed_csv" \
-        "backup-dbs.sh could not produce a verified backup for $failed_csv. See ${ARCHON_CRON_LOG_DIR:-$HOME/.local/state/archon-cron/logs}/db-backup.log on $(hostname)." \
+        "backup-dbs.sh could not produce, encrypt or upload a verified backup for $failed_csv. See ${ARCHON_CRON_LOG_DIR:-$HOME/.local/state/archon-cron/logs}/db-backup.log on $(hostname)." \
         high floppy_disk
     exit 1
 fi

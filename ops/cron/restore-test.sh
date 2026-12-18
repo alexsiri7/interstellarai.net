@@ -3,7 +3,9 @@
 # non-empty. Runs Sunday 04:30 from cron (73 minutes after the 03:17 backup).
 #
 # For every project in PG_BACKUP_PROJECTS (lib/pg-backup.sh) it takes the
-# newest archive under $BACKUP_ROOT/<project>/, refuses one older than
+# newest encrypted archive under $BACKUP_ROOT/<project>/ (<project>-*.sql.gz.age,
+# the copy Google Drive holds), decrypts it with BACKUP_AGE_IDENTITY into the
+# throwaway temp dir, refuses one older than
 # RESTORE_TEST_MAX_ARCHIVE_AGE_H (6: two 3-hourly backups missed) — plus the
 # project's PG_BACKUP_EVERY_HOURS interval when it backs up less often — and
 # restores it into a throwaway PostgreSQL cluster (initdb + pg_ctl from the
@@ -16,8 +18,9 @@
 # db-backup log for archives made before the sidecar existed).
 #
 # Nothing here connects to the real databases: the secrets are read only for
-# NTFY_TOPIC and to know which projects are configured (unset URL → skipped,
-# exactly as backup-dbs.sh skips them).
+# NTFY_TOPIC, the age identity (to decrypt; never printed) and to know which
+# projects are configured (unset URL → skipped, exactly as backup-dbs.sh
+# skips them).
 #
 # The archives are single-schema pg_dumps from Supabase (`public` for most
 # apps, the app's own schema once it has moved into the consolidated project,
@@ -50,12 +53,12 @@ export PATH="$PG_BIN:$HOME/.local/bin:/usr/local/bin:$PATH"
 CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/pg-backup.sh
 . "$CRON_DIR/lib/pg-backup.sh"
-# Secrets (Doppler factory/prd): only NTFY_TOPIC and the presence of each
-# <PROJECT>_DB_URL are used.
+# Secrets (Doppler factory/prd): only NTFY_TOPIC, BACKUP_AGE_IDENTITY and the
+# presence of each <PROJECT>_DB_URL are used.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
-secrets_load NTFY_TOPIC "${url_vars[@]}"
+secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 # Never let a stray libpq variable point the throwaway psql anywhere else.
 pg_clear_env
 
@@ -143,10 +146,10 @@ start_cluster() {
 # Per-archive helpers
 # ---------------------------------------------------------------------------
 
-# newest_archive DIR NAME → prints the path of the newest NAME-*.sql.gz by
-# mtime, nothing when there is none.
+# newest_archive DIR NAME → prints the path of the newest encrypted
+# NAME-*.sql.gz.age by mtime, nothing when there is none.
 newest_archive() {
-    find "$1" -maxdepth 1 -name "$2-*.sql.gz" -printf '%T@ %p\n' 2>/dev/null \
+    find "$1" -maxdepth 1 -name "$2-*.sql.gz.age" -printf '%T@ %p\n' 2>/dev/null \
         | sort -n | tail -1 | cut -d' ' -f2-
 }
 
@@ -233,7 +236,7 @@ STATUS_LINES=()
 # 1 failed (reason logged), 2 skipped (project not configured).
 restore_project() {
     local name="$1" url_var="$2" schema="$3" table="$4"
-    local dir="$BACKUP_ROOT/$name" archive age reason rows db errfile fkfile
+    local dir="$BACKUP_ROOT/$name" archive plain="" age reason rows db errfile fkfile
     local t0 ms found ntables fks got fk_re every limit_h
 
     if [ -z "${!url_var:-}" ]; then
@@ -245,7 +248,7 @@ restore_project() {
     fail() {
         log "ERROR: $name restore FAILED — $1"
         STATUS_LINES+=("$name=failed ${archive:-no-archive} $1")
-        rm -f "$errfile" "$fkfile"
+        rm -f "$errfile" "$fkfile" "$plain"
         return 1
     }
     errfile=$(mktemp "$CLUSTER_DIR/$name.err.XXXXXX")
@@ -253,7 +256,7 @@ restore_project() {
 
     archive=$(newest_archive "$dir" "$name")
     if [ -z "$archive" ]; then
-        fail "no $name-*.sql.gz under $dir"; return 1
+        fail "no $name-*.sql.gz.age under $dir (is backup-dbs.sh encrypting? see ops/cron/README.md, Encrypted backups)"; return 1
     fi
     age=$(( $(date +%s) - $(stat -c %Y "$archive") ))
     if ! every=$(pg_backup_every_hours "$name" 2>&1); then
@@ -263,13 +266,24 @@ restore_project() {
     if [ "$age" -gt $(( limit_h * 3600 )) ]; then
         fail "newest archive $archive is $(( age / 3600 ))h old (limit ${limit_h}h) — is backup-dbs.sh running?"; return 1
     fi
-    if ! reason=$(pg_validate_archive "$archive"); then
+    if [ -z "${BACKUP_AGE_IDENTITY:-}" ]; then
+        fail "BACKUP_AGE_IDENTITY is not set in Doppler factory/prd"; return 1
+    fi
+    if ! command -v age >/dev/null; then
+        fail "age is not installed (sudo apt-get install age)"; return 1
+    fi
+    plain=$(mktemp "$CLUSTER_DIR/$name.sql.gz.XXXXXX")
+    if ! printf '%s\n' "$BACKUP_AGE_IDENTITY" | age -d -i - -o "$plain" "$archive" 2>"$errfile"; then
+        fail "cannot decrypt $archive: $(head -1 "$errfile")"; return 1
+    fi
+    if ! reason=$(pg_validate_archive "$plain"); then
         fail "$archive: $reason"; return 1
     fi
-    if ! rows=$(expected_rows "$archive" "$name" "${schema}.${table}"); then
+    # The .meta sidecar and the log line name the plaintext archive.
+    if ! rows=$(expected_rows "${archive%.age}" "$name" "${schema}.${table}"); then
         fail "$rows"; return 1
     fi
-    if archive_uses_vector "$archive" && [ ! -f "$PG_BIN/../share/extension/vector.control" ]; then
+    if archive_uses_vector "$plain" && [ ! -f "$PG_BIN/../share/extension/vector.control" ]; then
         fail "$archive uses extensions.vector but pgvector is not installed in $PG_BIN/.. (see ops/cron/README.md)"; return 1
     fi
 
@@ -281,7 +295,7 @@ restore_project() {
         fail "cannot create database $db: $(head -1 "$errfile")"; return 1
     fi
     fk_re=$(fk_stub_re "$schema")
-    if ! { supabase_shim "$archive" "$schema"; zcat "$archive" | sed -E "s/$fk_re/\1 NOT VALID;/w $fkfile"; } \
+    if ! { supabase_shim "$plain" "$schema"; zcat "$plain" | sed -E "s/$fk_re/\1 NOT VALID;/w $fkfile"; } \
             | q -d "$db" > /dev/null 2>"$errfile"; then
         fail "psql -v ON_ERROR_STOP=1 aborted: $(grep -m2 'ERROR' "$errfile" | tr '\n' ' ')"; return 1
     fi
@@ -308,7 +322,7 @@ restore_project() {
 
     log "OK: $name restored: $archive ($got rows in ${schema}.${table} = backup count, $ntables tables in $schema, ${ms}ms$fks)"
     STATUS_LINES+=("$name=ok $archive rows=$got tables=$ntables ms=$ms")
-    rm -f "$errfile" "$fkfile"
+    rm -f "$errfile" "$fkfile" "$plain"
     return 0
 }
 

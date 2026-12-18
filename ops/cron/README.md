@@ -29,6 +29,7 @@ The CLI is `~/.local/bin/doppler`. The token reaches only the doppler process: i
 Keys in `factory/prd` (see individual scripts for which ones each uses):
 
 - `ANNIE_DB_URL`, `RELI_DB_URL`, `FILMDUEL_DB_URL`, `KINDRED_DB_URL`, `LACHESIS_DB_URL`, `MUSENMINGLE_DB_URL`, `KITH_DB_URL` — Supabase connection strings used by `backup-dbs.sh` (`KINDRED_DB_URL` serves two entries: `kindred` and `kindred-auth`). Missing entries cause that DB to be skipped (not a hard failure). The URL is parsed into the libpq `PG*` environment (`lib/pg-backup.sh`) so it never appears on a command line.
+- `BACKUP_AGE_IDENTITY` — the age identity (private key) the DB backups are encrypted to: `backup-dbs.sh` derives the public recipient from it and `restore-test.sh` decrypts with it. It exists only in Doppler — never on Google Drive, in a repository or on disk. See "Encrypted backups (age)".
 - `MUSENMINGLE_DB_URL` — read-only use by `musenmingle-digest.sh` (the `events` schema of Muse & Mingle, formerly Thaleia). Falls back to `THALEIA_DB_URL` (in `secrets.env` only) while that file still carries only the old name.
 - `LACHESIS_FACTORY_TOKEN` — a Lachesis factory token (`create_factory_token`), used by `lachesis-report.sh` to report fuel and run usage to Lachesis, by `sweep-audits.sh` (every night, to ask for and report audits), and by `lib/lachesis.sh` (only that line is read) when Lachesis pickup is on. Without it nothing is reported. The plan-usage plugin never writes fuel in headless sessions, so `lachesis-report.sh` refreshes an account's `plan-usage.json` older than 25 minutes itself with `archon-as-archon [--account main] fuel-probe` (one 1-token haiku request, #165). That verb exists only once `archon-ops-promote` and `archon-user-install` have run (ops-self-update does both itself after an `ops/host` change, #182); main is probed only while the owner's `ARCHON_MAIN_ACCOUNT=on` (see `lib/main-account.sh`) and also needs its credential (`--set-claude-token --account main`).
 - `ANNIE_R2_ACCOUNT_ID`, `ANNIE_R2_ACCESS_KEY_ID`, `ANNIE_R2_SECRET_ACCESS_KEY` — the Cloudflare account id and an R2 API token with Object Read only on Annie's private `annie-location-images` bucket, used by `story-sync.sh` only to GET location images (SigV4 through R2's S3 API). They are passed to `lib/annie_export.py` alone, never to the archon run. Needed only when an image is not cached yet; without them such an export fails with an ntfy.
@@ -91,13 +92,13 @@ The tarball bundles its own `libpq` (RUNPATH `$ORIGIN/../lib`); everything else 
 
 ### What counts as a backup
 
-Each entry of `PG_BACKUP_PROJECTS` (`lib/pg-backup.sh`: `project|URL variable|schema|sanity table`) dumps one schema: `public` for kindred; `reli` for reli; `annie` for annie; `lachesis` for lachesis; `filmduel` for filmduel; `events` for musenmingle; `kith` for kith (role `kith_app`); `auth` for `kindred-auth` (Kindred's Supabase Auth users, which the `public` dump never contains). The schema is verified on the server before dumping. The apps are moving one at a time into Kindred's Supabase project, each into its own schema behind its own role: when an app moves, its line becomes `<app>|<APP>_DB_URL|<app>|<table>` and `<APP>_DB_URL` in Doppler `factory/prd` is switched to the new role's URL in the same step. An archive only counts when it is >= 1 KB compressed (`PG_BACKUP_MIN_BYTES`), contains a `CREATE TABLE` for the project's sanity table (`annie."Project"` for annie, `reli.things` for reli, `filmduel.users` for filmduel, `public.entries` for kindred, `lachesis.lachesis_backlog` for lachesis, `events.sources` for musenmingle, `kith.users` for kith, `auth.users` for kindred-auth) and a `count(*)` on that table succeeds. Otherwise the artifact is deleted, the project is logged as `ERROR: <project> backup FAILED — <reason>`, the script exits 1 and ntfys (if `NTFY_TOPIC` is set). The run is summarised in `~/.archon/pipeline-health-state/db-backup-status`; `pipeline-health-cron.sh` (`check_db_backup`) ntfys once when no verified backup has landed for `DB_BACKUP_MAX_AGE_H` (7) hours. Retention (7 days local, `rclone copy --max-age 2d` to Google Drive) is unchanged. Whether the archives actually restore is checked weekly — next section.
+Each entry of `PG_BACKUP_PROJECTS` (`lib/pg-backup.sh`: `project|URL variable|schema|sanity table`) dumps one schema: `public` for kindred; `reli` for reli; `annie` for annie; `lachesis` for lachesis; `filmduel` for filmduel; `events` for musenmingle; `kith` for kith (role `kith_app`); `auth` for `kindred-auth` (Kindred's Supabase Auth users, which the `public` dump never contains). The schema is verified on the server before dumping. The apps are moving one at a time into Kindred's Supabase project, each into its own schema behind its own role: when an app moves, its line becomes `<app>|<APP>_DB_URL|<app>|<table>` and `<APP>_DB_URL` in Doppler `factory/prd` is switched to the new role's URL in the same step. An archive only counts when it is >= 1 KB compressed (`PG_BACKUP_MIN_BYTES`), contains a `CREATE TABLE` for the project's sanity table (`annie."Project"` for annie, `reli.things` for reli, `filmduel.users` for filmduel, `public.entries` for kindred, `lachesis.lachesis_backlog` for lachesis, `events.sources` for musenmingle, `kith.users` for kith, `auth.users` for kindred-auth) and a `count(*)` on that table succeeds. Otherwise the artifact is deleted, the project is logged as `ERROR: <project> backup FAILED — <reason>`, the script exits 1 and ntfys (if `NTFY_TOPIC` is set). The run is summarised in `~/.archon/pipeline-health-state/db-backup-status`; `pipeline-health-cron.sh` (`check_db_backup`) ntfys once when no verified backup has landed for `DB_BACKUP_MAX_AGE_H` (7) hours. A verified archive is then encrypted with age to `<archive>.age` (next to the plaintext, which stays local only), and only an `.age` file from the last 2 days and its own `.meta` are copied (`rclone copy --files-from`, paired explicitly so a `.meta` orphaned by an earlier failed encryption never goes up alone) to Google Drive, never a plaintext `.sql.gz`, and nothing of a project that failed this run; a project whose upload itself fails is reported failed, not also ok. An archive that cannot be encrypted (no `BACKUP_AGE_IDENTITY`, `age` not installed, `age` failing) is a failed backup like any other, except that its verified plaintext and `.meta` are kept locally, so a key or tool outage loses no local backup; an `rclone copy` that fails is a failed backup too. Local retention is 7 days for all three files. Whether the archives actually restore is checked weekly — next section.
 
 ### Restore test (weekly): the backups must restore, not just exist
 
-`restore-test.sh` (cron, Sunday 04:30 — 73 minutes after the 03:17 backup) proves the newest archive of every project restores. Per project it picks the newest `<project>-*.sql.gz` under `/mnt/steam-slow/backups/<project>/` by mtime, fails if there is none or it is older than `RESTORE_TEST_MAX_ARCHIVE_AGE_H` (6) hours plus the project's `PG_BACKUP_EVERY_HOURS` interval, when it has one (musenmingle backs up every 24h, so 30h; an interval that is not a whole number of hours fails the project, and `backup-dbs.sh` backs that project up every run), runs the same `pg_validate_archive` check as the backup, then restores it into a throwaway cluster: `initdb -A trust` in a temp dir directly under `/tmp` (unix-socket paths are capped at 107 bytes), `pg_ctl start -w` with `listen_addresses=''`, `-k <tmpdir>` and a random port, so nothing is reachable over TCP; one `restore_<project>` database per project from `template0` (`-` in the project name becomes `_`); `psql -v ON_ERROR_STOP=1` over the gunzipped SQL. It then requires that the schema exists, the sanity table exists, and `count(*)` on it equals the count backup-dbs.sh recorded for that archive. The cluster is stopped and the temp dir removed on every exit path (trap). It never connects to the real databases: it loads (`secrets_load`) only `NTFY_TOPIC` and the URL variables, to skip projects whose `<PROJECT>_DB_URL` is unset, exactly as `backup-dbs.sh` skips them. The run takes a few seconds for all projects.
+`restore-test.sh` (cron, Sunday 04:30 — 73 minutes after the 03:17 backup) proves the newest archive of every project restores. Per project it picks the newest encrypted `<project>-*.sql.gz.age` (the copy Google Drive holds) under `/mnt/steam-slow/backups/<project>/` by mtime, fails if there is none or it is older than `RESTORE_TEST_MAX_ARCHIVE_AGE_H` (6) hours plus the project's `PG_BACKUP_EVERY_HOURS` interval, when it has one (musenmingle backs up every 24h, so 30h; an interval that is not a whole number of hours fails the project, and `backup-dbs.sh` backs that project up every run), decrypts it with `BACKUP_AGE_IDENTITY` into the throwaway temp dir (a project fails when the identity is missing or cannot decrypt it), runs the same `pg_validate_archive` check as the backup, then restores it into a throwaway cluster: `initdb -A trust` in a temp dir directly under `/tmp` (unix-socket paths are capped at 107 bytes), `pg_ctl start -w` with `listen_addresses=''`, `-k <tmpdir>` and a random port, so nothing is reachable over TCP; one `restore_<project>` database per project from `template0` (`-` in the project name becomes `_`); `psql -v ON_ERROR_STOP=1` over the gunzipped SQL. It then requires that the schema exists, the sanity table exists, and `count(*)` on it equals the count backup-dbs.sh recorded for that archive. The cluster is stopped and the temp dir removed on every exit path (trap). It never connects to the real databases: it loads (`secrets_load`) only `NTFY_TOPIC`, `BACKUP_AGE_IDENTITY` and the URL variables, to skip projects whose `<PROJECT>_DB_URL` is unset, exactly as `backup-dbs.sh` skips them. The run takes a few seconds for all projects.
 
-The recorded count comes from the `<archive>.meta` sidecar `backup-dbs.sh` writes next to every verified archive (`rows=<n>`, `table=<schema.table>`; rotated and rclone'd with the archive). For archives made before the sidecar existed it falls back to the `OK: <project> backed up: <archive> (..., <n> rows in <table>, ...)` line in `DB_BACKUP_LOG` (default `$ARCHON_CRON_LOG_DIR/db-backup.log`, i.e. `~/.local/state/archon-cron/logs/db-backup.log`); with neither, the project fails ("no recorded row count") rather than guessing.
+The recorded count comes from the `<archive>.meta` sidecar (named after the plaintext archive, without `.age`) `backup-dbs.sh` writes next to every verified archive (`rows=<n>`, `table=<schema.table>`; rotated and rclone'd with the archive). For archives made before the sidecar existed it falls back to the `OK: <project> backed up: <archive> (..., <n> rows in <table>, ...)` line in `DB_BACKUP_LOG` (default `$ARCHON_CRON_LOG_DIR/db-backup.log`, i.e. `~/.local/state/archon-cron/logs/db-backup.log`); with neither, the project fails ("no recorded row count") rather than guessing.
 
 The archives are single-schema dumps from Supabase, so they mention things a bare cluster lacks and which are not part of that archive. Both are handled with the smallest possible shim, applied before the archive and logged:
 
@@ -111,6 +112,40 @@ ls ~/.local/opt/postgresql-17/lib/vector.so ~/.local/opt/postgresql-17/share/ext
 ```
 
 Each project logs `OK: <project> restored: <archive> (<n> rows in <schema.table> = backup count, <t> tables in <schema>, <ms>ms)` or `ERROR: <project> restore FAILED — <reason>`; any failure exits 1 and ntfys (`NTFY_TOPIC`). The run is summarised in `~/.archon/pipeline-health-state/restore-test-status` in the style of `db-backup-status` (`last_run`, `last_run_status`, `last_run_failed`, `last_ok`, then one `<project>=ok|failed|skipped ...` line each); `pipeline-health-cron.sh` (`check_restore_test`) ntfys once when the last run failed or no successful run landed within `RESTORE_TEST_MAX_AGE_D` (8) days. To run it by hand: `ops/cron/restore-test.sh` (`PG_BIN`, `BACKUP_ROOT`, `DB_BACKUP_STATE_DIR`, `RESTORE_TEST_TMP_ROOT` override the defaults). Note what the test does *not* prove: kindred's `public` and `auth` archives are restored into separate databases, so the `NOT VALID` foreign keys from `public` into `auth.users` are never validated against the real users; a real disaster recovery of kindred restores `kindred-auth` first, then `kindred`, then validates those constraints.
+
+### Encrypted backups (age): the key, Drive, and restoring by hand
+
+Since #425 (SEC-22, alexsiri7/kith#96: the Kith dumps hold player email addresses) only age-encrypted archives go to Google Drive. One age identity, `BACKUP_AGE_IDENTITY` in Doppler `factory/prd`, holds the private key; the public recipient is derived from it on every run, so the two cannot diverge.
+
+**Install** `age` on the host once: `sudo apt-get install -y age` (`age` and `age-keygen` land in `/usr/bin`, which cron's PATH has). Until it is installed and the key exists, every backup run fails loud (exit 1, ntfy) and keeps its verified backups locally; nothing is uploaded.
+
+**Create the key, once,** from the owner's logged-in Doppler CLI (the service token is read-only). `age-keygen` writes the identity to stdout, which goes only into the pipe, and the public key to stderr; the guard refuses to replace an existing key, and a check that fails for any reason other than Doppler's own "not found" is fatal rather than falling through to creating one (a transient Doppler failure must never be mistaken for "no key yet"):
+
+```bash
+if err=$(doppler secrets get BACKUP_AGE_IDENTITY --plain --project factory --config prd 2>&1 1>/dev/null); then
+  echo "BACKUP_AGE_IDENTITY already exists — not replacing it"
+elif [[ "$err" == *"Could not find requested secret"* ]]; then
+  age-keygen | doppler secrets set BACKUP_AGE_IDENTITY --project factory --config prd >/dev/null
+else
+  echo "$err" >&2
+  exit 1
+fi
+```
+
+To check it without printing it: `doppler secrets get BACKUP_AGE_IDENTITY --plain --project factory --config prd | age-keygen -y -` prints the public key. Replacing or losing this key makes every `.age` archive on Drive unreadable; the local 7-day plaintext copies do not depend on it. The weekly restore test decrypts with it, so a mismatch shows within a week.
+
+**What is where.** `/mnt/steam-slow/backups/<project>/` holds `<archive>.sql.gz` (plaintext, local only), `<archive>.sql.gz.age` and `<archive>.sql.gz.meta`; `gdrive:backups/gas-town/<project>/` holds only the `.age` and `.meta` files.
+
+**Restore by hand:**
+
+1. Take the archive: the local `.sql.gz` when the host is intact (skip step 2), otherwise `rclone copy gdrive:backups/gas-town/<project>/<archive>.sql.gz.age .` and its `<archive>.sql.gz.meta`.
+2. Decrypt, the identity going over stdin only: `doppler secrets get BACKUP_AGE_IDENTITY --plain --project factory --config prd | age -d -i - -o <archive>.sql.gz <archive>.sql.gz.age`.
+3. Check it: `gzip -t <archive>.sql.gz`.
+4. Restore, with the target's credentials in the libpq environment (`PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`), never a URL on the command line: `zcat <archive>.sql.gz | psql -X -v ON_ERROR_STOP=1`. For kindred, restore `kindred-auth` first (see the end of "Restore test").
+5. Compare `count(*)` of the project's sanity table with `rows=` in the `.meta`.
+6. Delete the decrypted `.sql.gz` when it is not on the host's backup disk.
+
+**Plaintext archives uploaded before #425** stay on Drive until the owner decides. List them (read-only) with `rclone lsf -R --files-only --include '*.sql.gz' gdrive:backups/gas-town`. To delete them, if the owner so decides: `rclone delete --include '*.sql.gz' gdrive:backups/gas-town` (the filter matches only plaintext `.sql.gz`, never `.age` or `.meta`). Nothing in the scripts deletes from Drive.
 
 ## Host maintenance
 
@@ -409,8 +444,8 @@ everything, one section.
 | `sweep-audits.sh` | 02:00 daily | runs the codebase audits Lachesis plans |
 | `system-maintenance.sh` | 04:00 Sundays | host upkeep: packages, snaps, journal, disk health |
 | `archon-update.sh` | 03:00 Sundays; every 10 min while deferred | merges and proves the newest upstream Archon release, then swaps onto it |
-| `backup-dbs.sh` | every 3h (at :17) | verified Supabase dumps, kept locally and on Google Drive |
-| `restore-test.sh` | Sunday 04:30 | restores the newest backups into a throwaway cluster and checks them |
+| `backup-dbs.sh` | every 3h (at :17) | verified Supabase dumps, kept locally and age-encrypted on Google Drive |
+| `restore-test.sh` | Sunday 04:30 | decrypts and restores the newest encrypted backups into a throwaway cluster and checks them |
 | `daily-release-cron.sh` | 08:00 daily | releases each project the way its own release workflow wants |
 | `musenmingle-digest.sh` | 09:00 daily (host clock is Europe/London) | one ntfy to the owner about what is new in Muse & Mingle |
 | `pipeline-health-cron.sh --trim` | 05:00 Sunday | the light autoclean only |
@@ -918,14 +953,16 @@ when it reads `failed` or no ok run in 8 days. See "Archon auto-update"
 
 Supabase → local + rclone to Google Drive. Verified dumps only: pinned pg17 client,
 schema check, min size, sanity-table row count; fails loud (exit 1 + ntfy) and deletes
-empty artifacts; writes a `<archive>.meta` sidecar with the verified row count
+empty artifacts; writes a `<archive>.meta` sidecar with the verified row count; encrypts
+each verified archive with age to `<archive>.age` and uploads only `.age` and `.meta`
+(see "Encrypted backups (age)")
 
 ### `restore-test.sh`
 
-restores the newest archive of every project into a throwaway socket-only PostgreSQL 17
-cluster (`psql -v ON_ERROR_STOP=1`) and checks schema, sanity table and row count
-against the backup's `.meta`; fails loud (exit 1 + ntfy), status in
-`restore-test-status` for `pipeline-health-cron.sh`
+decrypts (`BACKUP_AGE_IDENTITY`) and restores the newest `.age` archive of every project
+into a throwaway socket-only PostgreSQL 17 cluster (`psql -v ON_ERROR_STOP=1`) and
+checks schema, sanity table and row count against the backup's `.meta`; fails loud
+(exit 1 + ntfy), status in `restore-test-status` for `pipeline-health-cron.sh`
 
 ### `daily-release-cron.sh`
 
