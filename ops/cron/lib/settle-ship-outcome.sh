@@ -86,12 +86,16 @@
 # unregistered target, or any failure on the way, asks the owner as before.
 #
 # With pickup on, a question on a security finding (label `security` or a
-# `[Security]` title) is asked only when the verdict carries `Impact:` (saying
+# `[Security]` title) is asked only when the verdict, or else the Handoff /
+# Open questions section of the run's report, carries `Impact:` (saying
 # whether data is exposed), `Likelihood:` and `Options:` with one
 # `(recommended)` (lib/severity.sh risk_framing_missing), and it opens with
-# them (#357). Otherwise it is not asked: the issue runs again once with that
-# direction, and after that the factory asks only about itself, with no
-# default. An issue it cannot read carries no label or title to check, so
+# them (#357). A stop that is no choice for the owner (an owner- or
+# operator-only step, an owner-held secret, a fix or dependency in another
+# repository) is asked as usual, never held back for it (#426). Otherwise it
+# is not asked: the issue runs again once with that direction, and after that
+# the owner is asked with the run's verdict and the options its report gives,
+# with no default. An issue it cannot read carries no label or title to check, so
 # this never applies to it; it keeps the ordinary "any gh failure parks"
 # fallback above.
 #
@@ -1424,6 +1428,35 @@ if lachesis_pickup_enabled; then
   fi
 fi
 
+# run_report — prints the path of the run's report, the "Report: " line
+# after the verdict, and is false when there is none or it cannot be read.
+run_report() {
+  local report
+  report=$(awk -v re="$VERDICT_RE" '$0 ~ re {p=1} p && sub(/^Report: /, "") {print; exit}' "$outcome_text")
+  [ -n "$report" ] && [ -r "$report" ] && echo "$report"
+}
+
+# report_handoff <report> — prints the owner-question section of the run's
+# report ("## Handoff" in a triage report, "## Open questions" in a plan).
+# Runs write the full owner question there, not in the one-line verdict (#426:
+# the kith#96 and musenmingle#505/#506 runs did). Only that section is read:
+# elsewhere a report quotes the issue's own **Impact:**, which is not the
+# run's framing.
+report_handoff() {
+  awk 'tolower($0) ~ /^##?[ \t]+(handoff|open questions)[ \t]*$/ {p=1; next}
+       /^##?[ \t]/ {p=0} p' "$1"
+}
+
+# not_owner_choice — true when the stop is not a design choice for the owner,
+# so there is no question to frame (#426): a step only the owner or an
+# operator can take, including a read-only console check (#320), an
+# owner-held secret (#305), or a fix or dependency in another repository
+# (#370).
+not_owner_choice() {
+  [ "$owner_blocked" = 1 ] || [ "$owner_secret" = 1 ] || [ -n "$tracked_elsewhere_close_failed" ] \
+    || fix_elsewhere_target >/dev/null || elsewhere_dependency
+}
+
 # settle_risk_reframe — withholds the question on a security finding whose
 # verdict lacks the plain risk parts (#357): releases the issue to run again
 # with the parts it must carry as direction, and exits 0. The release comes
@@ -1435,11 +1468,12 @@ settle_risk_reframe() {
   fi
   gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
 
-**Question withheld (factory, $(date +%F)):** #$issue is a security finding, and the run's question for the owner does not open with the plain risk assessment the owner requires (#357). Missing: ${risk_missing}. The next run's question for the owner — its blocked reason, or each open question — must carry these parts, in plain words, before any design detail:
+**Question withheld (factory, $(date +%F)):** #$issue is a security finding, and the run's question for the owner does not open with the plain risk assessment the owner requires (#357). Missing: ${risk_missing}. The next run's question for the owner — its blocked reason, or each open question, or the Handoff / Open questions section of its report — must carry these parts, in plain words, before any design detail:
 - \`Impact:\` what an attacker can actually do, and what they cannot; say whether any data is exposed.
 - \`Likelihood:\` how likely that is for this app — its users, its exposure, the effort an attacker needs — not just the audit's severity.
 - \`Options:\` each option in owner terms (effort, what breaks, what remains), with one marked \`(recommended)\`.
 - \`Detail:\` the design detail (invariants, alternatives), for reference.
+If the stop is not a choice for the owner, say that instead of framing a question: \`the fix belongs in owner/repo\` when the fix lives in another repository, or an operator-only step when it waits only on a step an operator takes (a console or dashboard check). The factory does not ask for this framing then.
 A question without them is not asked. Released to run again. ${requeue_note} Run log: \`${run_log}\`
 
 <!-- archon-settle-risk-reframe -->
@@ -1452,24 +1486,42 @@ A question without them is not asked. Released to run again. ${requeue_note} Run
   exit 0
 }
 
+owner_secret=0
+[[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
+  && { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
+       || severity_owner_secret_sentence "$verdict_block"; } && owner_secret=1
+
 # A question on a security finding (lib/severity.sh security_finding) is asked
-# only when the verdict carries Impact (saying whether data is exposed),
+# only when the verdict, or else the owner-question section of the run's
+# report (report_handoff), carries Impact (saying whether data is exposed),
 # Likelihood and Options with one recommended, and it opens with them, the
-# run's verdict below as detail (#357). One lacking them is not asked: the
-# issue runs again once with that direction, and if the next run still lacks
-# them the factory asks only about itself, with no default and none of the
-# run's prose, so the finding is never put to the owner as a design fork.
-# With pickup off settle asks nothing, so nothing here applies. An issue that
-# could not be read carries no labels or title (view_ok=0 above), so
-# security_finding is false for it and it falls through to the ordinary
+# run's verdict below as detail (#357). Each source is judged whole, so parts
+# from one are never stitched onto another's. A stop that is no choice for the
+# owner (not_owner_choice) has nothing to frame and gets its ordinary question
+# (#426). Any other one lacking them is not asked: the issue runs again once
+# with that direction, and if the next run still lacks them the owner is
+# asked with the run's verdict and whatever labelled parts its report has;
+# when the report is non-empty but none of its parts carry a label (options
+# written as plain prose, say), the report's own text stands in for them
+# instead of being dropped, still with no default. With pickup off settle
+# asks nothing, so nothing here applies. An
+# issue that could not be read carries no labels or title (view_ok=0 above),
+# so security_finding is false for it and it falls through to the ordinary
 # fallback below — the pre-existing "any gh failure parks" promise still
 # holds for it.
-risk_gate="" risk_missing=""
+risk_gate="" risk_missing="" risk_text="$verdict_block" risk_report="" risk_report_path=""
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
   risk_missing=$(risk_framing_missing "$verdict_block")
+  if [ -n "$risk_missing" ] && risk_report_path=$(run_report) \
+      && risk_report=$(report_handoff "$risk_report_path") && [ -n "$risk_report" ] \
+      && [ -z "$(risk_framing_missing "$risk_report")" ]; then
+    risk_text="$risk_report" risk_missing=""
+  fi
   if [ -z "$risk_missing" ]; then
     risk_gate=ok
+  elif not_owner_choice; then
+    :
   elif ! grep -qF '<!-- archon-settle-risk-reframe -->' <<<"$issue_comments"; then
     settle_risk_reframe
   else
@@ -1495,9 +1547,7 @@ question="archon-ship finished on #$issue without a PR, and GitHub does not conf
 # variable routinely land in different sentences and the first pass then sees
 # none; otherwise (R2 again) a variable beside a bare credential cue word, for
 # a phrasing the keyword floor and the location fallback both miss.
-if [[ "$verdict" == "Not done: blocked on "* ]] \
-    && { grep -qiwE "$SEVERITY_SECRET_RE" <<<"$verdict_block" \
-         || severity_owner_secret_sentence "$verdict_block"; }; then
+if [ "$owner_secret" = 1 ]; then
   secret_names=$(sed -E 's/([.;!?])( |$)/\1\n/g' <<<"$verdict_block" \
     | grep -iwE "$SEVERITY_SECRET_RE" | grep -owE "$SEVERITY_SECRET_IDENT_RE" \
     | awk '!seen[$0]++' | head -3 | paste -sd, - | sed 's/,/, /g')
@@ -1519,14 +1569,22 @@ case "$risk_gate" in
   ok)
     question="#$issue is a security finding. In plain words, from the run:
 
-$(risk_framing_parts "$verdict_block")
+$(risk_framing_parts "$risk_text")
 
 ${question}" ;;
   withheld)
     ask_defaults=()
     tier_log=", tier $tier, default none (security question withheld)"
-    question="archon-ship finished on #$issue, a security finding, without a PR, and for the second time its question for the owner does not say in plain words what an attacker can do, how likely that is for this app, and which option it recommends. The factory asks nothing about the finding until a run can. Look at why, then answer this question to let the factory run it again, or close the issue."
-    ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${run_log}" ;;
+    question="archon-ship finished on #$issue, a security finding, without a PR, and for the second time its question for the owner lacks ${risk_missing//,/, } in plain words (#357), so the factory offers no default. The run's own verdict and options follow; answer with a decision to let the factory run it again with it, or close the issue.
+
+The run's verdict: ${verdict_block:0:600}"
+    risk_report_parts=$(risk_framing_parts "$risk_report" | grep -vE '^(Impact|Likelihood|Options): *$')
+    [ -z "$risk_report_parts" ] && [ -n "$risk_report" ] && risk_report_parts="${risk_report:0:600}"
+    [ -n "$risk_report_parts" ] && question+="
+
+From its report:
+$risk_report_parts"
+    ask_context="Missing from the run's question: ${risk_missing} (#357). The run's report and log: ${risk_report_path:+$risk_report_path }${run_log}" ;;
 esac
 
 # settle_tracked_elsewhere already filed the fix in $tracked_elsewhere_close_failed

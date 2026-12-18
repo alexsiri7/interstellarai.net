@@ -151,7 +151,11 @@ setup() {
             'a billing action that only the owner can approve' \
             'an owner-only plan upgrade' \
             'an owner-gated payment method change' \
-            'owner-only account verification'; do
+            'owner-only account verification' \
+            'an operator-only action against infrastructure this repo'\''s IaC deliberately preserves' \
+            'is a Railway-dashboard-only check' \
+            'is an operator-only check against the Railway dashboard' \
+            'is a Railway-dashboard-only fact'; do
         owner_only_blocker "$text" || { echo "missed: $text"; return 1; }
     done
 }
@@ -201,7 +205,10 @@ setup() {
             '#12, the payment method UI component' \
             '#31 (the billing page redesign)' \
             'the quota increase feature for teams' \
-            '#8, the plan upgrade screen redesign'; do
+            '#8, the plan upgrade screen redesign' \
+            '#8, the operator-only dashboard page' \
+            '#12, the Railway dashboard-only toggle component' \
+            'Owner must choose among three mutually exclusive directions for the token store'; do
         ! owner_only_blocker "$text" || { echo "matched: $text"; return 1; }
     done
 }

@@ -160,7 +160,9 @@ SETTLE_DEFAULT_ACTION_RE='close-completed|close-not-planned|depend-[0-9]+'
 # title, as whole words, case-insensitive. A false positive costs a question
 # with no default, a false negative the ordinary default. Each entry names who
 # must act or the step, never a bare feature noun ("the owner settings page"),
-# and spells its verbs out rather than matching a stem.
+# and spells its verbs out rather than matching a stem. A read-only check only
+# an operator can make on a console or dashboard counts too (#426,
+# musenmingle#505's "a Railway-dashboard-only check").
 SETTLE_OWNER_BLOCKER_SITES='(railway|aws|gcp|google cloud|firebase|play|cloudflare|vercel|netlify|supabase|sentry|doppler|github|apple developer|app store connect)'
 SETTLE_OWNER_BLOCKER_WORDS=(
   # a step only a person can take
@@ -168,7 +170,7 @@ SETTLE_OWNER_BLOCKER_WORDS=(
   '(a|an|one|is) (human|manual) (step|action|task)'
   '(needs?|requires?|takes?) ((a|one|some) )?(human|manual) (steps?|actions?|tasks?)'
   '(purely )?human administration'
-  'owner[- ](only|gated) (steps?|actions?|changes?|tasks?|paths?|merges?|merge paths?)'
+  '(owner|operator)[- ](only|gated) (steps?|actions?|changes?|tasks?|checks?|confirmations?|paths?|merges?|merge paths?)'
   'only (a human|a person|a maintainer|the owner|the maintainer) (can|could) (take|do|perform|make|get|obtain|provide|create|grant|set|merge|upgrade|purchase|verify|authori[sz]e|pay for)'
   'the (owner|maintainer)(.s)? (has to|needs to|must|is to) (create|add|set|store|rotate|enable|configure|grant|provide|provision|obtain|upgrade|purchase|verify|authori[sz]e|pay for)'
   'the (owner|maintainer) (creating|adding|setting|storing|rotating|enabling|configuring|granting|providing|provisioning|obtaining|upgrading|purchasing|verifying|authori[sz]ing|paying for)'
@@ -178,6 +180,7 @@ SETTLE_OWNER_BLOCKER_WORDS=(
   "(steps?|actions?|changes?|tasks?) (in|on|via|through) (the )?(${SETTLE_OWNER_BLOCKER_SITES}[- ](console|dashboard)|doppler)"
   "(${SETTLE_OWNER_BLOCKER_SITES}[- ](console|dashboard)|(repo|repository|github|org|organi[sz]ation|environment)[- ](settings|secrets))( (and|\+) [a-z-]+)? (steps?|actions?|changes?|tasks?|administration)"
   "${SETTLE_OWNER_BLOCKER_SITES}( ?/ ?${SETTLE_OWNER_BLOCKER_SITES})? console administration"
+  "${SETTLE_OWNER_BLOCKER_SITES}[- ](console|dashboard)[- ]only (steps?|actions?|changes?|tasks?|checks?|confirmations?|facts?|values?)"
   '(turn(s|ing)? on|enabl(e|es|ing)|set(ting)? up|configur(e|es|ing)) (the )?(branch protection|required reviewers)'
   # a hand merge of a gated path
   'merged? by hand' '(a|needs?( a)?|requires?( a)?) (hand|manual)[- ]merge'
