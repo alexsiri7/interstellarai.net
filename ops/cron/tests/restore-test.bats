@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# Tests for ops/cron/restore-test.sh: newest archive per project, age limit,
+# Tests for ops/cron/restore-test.sh: newest encrypted archive per project and
+# its decryption (age is a stub; one test uses the real age), age limit,
 # recorded-row-count sources (.meta sidecar, db-backup log fallback), the
 # Supabase shim + NOT VALID foreign-key rewrite, verification after restore,
 # status file, ntfy, and cluster teardown on every path. The server binaries
@@ -7,6 +8,8 @@
 # tree in ~/.local/opt/postgresql-17 when it is installed.
 #
 # Run: bunx bats ops/cron/tests/restore-test.bats
+
+load age-stub
 
 setup() {
     # Short path on purpose: it becomes the unix-socket directory.
@@ -22,9 +25,10 @@ setup() {
     export RESTORE_TEST_TMP_ROOT="$T"
     export ARCHON_CRON_SECRETS="$T/secrets.env"
     # Only reli configured; the others must be reported as skipped.
-    echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' > "$T/secrets.env"
+    only_configured 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres'
     export NTFY_TOPIC=""
     export STUB_ROWS=224
+    age_stub "$T/bin"
 
     printf '#!/usr/bin/env bash\ntouch "%s/ntfy-called"\n' "$T" > "$T/bin/curl"
     printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 17.11"\n' > "$T/bin/postgres"
@@ -79,8 +83,9 @@ teardown() {
 }
 
 # make_archive PROJECT BASENAME ROWS [EXTRA_SQL_FILE] — a plausible plain dump
-# (> 1 KB compressed, sanity table present) plus its .meta sidecar. The
-# schema is the project's: `reli` for reli, `public` otherwise.
+# (> 1 KB compressed, sanity table present) plus its .meta sidecar and its
+# stub-encrypted .age; prints the plaintext path. The schema is the
+# project's: `reli` for reli, `public` otherwise.
 make_archive() {
     local dir="$T/backups/$1" f="$T/backups/$1/$2.sql.gz" s=public
     # reli lives in its own schema of the consolidated project (2026-09-26).
@@ -91,18 +96,20 @@ make_archive() {
       [ -n "${4:-}" ] && cat "$4"
       head -c 3000 /dev/urandom | base64 | sed 's/^/-- /'; } | gzip > "$f"
     printf 'rows=%s\ntable=%s.things\n' "$3" "$s" > "$f.meta"
+    age_stub_seal "$f"
     echo "$f"
 }
 
 # make_schema_archive PROJECT BASENAME ROWS SCHEMA.TABLE SQL_FILE — an
 # archive of one non-public schema: SQL_FILE is the dump body, padded past
-# the 1 KB minimum, plus its .meta sidecar.
+# the 1 KB minimum, plus its .meta sidecar and its stub-encrypted .age.
 make_schema_archive() {
     local dir="$T/backups/$1" f="$T/backups/$1/$2.sql.gz"
     mkdir -p "$dir"
     { echo "-- PostgreSQL database dump"; cat "$5"
       head -c 3000 /dev/urandom | base64 | sed 's/^/-- /'; } | gzip > "$f"
     printf 'rows=%s\ntable=%s\n' "$3" "$4" > "$f.meta"
+    age_stub_seal "$f"
     echo "$f"
 }
 
@@ -152,7 +159,7 @@ SQL
 }
 
 only_configured() {
-    printf '%s\n' "$@" > "$T/secrets.env"
+    printf '%s\n' "$@" 'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
 }
 
 cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
@@ -161,7 +168,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"Throwaway cluster up: $T/restore-test."* ]]
-    [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260919-091701.sql.gz (224 rows in reli.things = backup count, 9 tables in reli,"* ]]
+    [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260919-091701.sql.gz.age (224 rows in reli.things = backup count, 9 tables in reli,"* ]]
     [[ "$output" == *"SKIP: annie"* ]]
     [[ "$output" == *"Restore test complete (ok: reli; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
     grep -q -- '-A trust' "$T/initdb.argv"
@@ -175,7 +182,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     ! grep -q 'CREATE EXTENSION vector' "$T/restored-restore_reli.sql"
     grep -q '^last_run_status=ok$' "$T/state/restore-test-status"
     grep -q '^last_ok=[1-9]' "$T/state/restore-test-status"
-    grep -q "^reli=ok $T/backups/reli/reli-20260919-091701.sql.gz rows=224 tables=9 ms=" "$T/state/restore-test-status"
+    grep -q "^reli=ok $T/backups/reli/reli-20260919-091701.sql.gz.age rows=224 tables=9 ms=" "$T/state/restore-test-status"
     grep -q '^annie=skipped$' "$T/state/restore-test-status"
     [ ! -f "$T/ntfy-called" ]
     [ -f "$T/pg_ctl.stops" ]
@@ -184,14 +191,14 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
 
 @test "the newest archive by mtime is the one restored" {
     make_archive reli reli-20260919-061701 200 > /dev/null
-    touch -d '4 hours ago' "$T/backups/reli/reli-20260919-061701.sql.gz"
+    touch -d '4 hours ago' "$T/backups/reli/reli-20260919-061701.sql.gz.age"
     make_archive reli reli-20260918-231701 150 > /dev/null   # older name, newest mtime
-    touch "$T/backups/reli/reli-20260918-231701.sql.gz"
-    touch -d '1 hour ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    touch "$T/backups/reli/reli-20260918-231701.sql.gz.age"
+    touch -d '1 hour ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
     export STUB_ROWS=150
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260918-231701.sql.gz (150 rows"* ]]
+    [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260918-231701.sql.gz.age (150 rows"* ]]
 }
 
 @test "row count after restore differing from the recorded count fails, ntfys, tears the cluster down" {
@@ -218,20 +225,20 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
 }
 
 @test "newest archive older than 6h fails before anything is restored" {
-    touch -d '7 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    touch -d '7 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"newest archive $T/backups/reli/reli-20260919-091701.sql.gz is 7h old (limit 6h)"* ]]
+    [[ "$output" == *"newest archive $T/backups/reli/reli-20260919-091701.sql.gz.age is 7h old (limit 6h)"* ]]
     [ ! -f "$T/restored-restore_reli.sql" ]
 }
 
 @test "a project with a 24h backup interval may be up to 30h old; older fails" {
     export PG_BACKUP_EVERY_HOURS="reli=24"
-    touch -d '29 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    touch -d '29 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK: reli restored"* ]]
-    touch -d '31 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    touch -d '31 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"is 31h old (limit 30h)"* ]]
@@ -247,7 +254,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
 
 @test "a leading-zero interval is read as decimal, not octal (#318 R1)" {
     export PG_BACKUP_EVERY_HOURS="reli=08"
-    touch -d '13 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz"
+    touch -d '13 hours ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" != *"value too great for base"* ]]
@@ -259,7 +266,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     only_configured 'MUSENMINGLE_DB_URL=postgresql://u:p@h/d'
     events_dump_sql > "$T/events.sql"
     make_schema_archive musenmingle musenmingle-20260919-091701 2 events.sources "$T/events.sql" > /dev/null
-    touch -d '10 hours ago' "$T/backups/musenmingle/musenmingle-20260919-091701.sql.gz"
+    touch -d '10 hours ago' "$T/backups/musenmingle/musenmingle-20260919-091701.sql.gz.age"
     export STUB_ROWS=2
     run "$SCRIPT"
     [ "$status" -eq 0 ]
@@ -270,12 +277,13 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     rm -rf "$T/backups/reli"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"ERROR: reli restore FAILED — no reli-*.sql.gz under $T/backups/reli"* ]]
+    [[ "$output" == *"ERROR: reli restore FAILED — no reli-*.sql.gz.age under $T/backups/reli (is backup-dbs.sh encrypting?"* ]]
     grep -q '^reli=failed no-archive' "$T/state/restore-test-status"
 }
 
 @test "an archive that fails backup validation (too small) is not restored" {
     printf 'CREATE TABLE reli.things (\n' | gzip > "$T/backups/reli/reli-20260919-091701.sql.gz"
+    age_stub_seal "$T/backups/reli/reli-20260919-091701.sql.gz"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"below the 256B minimum"* ]]
@@ -362,7 +370,7 @@ SQL
     sed -i 's/^table=public.things$/table=public.entries/' "$T/backups/kindred/kindred-20260919-091701.sql.gz.meta"
     export STUB_ROWS=2
     run "$SCRIPT"
-    [[ "$output" == *"OK: kindred-auth restored: $T/backups/kindred-auth/kindred-auth-20260919-091701.sql.gz (2 rows in auth.users = backup count, 9 tables in auth, "*"ms)"* ]]
+    [[ "$output" == *"OK: kindred-auth restored: $T/backups/kindred-auth/kindred-auth-20260919-091701.sql.gz.age (2 rows in auth.users = backup count, 9 tables in auth, "*"ms)"* ]]
     [[ "$output" != *"kindred-auth restored:"*"NOT VALID"* ]]
     grep -q -- '-d restore_kindred_auth' "$T/psql.argv"
     f="$T/restored-restore_kindred_auth.sql"
@@ -386,7 +394,7 @@ SQL
     export STUB_ROWS=2
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"OK: musenmingle restored: $T/backups/musenmingle/musenmingle-20260919-091701.sql.gz (2 rows in events.sources = backup count, 9 tables in events,"* ]]
+    [[ "$output" == *"OK: musenmingle restored: $T/backups/musenmingle/musenmingle-20260919-091701.sql.gz.age (2 rows in events.sources = backup count, 9 tables in events,"* ]]
     [[ "$output" == *"Restore test complete (ok: musenmingle; skipped: annie reli filmduel kindred lachesis kith punland kindred-auth)"* ]]
     f="$T/restored-restore_musenmingle.sql"
     ! grep -q 'DROP SCHEMA public' "$f"
@@ -410,6 +418,42 @@ SQL
     [ "$status" -eq 1 ]
     [[ "$output" == *"ERROR: pg_ctl start failed"* ]]
     [ -z "$(cluster_dirs)" ]
+}
+
+@test "only an encrypted archive counts: a newer plaintext-only archive is not restored" {
+    make_archive reli reli-20260919-121701 99 > /dev/null
+    rm "$T/backups/reli/reli-20260919-121701.sql.gz.age"
+    touch -d '1 hour ago' "$T/backups/reli/reli-20260919-091701.sql.gz.age"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260919-091701.sql.gz.age (224 rows"* ]]
+}
+
+@test "the restore reads the decrypted .age, not the local plaintext beside it" {
+    printf 'not a gzip\n' > "$T/backups/reli/reli-20260919-091701.sql.gz"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^CREATE TABLE reli.things ($' "$T/restored-restore_reli.sql"
+}
+
+@test "BACKUP_AGE_IDENTITY missing fails the project before anything is restored" {
+    echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: reli restore FAILED — BACKUP_AGE_IDENTITY is not set in Doppler factory/prd"* ]]
+    [ ! -f "$T/restored-restore_reli.sql" ]
+    [ -z "$(cluster_dirs)" ]
+}
+
+@test "an archive the identity cannot decrypt fails with age's reason, the key never shown" {
+    printf '%s\n' 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=SOME-OTHER-KEY' > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot decrypt $T/backups/reli/reli-20260919-091701.sql.gz.age: age: error: no identity matched any of the recipients"* ]]
+    [[ "$output" != *"SOME-OTHER-KEY"* ]]
+    ! grep -q 'SOME-OTHER-KEY' "$T/state/restore-test-status"
+    [ ! -f "$T/restored-restore_reli.sql" ]
 }
 
 # ── real binaries ───────────────────────────────────────────────────────────
@@ -477,5 +521,21 @@ SQL
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK: musenmingle restored: "*"(2 rows in events.sources = backup count, 2 tables in events, "*"ms)"* ]]
+    [ -z "$(cluster_dirs)" ]
+}
+
+@test "real age: an archive encrypted to the identity in secrets decrypts and is restored" {
+    rm "$T/bin/age" "$T/bin/age-keygen"
+    command -v age >/dev/null && command -v age-keygen >/dev/null || skip "age not installed"
+    age-keygen -o "$T/identity" 2>/dev/null
+    f="$T/backups/reli/reli-20260919-091701.sql.gz"
+    age -r "$(age-keygen -y "$T/identity")" -o "$f.age" "$f"
+    { echo 'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres'
+      printf "BACKUP_AGE_IDENTITY='%s'\n" "$(cat "$T/identity")"; } > "$T/secrets.env"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK: reli restored: $f.age (224 rows"* ]]
+    grep -q '^CREATE TABLE reli.things ($' "$T/restored-restore_reli.sql"
+    [[ "$output" != *"AGE-SECRET-KEY"* ]]
     [ -z "$(cluster_dirs)" ]
 }
