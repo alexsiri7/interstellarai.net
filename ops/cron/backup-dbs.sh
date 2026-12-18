@@ -245,11 +245,34 @@ if command -v rclone &>/dev/null && grep -q "^gdrive:" <<< "$(rclone listremotes
             log "SKIP: $name not uploaded — backup failed this run"; continue
         fi
         [ -d "$BACKUP_ROOT/$name" ] || continue
+
+        # A .meta goes up only alongside its own .age: an archive whose
+        # encryption failed on an earlier run leaves an orphaned .meta next
+        # to it, and that sidecar must never reach Drive without the archive
+        # it describes.
+        files_from=$(mktemp)
+        while IFS= read -r age_file; do
+            rel="${age_file#"$BACKUP_ROOT/$name/"}"
+            printf '%s\n' "$rel" >> "$files_from"
+            if [ -f "${age_file%.age}.meta" ]; then
+                printf '%s\n' "${rel%.age}.meta" >> "$files_from"
+            fi
+        done < <(find "$BACKUP_ROOT/$name" -maxdepth 1 -name '*.sql.gz.age' -mtime -2)
+
+        if [ ! -s "$files_from" ]; then
+            rm -f "$files_from"; continue
+        fi
+
         rc=0
-        rclone copy "$BACKUP_ROOT/$name" "$RCLONE_REMOTE/$name" --max-age 2d -q \
-            --include '*.sql.gz.age' --include '*.sql.gz.meta' || rc=$?
+        rclone copy "$BACKUP_ROOT/$name" "$RCLONE_REMOTE/$name" -q --files-from "$files_from" || rc=$?
+        rm -f "$files_from"
         if [ "$rc" -ne 0 ]; then
             log "ERROR: $name upload to Google Drive FAILED (rclone exit $rc)"
+            new_ok=()
+            for n in "${OK[@]}"; do
+                [ "$n" = "$name" ] || new_ok+=("$n")
+            done
+            OK=("${new_ok[@]}")
             FAILED+=("$name")
         fi
     done

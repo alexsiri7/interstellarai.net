@@ -79,14 +79,25 @@ teardown() {
 archives() { find "$T/backups/reli" -name '*.sql.gz' 2>/dev/null; }
 encrypted() { find "$T/backups/reli" -name '*.sql.gz.age' 2>/dev/null; }
 
-# rclone_gdrive — an rclone with a gdrive: remote whose `copy` records its
-# argv in $T/rclone.copies and exits $STUB_RCLONE_RC.
+# rclone_gdrive — an rclone with a gdrive: remote whose `copy` records
+# "copy <src> <dst>" plus the sorted --files-from contents (one file per
+# line) in $T/rclone.copies, and exits $STUB_RCLONE_RC.
 rclone_gdrive() {
     cat > "$T/.local/bin/rclone" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
     listremotes) echo gdrive: ;;
-    copy) printf '%s\n' "$*" >> "$T/rclone.copies"; exit "${STUB_RCLONE_RC:-0}" ;;
+    copy)
+        shift
+        src="$1" dst="$2"; shift 2
+        files=""
+        while [ "$#" -gt 0 ]; do
+            [ "$1" = "--files-from" ] && files="$2"
+            shift
+        done
+        { echo "copy $src $dst"; [ -n "$files" ] && sort "$files"; } >> "$T/rclone.copies"
+        exit "${STUB_RCLONE_RC:-0}"
+        ;;
 esac
 STUB
     chmod +x "$T/.local/bin/rclone"
@@ -402,8 +413,26 @@ STUB
     [ "$status" -eq 1 ]
     [[ "$output" == *"ERROR: backup FAILED for: kith"* ]]
     [[ "$output" == *"SKIP: kith not uploaded — backup failed this run"* ]]
-    [ "$(grep -c '' "$T/rclone.copies")" -eq 1 ]
-    grep -qx -- "copy $T/backups/reli gdrive:backups/gas-town/reli --max-age 2d -q --include \*.sql.gz.age --include \*.sql.gz.meta" "$T/rclone.copies"
+    [ "$(grep -c '^copy ' "$T/rclone.copies")" -eq 1 ]
+    grep -qx -- "copy $T/backups/reli gdrive:backups/gas-town/reli" "$T/rclone.copies"
+    a="$(basename "$(archives)")"
+    grep -qx -- "$a.age" "$T/rclone.copies"
+    grep -qx -- "$a.meta" "$T/rclone.copies"
+}
+
+@test "a .meta orphaned by an earlier failed encryption is not uploaded without its .age" {
+    rclone_gdrive
+    mkdir -p "$T/backups/reli"
+    # Left behind by a run whose encryption failed: the plaintext and its
+    # sidecar exist, but there is no .age to pair the sidecar with.
+    echo x | gzip > "$T/backups/reli/reli-orphan.sql.gz"
+    printf 'rows=1\ntable=reli.things\n' > "$T/backups/reli/reli-orphan.sql.gz.meta"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    a="$(basename "$(archives | grep -v orphan)")"
+    grep -qx -- "$a.age" "$T/rclone.copies"
+    grep -qx -- "$a.meta" "$T/rclone.copies"
+    ! grep -qx -- "reli-orphan.sql.gz.meta" "$T/rclone.copies"
 }
 
 @test "an rclone copy failure is a FAILED backup with a status file, not an aborted run" {
@@ -415,6 +444,8 @@ STUB
     grep -q '^last_run_status=failed$' "$T/state/db-backup-status"
     grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
     [ -f "$T/ntfy-called" ]
+    # #444 R1: a project whose upload fails must not also be reported OK.
+    [[ "$output" == *"ERROR: backup FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
 }
 
 @test "real age: the uploaded .age decrypts, with the identity from secrets, to the verified archive" {

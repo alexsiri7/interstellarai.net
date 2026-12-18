@@ -3306,11 +3306,12 @@ sweep_stale_labels() {
 # ----------------------------------------------------------------------------
 # Check 9: DB backup freshness. backup-dbs.sh (cron, every 3h) writes
 #   $STATE_DIR/db-backup-status with last_ok=<epoch of the last run in which
-#   every configured project produced a verified archive>. A failed run ntfys
-#   on its own; this check catches the quieter failures — the script not
-#   running at all, crashing before it logs, or failing repeatedly — by
-#   alerting once when no verified backup landed within DB_BACKUP_MAX_AGE_H
-#   hours (default 7: two missed 3-hourly runs).
+#   every configured project produced a verified archive AND, if Drive sync
+#   is configured, had it uploaded>. A failed run ntfys on its own; this
+#   check catches the quieter failures — the script not running at all,
+#   crashing before it logs, or failing repeatedly — by alerting once when
+#   no verified backup landed within DB_BACKUP_MAX_AGE_H hours (default 7:
+#   two missed 3-hourly runs).
 # ----------------------------------------------------------------------------
 check_db_backup() {
   local status_file="$STATE_DIR/db-backup-status"

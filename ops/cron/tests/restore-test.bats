@@ -452,7 +452,8 @@ SQL
     [ "$status" -eq 1 ]
     [[ "$output" == *"cannot decrypt $T/backups/reli/reli-20260919-091701.sql.gz.age: age: error: no identity matched any of the recipients"* ]]
     [[ "$output" != *"SOME-OTHER-KEY"* ]]
-    ! grep -q 'SOME-OTHER-KEY' "$T/state/restore-test-status"
+    run grep -q 'SOME-OTHER-KEY' "$T/state/restore-test-status"
+    [ "$status" -ne 0 ]
     [ ! -f "$T/restored-restore_reli.sql" ]
 }
 
