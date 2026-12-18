@@ -1189,8 +1189,21 @@ lachesis_questions_fetch() {
     return 0
   fi
   LACHESIS_QUESTIONS_STATE=failed
-  log "Lachesis list_open_questions could not be read — no owner-step release this tick"
+  log "Lachesis list_open_questions could not be read this tick"
   return 1
+}
+
+# lachesis_question_open <project> <issue> — 0 when an open Lachesis question
+# blocks <issue>, 1 when none does, 2 when the open questions cannot be read.
+lachesis_question_open() {
+  local ids
+  lachesis_questions_fetch || return 2
+  ids=$(jq -r --arg repo "$TRUST_OWNER/$1" --argjson n "$2" '
+    if type == "array" then .[] else . end
+    | select((.repo_name // "" | ascii_downcase) == ($repo | ascii_downcase)
+             and ((.blocks // []) | index($n)) != null)
+    | .id' <<<"$LACHESIS_QUESTIONS_JSON" 2>/dev/null)
+  [ -n "$ids" ]
 }
 
 # lachesis_issue_for <project> — the issue next_issue offers on <project>, if any.
@@ -1245,6 +1258,35 @@ lachesis_pick() {
   fi
 }
 
+# lachesis_hold_untrusted <project> <issue> <key> <what> <question> <context> —
+# hold <issue> on a trust gate with a question for the author, asked once
+# (lachesis_ask_once). Once nothing blocking the issue is open in Lachesis the
+# question was answered while its cause remains, and next_issue offers the
+# issue every tick, holding the repo's pickup on it with nothing open: it is
+# asked again, and needs-author moves pickup past it (#433).
+lachesis_hold_untrusted() {
+  local project="$1" issue="$2" key="$3" what="$4" question="$5" context="$6"
+  local marker rc again=""
+  marker=$(lachesis_ask_marker "$project" "$issue" "$key")
+  if [ -e "$marker" ]; then
+    rc=0; lachesis_question_open "$project" "$issue" || rc=$?
+    case "$rc" in
+      0) log "$project: #$issue — $what, waiting on the author in Lachesis"; return ;;
+      2) log "$project: #$issue — $what; could not read Lachesis's open questions, not asking again this tick"; return ;;
+    esac
+    rm -f "$marker"
+    again=1
+    question="$question It was asked before and answered (or its default taken), but the cause is still there."
+  fi
+  if ! lachesis_ask_once "$project" "$issue" "$key" "$question" "$context"; then
+    log "$project: #$issue — $what; could not record the question in Lachesis"
+  elif [ -n "$again" ]; then
+    log "$project: #$issue — $what, still so after its question was answered; asked again in Lachesis"
+  else
+    log "$project: #$issue — $what, waiting on the author in Lachesis"
+  fi
+}
+
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
 # when it launched or a check held it, 2 when claim_ok refused it for a
 # human-intent label (CLAIM_HUMAN_LABEL), 3 when claim_ok refused it otherwise.
@@ -1263,13 +1305,9 @@ lachesis_try() {
   if [ "$(jq -s '.' <<<"$view" | trust_filter_issues "$project" | jq 'length' 2>/dev/null)" != 1 ]; then
     if ! trust_issue_ok "$(jq -r '.author.login // ""' <<<"$view")" \
         || jq -e --arg held "$TRUST_HELD_LABEL" '[.labels[]?.name] | index($held)' <<<"$view" >/dev/null 2>&1; then
-      if lachesis_ask_once "$project" "$issue" untrusted-issue \
-          "The factory will not start archon on #$issue: it was filed by an author outside the trusted list, or carries a needs-owner-review hold from before screening stopped holding issues. Vet it, label it archon:approved if it is safe to work, or close it; then answer this question." \
-          "Untrusted text is never handed to archon (prompt injection), whatever Lachesis's order says."; then
-        log "$project: #$issue — untrusted or held issue, waiting on the author in Lachesis"
-      else
-        log "$project: #$issue — untrusted or held issue; could not record the question in Lachesis"
-      fi
+      lachesis_hold_untrusted "$project" "$issue" untrusted-issue "untrusted or held issue" \
+        "The factory will not start archon on #$issue: it was filed by an author outside the trusted list, or carries a needs-owner-review hold from before screening stopped holding issues. Vet it, label it archon:approved if it is safe to work, or close it; then answer this question." \
+        "Untrusted text is never handed to archon (prompt injection), whatever Lachesis's order says."
     else
       log "$project: #$issue — waiting for screening before archon may start on it"
     fi
@@ -1278,13 +1316,9 @@ lachesis_try() {
 
   rc=0; trust_comments_ok "$project" issue "$issue" || rc=$?
   if [ "$rc" = 1 ]; then
-    if lachesis_ask_once "$project" "$issue" untrusted-comment \
-        "The factory will not start archon on #$issue: its thread has comments by authors outside the trusted list. Delete them if they should not steer the work, then answer this question." \
-        "Untrusted text is never handed to archon (prompt injection). Hiding a comment is not enough: the API still returns it."; then
-      log "$project: #$issue — comments by untrusted authors, waiting on the author in Lachesis"
-    else
-      log "$project: #$issue — comments by untrusted authors; could not record the question in Lachesis"
-    fi
+    lachesis_hold_untrusted "$project" "$issue" untrusted-comment "comments by untrusted authors" \
+      "The factory will not start archon on #$issue: its thread has comments by authors outside the trusted list. Delete them if they should not steer the work, then answer this question." \
+      "Untrusted text is never handed to archon (prompt injection). Hiding a comment is not enough: the API still returns it."
     return
   elif [ "$rc" != 0 ]; then
     log "$project: #$issue — could not read its comments; not starting archon this tick"

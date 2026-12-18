@@ -1349,10 +1349,12 @@ STUB
     source "$(dirname "$SCRIPT_FILE")/lib/severity.sh"
     load_fn lachesis_next_fetch
     load_fn lachesis_questions_fetch
+    load_fn lachesis_question_open
     load_fn lachesis_issue_for
     load_fn lachesis_why_none
     load_fn lachesis_pick
     load_fn lachesis_try
+    load_fn lachesis_hold_untrusted
     load_fn lachesis_fall_through
     load_fn lachesis_backlog_walk
     load_fn lachesis_may_triage
@@ -1500,13 +1502,55 @@ issue_json() {
     printf 'alexsiri7\nstranger\n' > "$T/fixtures/comments-42"
 
     lachesis_pick testproj
-    LACHESIS_NEXT_STATE=""
+    questions 42
+    LACHESIS_NEXT_STATE="" LACHESIS_QUESTIONS_STATE=""
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
     [ "$(grep -c '^ask_question .*"blocks":\[42\]' "$LACHESIS_ARGV")" -eq 1 ]
     grep -q "#42 — comments by untrusted authors, waiting on the author in Lachesis" "$LOGGED"
+}
+
+@test "lachesis: a stranger's comment left after its question was answered is asked again, once while open (#433)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    printf 'alexsiri7\nstranger\n' > "$T/fixtures/comments-42"
+
+    lachesis_pick testproj
+    echo '[]' > "$T/fixtures/questions.json"
+    LACHESIS_NEXT_STATE="" LACHESIS_QUESTIONS_STATE=""
+    lachesis_pick testproj
+
+    [ "$(grep -c '^ask_question .*"blocks":\[42\]' "$LACHESIS_ARGV")" -eq 2 ]
+    grep '^ask_question' "$LACHESIS_ARGV" | tail -n 1 | grep -q 'asked before'
+    grep -q "#42 — comments by untrusted authors, still so after its question was answered; asked again in Lachesis" "$LOGGED"
+
+    questions 42
+    LACHESIS_NEXT_STATE="" LACHESIS_QUESTIONS_STATE=""
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 2 ]
+}
+
+@test "lachesis: an asked trust question is not asked again while Lachesis's open questions cannot be read" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    printf 'alexsiri7\nstranger\n' > "$T/fixtures/comments-42"
+
+    lachesis_pick testproj
+    export LACHESIS_LIST_RC=2
+    LACHESIS_NEXT_STATE="" LACHESIS_QUESTIONS_STATE=""
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 1 ]
+    grep -q "#42 — comments by untrusted authors; could not read Lachesis's open questions" "$LOGGED"
 }
 
 @test "lachesis: comments that cannot be read are no question, only a skipped tick" {
@@ -1532,6 +1576,21 @@ issue_json() {
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
     grep -q '^ask_question .*"blocks":\[42\]' "$LACHESIS_ARGV"
+}
+
+@test "lachesis: a stranger's issue answered while still unvetted is asked again (#433)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42 stranger
+
+    lachesis_pick testproj
+    echo '[]' > "$T/fixtures/questions.json"
+    LACHESIS_NEXT_STATE="" LACHESIS_QUESTIONS_STATE=""
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(grep -c '^ask_question .*"blocks":\[42\]' "$LACHESIS_ARGV")" -eq 2 ]
 }
 
 @test "lachesis: the ship circuit breaker parks through a Lachesis question" {
