@@ -83,6 +83,16 @@ printf 'gh %s\n' "$*" >> "$T/argv"
 case "$1 $2" in
   "run list") echo '[{"databaseId":5,"workflowName":"CI","status":"completed","conclusion":"failure","headSha":"abcdef0123456789","createdAt":"x","url":"https://github.com/alexsiri7/reli/actions/runs/5"}]' ;;
 esac
+# api: the closed requirements-gap search ($T/gh-search.json; GH_SEARCH_FAIL
+# fails it), and an issue's comments ($T/gh-comments-<n>.json).
+if [ "$1" = api ]; then
+  case "$*" in
+    *search/issues*) [ -n "${GH_SEARCH_FAIL:-}" ] && exit 1
+      cat "$T/gh-search.json" 2>/dev/null || echo '{"total_count":0,"items":[]}' ;;
+    */comments*) n=$(sed -E 's#.*/issues/([0-9]+)/comments.*#\1#' <<<"$*")
+      cat "$T/gh-comments-$n.json" 2>/dev/null || echo '[]' ;;
+  esac
+fi
 exit 0
 STUB
     cat > "$STUB_BIN/sudo" <<'STUB'
@@ -346,6 +356,31 @@ teardown() {
     [[ "$output" == *"no Remote Control URL"* ]]
     grep -q -- '^claude -p --permission-mode bypassPermissions' "$T/argv"
     ! grep -q '^Click:' "$T/ntfy-headers"
+}
+
+@test "the snapshot lists the requirements-gap issues the audit closed, with its evidence, and not the owner's own closes" {
+    cat > "$T/gh-search.json" <<'EOF'
+{"total_count":2,"items":[
+ {"number":11,"title":"[req-gap] REQ-3: not implemented — daily streaks","html_url":"https://github.com/alexsiri7/filmduel/issues/11","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"},
+ {"number":12,"title":"[req-gap] orphan: owner-closed vetting","html_url":"https://github.com/alexsiri7/filmduel/issues/12","repository_url":"https://api.github.com/repos/alexsiri7/filmduel"}]}
+EOF
+    printf '%s' '[{"body":"an earlier remark"},{"body":"Settled: streaks are counted daily.\nEvidence: openspec/specs/streaks/spec.md Daily streak; src/streaks.ts\nClosed by the nightly requirements audit; reopen if this is wrong.\n\n<!-- requirements-audit:settled -->\n\n<!-- lachesis:automated -->"}]' > "$T/gh-comments-11.json"
+    printf '%s' '[{"body":"Not a real gap, closing."}]' > "$T/gh-comments-12.json"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"1 requirements-gap issues the requirements audit closed in the last 24h"* ]]
+    [[ "$output" == *"filmduel: [req-gap] REQ-3: not implemented — daily streaks — Settled: streaks are counted daily. Evidence: openspec/specs/streaks/spec.md Daily streak; src/streaks.ts"*"https://github.com/alexsiri7/filmduel/issues/11"* ]]
+    [[ "$output" != *"owner-closed vetting"* ]]
+    [[ "$(grep -F 'daily streaks — ' <<<"$output")" != *"<!--"* ]]
+    grep -q 'label:requirements-gap is:issue is:closed closed:>=' "$T/argv"
+}
+
+@test "a failing search for closed requirements-gap issues is a snapshot line, and the pass still builds its prompt" {
+    export GH_SEARCH_FAIL=1
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"could not search the closed requirements-gap issues"* ]]
+    [[ "$output" == *"DRY-RUN: would run"* ]]
 }
 
 @test "morning-pass.sh is shellcheck clean" {

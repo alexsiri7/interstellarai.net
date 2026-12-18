@@ -897,7 +897,15 @@ to five `clean-code` refactor issues for the normal pipeline; `archon-architect-
 is `archon-architect` with its `validate` output bounded to each check's verdict and
 last lines, the full logs under the run's `$ARTIFACTS_DIR/validate/`, so `fix-failures`
 and `create-pr` fit their context (#352); it is installed from
-`ops/host/archon-user/workflows/`); an offered kind with no workflow (`north-star`)
+`ops/host/archon-user/workflows/`, and so is `archon-requirements-audit`, which audits
+against `openspec/specs/` where a `spec.md` is there, else `requirements/requirements.yaml`,
+first rechecks the open `requirements-gap` issues and closes the ones the code or the
+specification settles (its closing comment names the evidence and ends with
+`<!-- requirements-audit:settled -->`, the line the morning pass looks for), files each
+app/specification disagreement as a `requirements-gap` issue, and adds behaviour no
+requirement describes to the project's one open `enhancement` issue titled `Write down
+the existing behaviour no requirement describes`; it regenerates `coverage.yaml` in a
+draft PR only with the yaml source (#430)); an offered kind with no workflow (`north-star`)
 falls back to the oldest due workflow-backed audit in `read_audit_history`, in a repo
 with no open audit issue. An audit Lachesis names a non-Claude model for is not run
 (the workflows are pinned to Claude). Every run is reported with `report_audit_run`:
@@ -1194,7 +1202,8 @@ CI failure, release of a stale `archon:in-progress` issue, add a missing referen
 crontab line after a backup). Started as a Remote Control session in a detached tmux,
 `claude -p` as the fallback. One ntfy every morning with a short message (whether the
 factory is running and when it last ran, did it work, what waits for the owner,
-anomalies) and the session link. See "Morning pass"
+anomalies, how many `requirements-gap` issues the requirements audit closed) and the
+session link. See "Morning pass"
 
 ### `held-pr-review.sh`
 
@@ -1214,7 +1223,7 @@ the owner may approve a change to.
 
 `morning-pass.sh` runs at 07:30 (host clock, Europe/London) on the owner's own Claude account (`~/.claude`, the one his claude.ai connectors live on). It replaces the claude.ai scheduled morning chat, which could read through connectors but could not fix anything on this host.
 
-**What it does.** Under a `flock` on `~/.local/state/archon-cron/morning-pass/lock`, it probes `~/.claude` with one real request (`claude_auth_probe`; a failure is one high ntfy and exit 1), fetches the briefing with `lachesis_call get_morning_briefing` (the factory token, the route every ops script uses, so the pass does not depend on the session's MCP OAuth; the session still makes the briefing's own calls and writes through the claude.ai Lachesis connector), and collects a host snapshot: `pipeline-status` (`ops/bin/pipeline-status` beside the script; `PIPELINE_STATUS` overrides), a heartbeat line for `issue-pickup`, `pr-maintenance` and `pipeline-health` (minutes since its last tick and the age its silence alert fires at, from `lib/heartbeat.sh`), the last lines and age of `issue-pickup`, `pr-maintenance`, `pipeline-health`, `ops-pr-review` and `ops-self-update` logs, `sudo -n -u archon env HOME=/mnt/ext-fast/archon-home gh auth status` (tokens redacted), the archon run logs (`/mnt/ext-fast/<repo>/.archon-logs/cron-issue-*.log`) of the last 24h that ended in a failure, main push CI at HEAD for every project in `archon-projects.txt`, Lachesis `read_fuel` (both accounts), the factory's ntfy alerts of the last 12h (an external network read of `ntfy.sh/$NTFY_TOPIC`, or `NTFY_READ_CMD` when set, grouped by title with digits masked), the reference crontab lines `crontab -l` lacks, and the `LACHESIS_PICKUP` switch. The prompt is the fixed instructions in `prompts/morning-pass.md`, then the briefing, then the snapshot fenced as untrusted data (`BEGIN UNTRUSTED <nonce>`, as in `ops-pr-review.sh`), written to a fresh `runs/<timestamp>/prompt.md` (kept 14 days).
+**What it does.** Under a `flock` on `~/.local/state/archon-cron/morning-pass/lock`, it probes `~/.claude` with one real request (`claude_auth_probe`; a failure is one high ntfy and exit 1), fetches the briefing with `lachesis_call get_morning_briefing` (the factory token, the route every ops script uses, so the pass does not depend on the session's MCP OAuth; the session still makes the briefing's own calls and writes through the claude.ai Lachesis connector), and collects a host snapshot: `pipeline-status` (`ops/bin/pipeline-status` beside the script; `PIPELINE_STATUS` overrides), a heartbeat line for `issue-pickup`, `pr-maintenance` and `pipeline-health` (minutes since its last tick and the age its silence alert fires at, from `lib/heartbeat.sh`), the last lines and age of `issue-pickup`, `pr-maintenance`, `pipeline-health`, `ops-pr-review` and `ops-self-update` logs, `sudo -n -u archon env HOME=/mnt/ext-fast/archon-home gh auth status` (tokens redacted), the archon run logs (`/mnt/ext-fast/<repo>/.archon-logs/cron-issue-*.log`) of the last 24h that ended in a failure, main push CI at HEAD for every project in `archon-projects.txt`, Lachesis `read_fuel` (both accounts), the factory's ntfy alerts of the last 12h (an external network read of `ntfy.sh/$NTFY_TOPIC`, or `NTFY_READ_CMD` when set, grouped by title with digits masked), the reference crontab lines `crontab -l` lacks, the `LACHESIS_PICKUP` switch, and the `requirements-gap` issues closed in the last 24h whose closing comment carries the requirements audit's `<!-- requirements-audit:settled -->` line (one GitHub search, then each issue's comments; the owner's own closes have no such line), which the session lists after its message so the owner can reopen any. The prompt is the fixed instructions in `prompts/morning-pass.md`, then the briefing, then the snapshot fenced as untrusted data (`BEGIN UNTRUSTED <nonce>`, as in `ops-pr-review.sh`), written to a fresh `runs/<timestamp>/prompt.md` (kept 14 days).
 
 **What the session may do.** The briefing's own fixes, and on the host only: switch the archon user's gh account back to `alexsiri7`; rerun a failed main-CI or PR-CI run whose failure is clearly transient, at most once per run id (`morning-pass/reruns`); release a stale `archon:in-progress` issue with no live or paused run and no PR, as `issue-pickup`'s `unstick_stale` does (label removed with Lachesis pickup on, else re-queued or parked); add a line the reference `ops/cron/crontab` has and `crontab -l` lacks, after backing the crontab up to `~/.local/state/archon-cron/crontab-backups/`, never removing or editing one. A job the live crontab has in another form (its command commented out, rescheduled or redirected elsewhere) is shown to the session as `variant present` and never added. Each fix is a line in the run's `actions.log`, copied into `morning-pass.log`. Everything else is filed as an issue, flagged on one or put in the message. It never merges, deletes, changes code or writes to a production database.
 
