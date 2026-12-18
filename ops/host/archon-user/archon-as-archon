@@ -87,6 +87,10 @@ APP_ENV_LIB=/usr/local/lib/archon-user/factory-gh-app/app-env.sh
 # The App's installation-token minter (installed by install.sh step 7); gh-probe
 # uses it for factory repos that moved off $GH_OWNER.
 APP_MINTER=/usr/local/lib/archon-user/factory-gh-app/factory-gh-token
+# The "is this origin a plain github.com/<owner>/<repo> URL" predicate,
+# shared with pipeline-health-cron.sh's github_repo_of, which sources it
+# straight from the checkout (interstellarai.net#440 review R1).
+GITHUB_ORIGIN_LIB=/usr/local/lib/archon-user/github-origin.sh
 GITHUB_API=https://api.github.com
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
 GH_SHIM_DIR=/usr/local/lib/archon-user/gh-shim
@@ -109,6 +113,7 @@ if [ "${ARCHON_AS_TEST:-}" = 1 ] && [ -z "${SUDO_USER:-}" ]; then
     FUEL_PROBE="${ARCHON_AS_FUEL_PROBE:-$FUEL_PROBE}"
     APP_ENV_LIB="${ARCHON_AS_APP_ENV_LIB:-$APP_ENV_LIB}"
     APP_MINTER="${ARCHON_AS_APP_MINTER:-$APP_MINTER}"
+    GITHUB_ORIGIN_LIB="${ARCHON_AS_GITHUB_ORIGIN_LIB:-$GITHUB_ORIGIN_LIB}"
     GITHUB_API="${ARCHON_AS_GITHUB_API:-$GITHUB_API}"
     GH_SHIM_DIR="${ARCHON_AS_GH_SHIM_DIR:-$GH_SHIM_DIR}"
     SYSTEM_PATH_TAIL="${ARCHON_AS_SYSTEM_PATH_TAIL:-$SYSTEM_PATH_TAIL}"
@@ -415,12 +420,15 @@ verb_validate() {
 # github_origin <dir> — <dir>'s origin URL, only when it is a plain
 # https://github.com/<owner>/<repo>[.git] URL, so nothing else can reach a
 # JSON request or a gh argv. The origin, not $GH_OWNER, names a factory repo:
-# filmduel moved to Alex-Siri-ltd (#399, #417).
+# filmduel moved to Alex-Siri-ltd (#399, #417). The predicate is
+# $GITHUB_ORIGIN_LIB's github_origin_of, the installed copy of
+# ops/cron/lib/github-origin.sh that pipeline-health-cron.sh's github_repo_of
+# sources straight from the checkout (interstellarai.net#440 review R1).
 github_origin() {
-    local url
-    url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
-    [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
-    printf '%s\n' "$url"
+    [ -r "$GITHUB_ORIGIN_LIB" ] || return 1
+    # shellcheck disable=SC1090
+    source "$GITHUB_ORIGIN_LIB" || return 1
+    github_origin_of "$1"
 }
 
 verb_forge_check() {

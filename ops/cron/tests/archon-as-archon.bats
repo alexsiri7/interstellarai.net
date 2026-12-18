@@ -18,6 +18,7 @@ setup() {
     export ARCHON_AS_HOME="$T/home" ARCHON_AS_PROJECTS_FILE="$T/projects" ARCHON_AS_OWNER_BASE="$T/owner"
     export ARCHON_AS_ARCHON_BIN=/usr/local/lib/archon-user/bin/archon
     export ARCHON_AS_APP_ENV_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../host/factory-gh-app" && pwd)/app-env.sh"
+    export ARCHON_AS_GITHUB_ORIGIN_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../lib" && pwd)/github-origin.sh"
     unset SUDO_USER
     # A secret in the caller's environment must never reach the child.
     export RELI_DB_URL=postgres://secret NTFY_TOPIC=secret-topic GH_TOKEN=ghp_secret CLAUDE_CONFIG_DIR=/home/asiri/.claude
@@ -602,12 +603,26 @@ STUB
     rm -rf "$T/home/repos/filmduel"
     git init -q "$T/home/repos/filmduel"
     git -C "$T/home/repos/filmduel" remote add origin https://github.com/alexsiri7/filmduel.git
-    printf '#!/usr/bin/env bash\nexit 1\n' > "$T/home/.local/bin/gh"
+    # App mode is off (FACTORY_APP_ENABLED unset), but stub_moved_repo's minter
+    # and curl still work — only app_mode_on stands between app_write_owner and
+    # a real token. So this gh must succeed on that token, not fail
+    # unconditionally: a gate that is deleted or inverted would still reach
+    # here with GH_TOKEN=ghs_apptoken, list a branch that doesn't cover
+    # task-archon-ship-1, and trim it — catching the regression a stub that
+    # always exits 1 cannot.
+    cat > "$T/home/.local/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+[ "${GH_TOKEN:-}" = ghs_apptoken ] && { printf 'dependabot/unrelated\n'; exit 0; }
+exit 1
+STUB
+    chmod +x "$T/home/.local/bin/gh"
     wt="$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1"
     mkdir -p "$wt"; touch -d '5 hours ago' "$wt"
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
     [[ "$output" == *"gh pr list failed for filmduel — skipping its worktrees"* ]]
+    [[ "$output" != *ghs_apptoken* ]]
     [ -d "$wt" ]
 }
 

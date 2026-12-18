@@ -43,6 +43,7 @@
 #      JDK, Android SDK, Playwright browsers, rustup/cargo, Flutter SDK)
 #   7. /etc/archon-user/projects, /usr/local/lib/archon-user/bin/archon,
 #      /usr/local/bin/archon-as-archon and its /usr/local/lib/archon-user/fuel_probe.py,
+#      /usr/local/lib/archon-user/github-origin.sh,
 #      the comment-marking /usr/local/lib/archon-user/gh-shim/gh,
 #      the root-owned ops snapshot
 #      (/usr/local/lib/archon-ops, bootstrapped from the live checkout when absent)
@@ -952,6 +953,13 @@ else run install -m 0755 -o root -g root "$APP_MINT_SRC" "$LIBDIR/factory-gh-app
 APP_ENV_LIB_SRC="$SCRIPT_DIR/../factory-gh-app/app-env.sh"
 if [ -r "$LIBDIR/factory-gh-app/app-env.sh" ] && cmp -s "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh"; then done_ "$LIBDIR/factory-gh-app/app-env.sh already done"
 else run install -m 0644 -o root -g root "$APP_ENV_LIB_SRC" "$LIBDIR/factory-gh-app/app-env.sh" && done_ "installed $LIBDIR/factory-gh-app/app-env.sh"; fi
+# The "is this origin a plain github.com/<owner>/<repo> URL" predicate
+# archon-as-archon's github_origin sources (interstellarai.net#440 review
+# R1); pipeline-health-cron.sh's github_repo_of uses the same file straight
+# from the repo checkout.
+GITHUB_ORIGIN_LIB_SRC="$SCRIPT_DIR/../../cron/lib/github-origin.sh"
+if [ -r "$LIBDIR/github-origin.sh" ] && cmp -s "$GITHUB_ORIGIN_LIB_SRC" "$LIBDIR/github-origin.sh"; then done_ "$LIBDIR/github-origin.sh already done"
+else run install -m 0644 -o root -g root "$GITHUB_ORIGIN_LIB_SRC" "$LIBDIR/github-origin.sh" && done_ "installed $LIBDIR/github-origin.sh"; fi
 install_ops_entrypoints
 install_sudoers
 if [ -r "$UNIT_DST" ] && cmp -s "$SCRIPT_DIR/$UNIT" "$UNIT_DST"; then done_ "$UNIT_DST already done"

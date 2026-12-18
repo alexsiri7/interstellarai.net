@@ -302,6 +302,8 @@ make_worktree_sandbox() {
     export -f gh
     load_fn archon_workspace_dirs
     load_fn archon_project_worktrees
+    # shellcheck source=../lib/github-origin.sh
+    source "$BATS_TEST_DIRNAME/../lib/github-origin.sh"
     load_fn github_repo_of
     load_fn autoclean_stale_worktrees
 }

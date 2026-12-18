@@ -137,6 +137,8 @@ source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/archon-projects.sh
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 load_archon_projects REPOS
+# shellcheck source=lib/github-origin.sh
+source "$SCRIPT_DIR/lib/github-origin.sh"
 # shellcheck source=lib/throttle.sh
 source "$SCRIPT_DIR/lib/throttle.sh"
 # shellcheck source=lib/ship-workflow.sh
@@ -1895,12 +1897,14 @@ archon_project_worktrees() {
 
 # github_repo_of <dir> — <owner>/<repo> of <dir>'s origin, when it is a plain
 # https://github.com/<owner>/<repo>[.git] URL. The origin, not a fixed owner:
-# a repo can move (filmduel to Alex-Siri-ltd, #417).
+# a repo can move (filmduel to Alex-Siri-ltd, #417). The predicate itself is
+# lib/github-origin.sh's github_origin_of, shared with archon-as-archon's
+# github_origin (interstellarai.net#440 review R1).
 github_repo_of() {
   local url
-  url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
-  [[ "$url" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$ ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]%.git}"
+  url=$(github_origin_of "$1") || return 1
+  url=${url#https://github.com/}
+  printf '%s\n' "${url%.git}"
 }
 
 # autoclean_stale_worktrees [--dry-run] — remove Archon task worktrees whose
