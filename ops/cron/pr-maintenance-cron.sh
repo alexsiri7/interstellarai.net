@@ -536,15 +536,15 @@ list_prs() {
 UNSAFE_CHANGE_CHECK="${UNSAFE_CHANGE_CHECK:-unsafe-change}"
 UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
-# factory_source_issues <headRefName> — the issues a factory PR was built for:
-# every "#N" in the launch message of the archon runs whose worktree is its
-# branch. That message is the launcher's argument ("fix #N"), in archon's own
-# DB, so the run's GitHub identity cannot write it the way it writes the PR
-# body. Prints nothing when the runs name no issue (an audit, a sweep).
-# Exit 1 when no run holds the branch, 2 when the run listing failed.
+# factory_source_issues <headRefName> <createdAt> — the issues a factory PR was
+# built for: every "#N" in the launch message of the archon run that opened it
+# (archon_branch_launch_messages). That message is the launcher's argument
+# ("fix #N"), in archon's own DB, so the run's GitHub identity cannot write it
+# the way it writes the PR body. Prints nothing when the run names no issue (an
+# audit, a sweep). Exit 1 when no run opened it, 2 when the run listing failed.
 factory_source_issues() {
   local msgs
-  msgs=$(archon_branch_launch_messages "$1") || return
+  msgs=$(archon_branch_launch_messages "alexsiri7/$PROJECT" "$1" "$2") || return
   printf '%s\n' "$msgs" | grep -oE '#[0-9]+' | tr -d '#' | sort -un || true
 }
 
@@ -576,12 +576,13 @@ issue_screened_only() {
 # disk.
 # The issues judged are those the PR closes, plus, for a factory PR (author on
 # TRUSTED_FACTORY_AUTHORS), the issues its archon run was launched for
-# (factory_source_issues), judged by their label events (issue_screened_only):
-# the run writes the PR's body and holds issues: write, so neither its links
-# nor its issue's current labels can decide alone. A factory PR whose run
-# cannot be found is held. Anyone else's PR is judged as before.
+# (factory_source_issues, keyed on the view's createdAt), judged by their label
+# events (issue_screened_only): the run writes the PR's body and holds
+# issues: write, so neither its links nor its issue's current labels can decide
+# alone. A factory PR whose run cannot be found is held. Anyone else's PR is
+# judged as before.
 pr_scope_decision() {
-  local pr="$1" view="$2" author="${3:-}" head="${4:-}" refs body issues src n flag screened="" state rc=0
+  local pr="$1" view="$2" author="${3:-}" head="${4:-}" refs body created issues src n flag screened="" state rc=0
   if ! refs=$(printf '%s' "$view" | jq -er '[.closingIssuesReferences[]?.number] | map(tostring) | join(" ")' 2>/dev/null); then
     echo "hold could not parse PR #$pr"; return
   fi
@@ -592,35 +593,31 @@ pr_scope_decision() {
              "$(printf '%s' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$' | tr '\n' ' ')" \
            | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true)
   if trust_is_factory_author "$author"; then
-    src=$(factory_source_issues "$head") || rc=$?
+    if ! created=$(printf '%s' "$view" | jq -er '.createdAt' 2>/dev/null); then
+      echo "hold could not parse PR #$pr"; return
+    fi
+    src=$(factory_source_issues "$head" "$created") || rc=$?
     case "$rc" in
-      1) echo "hold could not establish the source issue of factory PR #$pr (no archon run holds $head)"; return ;;
+      1) echo "hold could not establish the source issue of factory PR #$pr (no archon run of $PROJECT on $head was running when it opened)"; return ;;
       0) ;;
       *) echo "hold could not read archon's run records for factory PR #$pr"; return ;;
     esac
     issues=$(printf '%s\n%s\n' "$issues" "$src" | grep -E '^[0-9]+$' | sort -un || true)
-    for n in $issues; do
-      flag=$(issue_screened_only "$n") || { echo "hold could not read linked issue #$n"; return; }
-      case "$flag" in
-        true) screened="$screened #$n" ;;
-        false) ;;
-        *) echo "hold could not read linked issue #$n"; return ;;
-      esac
-    done
-  else
-    for n in $issues; do
-      if ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
-           | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" \
-               '[.labels[].name] | (index($s) != null and index($o) == null)' 2>/dev/null); then
-        echo "hold could not read linked issue #$n"; return
-      fi
-      case "$flag" in   # jq -e would fail on a literal false; validate here
-        true) screened="$screened #$n" ;;
-        false) ;;
-        *) echo "hold could not read linked issue #$n"; return ;;
-      esac
-    done
   fi
+  for n in $issues; do
+    if trust_is_factory_author "$author"; then
+      flag=$(issue_screened_only "$n") || { echo "hold could not read linked issue #$n"; return; }
+    elif ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
+         | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" \
+             '[.labels[].name] | (index($s) != null and index($o) == null)' 2>/dev/null); then
+      echo "hold could not read linked issue #$n"; return
+    fi
+    case "$flag" in   # jq -e would fail on a literal false; validate here
+      true) screened="$screened #$n" ;;
+      false) ;;
+      *) echo "hold could not read linked issue #$n"; return ;;
+    esac
+  done
   [ -n "$screened" ] || { echo ok; return; }
   # Every rollup entry of that name must pass: another workflow can publish a
   # job called unsafe-change too.
@@ -901,7 +898,8 @@ for PROJECT in "${PROJECTS[@]}"; do
   while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
     [ -n "$PR" ] || continue
     trust_is_factory_author "$AUTHOR" || continue
-    SRC=$(factory_source_issues "$HEAD") || continue
+    CREATED=$(gh pr view "$PR" --json createdAt 2>/dev/null | jq -er .createdAt 2>/dev/null) || continue
+    SRC=$(factory_source_issues "$HEAD" "$CREATED") || continue
     VETTED=1
     for N in $SRC; do
       [ "$(issue_screened_only "$N")" = false ] || { VETTED=0; break; }
@@ -954,7 +952,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       # needs the label that routes it to held-pr-review.sh, or it never gets
       # reviewed at all (#267 R1).
       pr_on_hold "$PR" "$HOLD" && continue
-      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
+      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup,createdAt 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
         SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD")
         case "$SCOPE" in
           ok|wait) ;;
@@ -979,7 +977,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # title and body instead, with every such token removed. Reading them fails
     # closed: a bare merge would reintroduce exactly this bug, and the PR is
     # still CLEAN on the next tick 15 minutes later.
-    MERGE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup 2>/dev/null || echo "")
+    MERGE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup,createdAt 2>/dev/null || echo "")
     [ -n "$MERGE_JSON" ] \
       || log "$PROJECT: PR #$PR — could not read title/body for the merge message, retrying next tick"
     PRECONDITION=0
