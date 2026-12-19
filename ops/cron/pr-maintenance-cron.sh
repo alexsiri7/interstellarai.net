@@ -45,6 +45,8 @@ archon_runs_snapshot
 archon_failed_runs_snapshot
 # shellcheck source=lib/merged-reviews.sh
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
+# shellcheck source=lib/live-review.sh
+source "$SCRIPT_DIR/lib/live-review.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
 # Parked items get a clock; pipeline-health escalates them (lib/deadlines.sh).
@@ -156,24 +158,11 @@ correction_launched_for() {
 
 # under_live_review <number> <headRefOid> — true (with a log line) when
 # pr-review-cron's archon-review is still running, or paused, on this PR at
-# this head. Its publish-review refuses to post onto a head that moved under it,
-# so a push here would waste that review round (#336). A review of an older head
-# is lost anyway and holds nothing back.
-# A paused run has no live process and the run DB records no head, so the head
-# is the one pr-review-cron last fired at: its pidfile's, or once reaped, the
-# -reviewed.sha it leaves behind (it fires no new review while one is active).
-# Without a run snapshot this tick a review at this head is presumed live, as
-# pr_owned_by_live_run presumes a ship run is.
+# this head (lib/live-review.sh). Its publish-review refuses to post onto a
+# head that moved under it, so a push here would waste that review round
+# (#336). A review of an older head is lost anyway and holds nothing back.
 under_live_review() {
-  local marker="$REVIEW_STATE_DIR/${PROJECT}-$1" pid="" sha
-  { IFS=: read -r pid sha < "$marker.pid"; } 2>/dev/null \
-    || sha=$(cat "$marker-reviewed.sha" 2>/dev/null) || return 1
-  [ "$sha" = "$2" ] || return 1
-  if ! { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; } \
-    && archon_runs_known \
-    && ! archon_run_active "$REPO_DIR" "$PROJECT" "$ARCHON_REVIEW_WORKFLOWS_RE" "#$1([^0-9]|$)"; then
-    return 1
-  fi
+  archon_review_live_at "$REPO_DIR" "$PROJECT" "$1" "$2" || return 1
   archon_runs_known || log "$PROJECT: PR #$1 — no archon run snapshot this tick, treating its review at ${2:0:7} as live"
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }

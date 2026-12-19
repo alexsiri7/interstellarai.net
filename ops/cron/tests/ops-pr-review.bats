@@ -1,10 +1,12 @@
 #!/usr/bin/env bats
 # Tests for ops/cron/ops-pr-review.sh (#246): the scheduled reviewer that
 # merges the ops PRs pr-maintenance holds for a human. The real script end to
-# end, with gh, claude, curl, sudo and stat (and a test's systemctl) stubbed in $HOME/.local/bin (each records its
+# end, with gh, claude, curl, sudo, stat and archon (and a test's systemctl) stubbed in $HOME/.local/bin (each records its
 # argv), ops-self-update.sh replaced by OPS_SELF_UPDATE, Lachesis by
 # LACHESIS_CALL_CMD, and the held PRs as ops-merge marks in a temp
-# DEADLINE_STATE_DIR.
+# DEADLINE_STATE_DIR. The archon stub answers no running or paused runs
+# unless a test sets ARCHON_RUNS_RUNNING/ARCHON_RUNS_PAUSED (lib/live-review.sh,
+# #464).
 #
 # Run: npx bats@1.13.0 ops/cron/tests/ops-pr-review.bats
 
@@ -59,11 +61,41 @@ n=$(( $(cat "$T/claude-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/claude-
 cat > "$T/prompt"; cp "$T/prompt" "$T/prompt-$n"
 if [ -e "$T/claude-out-$n" ]; then cat "$T/claude-out-$n"; else printf '%s' "$CLAUDE_OUT"; fi
 STUB
-    printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "%s/argv"\nprintf "%%b\\n" "$SUDO_OUT"\nexit "${SUDO_RC:-0}"\n' "$T" > "$STUB_BIN/sudo"
+    # Under ARCHON_RUN_AS=archon the cron's `archon` is lib/archon-shim/archon
+    # (first on PATH: lib/run-as.sh), which execs `sudo -n -u archon <wrapper>
+    # <argv>`; hand that argv to the archon stub rather than counting it as
+    # one of this script's own host-check sudo calls (lib/live-review.sh, #464).
+    cat > "$STUB_BIN/sudo" <<STUB
+#!/usr/bin/env bash
+if [ "\$1 \$2 \$3" = "-n -u archon" ]; then
+  shift 4
+  exec "$STUB_BIN/archon" "\$@"
+fi
+printf 'sudo %s\n' "\$*" >> "$T/argv"
+printf '%b\n' "\$SUDO_OUT"
+exit "\${SUDO_RC:-0}"
+STUB
     printf '#!/usr/bin/env bash\nprintf "stat %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/stat"
     printf '#!/usr/bin/env bash\nprintf "curl %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/curl"
     printf '#!/usr/bin/env bash\nprintf "self-update %%s\\n" "$*" >> "%s/argv"\nexit "${SELF_UPDATE_RC:-0}"\n' "$T" > "$OPS_SELF_UPDATE"
     printf '#!/usr/bin/env bash\nprintf "lachesis %%s\\n" "$*" >> "%s/argv"\necho "{}"\n' "$T" > "$LACHESIS_CALL_CMD"
+    # archon: no runs by default (lib/archon-active-runs.sh's snapshot, read
+    # by lib/live-review.sh to tell a live archon-review apart from a dead one).
+    export ARCHON_RUNS_SNAPSHOT="$T/snapshot"
+    export ARCHON_RUNS_RUNNING='{"runs": [], "total": 0}'
+    export ARCHON_RUNS_PAUSED='{"runs": [], "total": 0}'
+    cat > "$STUB_BIN/archon" <<'STUB'
+#!/usr/bin/env bash
+printf 'archon %s\n' "$*" >> "$T/argv"
+if [ "$1 $2" = "workflow runs" ]; then
+  case " $* " in
+    *" --status running "*) printf '%s' "$ARCHON_RUNS_RUNNING" ;;
+    *" --status paused "*) printf '%s' "$ARCHON_RUNS_PAUSED" ;;
+    *) printf '{"runs": [], "total": 0}' ;;
+  esac
+fi
+exit 0
+STUB
     chmod +x "$STUB_BIN"/* "$OPS_SELF_UPDATE" "$LACHESIS_CALL_CMD"
     export PATH="$STUB_BIN:$PATH"
     : > "$T/argv"
@@ -372,6 +404,48 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 0 ]
     [ "$(calls 'gh pr merge')" -eq 0 ]
     [[ "$output" == *"head moved since pr-maintenance last checked it"* ]]
+}
+
+@test "a PR under a live archon-review at its head is neither reviewed nor merged until the review exits (#464)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    mkdir -p "$HOME/.archon/state/pr-review"
+    sleep 60 &
+    local reviewer=$!
+    echo "$reviewer:$SHA1" > "$HOME/.archon/state/pr-review/interstellarai.net-500.pid"
+    review
+    [ "$(calls claude)" -eq 0 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [[ "$output" == *"archon-review is live at ${SHA1:0:10} — waiting for it to finish"* ]]
+    kill "$reviewer"; wait "$reviewer" || true
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
+@test "a live archon-review of an older head does not hold the PR back" {
+    mark 500 "$SHA2"; pr 500 "$SHA2"
+    verdict merge
+    mkdir -p "$HOME/.archon/state/pr-review"
+    sleep 60 &
+    local reviewer=$!
+    echo "$reviewer:$SHA1" > "$HOME/.archon/state/pr-review/interstellarai.net-500.pid"
+    review
+    kill "$reviewer"; wait "$reviewer" || true
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
+@test "without a run snapshot a reaped review at the PR's head still holds it back (#464)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo "$SHA1" > "$HOME/.archon/state/pr-review/interstellarai.net-500-reviewed.sha"
+    ARCHON_RUNS_PAUSED='{"ok": false, "error": "db locked"}' review
+    [ "$(calls claude)" -eq 0 ]
+    [[ "$output" == *"archon-review is live at ${SHA1:0:10} — waiting for it to finish"* ]]
+    review
+    [ "$(calls claude)" -eq 1 ]
 }
 
 @test "a refused approval stops further merges until it passes" {

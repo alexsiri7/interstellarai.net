@@ -9,7 +9,10 @@
 # ops-merge (lib/deadlines.sh) once every other merge guard has passed. This
 # script works from those marks, oldest first, and makes no gh or Claude call
 # when there are none. For each PR whose head is still the marked one, that is
-# open, trusted, unlabelled, CLEAN and green:
+# open, trusted, unlabelled, not under a live archon-review at that head
+# (lib/live-review.sh: pr-review-cron.sh may fire one at the same merge-blocked
+# head; waiting for it to finish keeps its own report from landing over, or
+# under, this script's — #464), CLEAN and green:
 #   - It touches the sensitive set (ops_review_sensitive), adds a network host
 #     main does not name, or closes an issue only screening vetted: one comment
 #     and an entry in the owner's weekly question (lib/owner-digest.sh), never
@@ -69,6 +72,12 @@ source "$SCRIPT_DIR/lib/owner-paths.sh"
 source "$SCRIPT_DIR/lib/owner-digest.sh"
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
+# shellcheck source=lib/archon-active-runs.sh
+source "$SCRIPT_DIR/lib/archon-active-runs.sh"
+# shellcheck source=lib/merged-reviews.sh
+source "$SCRIPT_DIR/lib/merged-reviews.sh"
+# shellcheck source=lib/live-review.sh
+source "$SCRIPT_DIR/lib/live-review.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 OPS_REPO="${OPS_REPO:-alexsiri7/interstellarai.net}"
@@ -290,6 +299,7 @@ skip() { log "PR #$NUM: skipped: $*"; N_SKIPPED=$((N_SKIPPED + 1)); }
 field() { printf '%s' "$VIEW" | jq -r "$1" 2>/dev/null; }
 
 runas_archon || { log "ARCHON_RUN_AS=$ARCHON_RUN_AS: pr-maintenance merges ops PRs itself — nothing to do"; exit 0; }
+archon_runs_snapshot
 mkdir -p "$STATE" || exit 1
 
 if [ -s "$STATE/pending-approve" ]; then
@@ -330,6 +340,9 @@ for row in "${ROWS[@]}"; do
     skip "labelled hold or $TRUST_HELD_LABEL"; continue
   fi
   if [ "$HEAD_SHA" != "$MARK_SHA" ]; then skip "head moved since pr-maintenance last checked it"; continue; fi
+  if archon_review_live_at "$REPO" "$PROJECT" "$NUM" "$HEAD_SHA"; then
+    skip "archon-review is live at ${HEAD_SHA:0:10} — waiting for it to finish"; continue
+  fi
   if [ "$MERGE_STATE" != CLEAN ]; then skip "$MERGE_STATE: pr-maintenance Phase 2 rebases it; next run"; continue; fi
   if ! checks_green "$VIEW"; then skip "checks not all green"; continue; fi
 

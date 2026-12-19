@@ -467,7 +467,7 @@ everything, one section.
 | `screen-bridge-issues.sh` | manual | dry run of the screening over past issues (`--days N`), no GitHub writes |
 | `lib/trust.sh` | sourced by `issue-pickup-cron.sh`, `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh`, `sweep-audits.sh` | the trust gate |
 | `lib/build-drift.sh` | sourced by `pipeline-health-cron.sh` | the daily build-drift re-run and its judge |
-| `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
+| `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh`, `ops-pr-review.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
@@ -480,6 +480,7 @@ everything, one section.
 | `held-pr-review.sh` | every 30 min (`20,50`), as asiri on `~/.claude` | reviews the PRs labelled `hold` or `needs-owner-review` |
 | `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
 | `lib/review-report.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh` | a PR's latest trusted review report: the head it judged and its verdict |
+| `lib/live-review.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh` | is `pr-review-cron.sh`'s `archon-review` still running, or paused, on this PR at this head? |
 | `lib/run-as.sh`, `lib/archon-shim/archon` | sourced by the archon-calling scripts | the `ARCHON_RUN_AS` flag (see "Factory user") and the owner-side `archon` that forwards to the factory user |
 
 ## Scripts
@@ -704,8 +705,10 @@ so the review sees the PR's head rather than `main`. A CLEAN PR on an
 correction for the PR at an earlier head (`<project>-<PR>.corrected`), the head is
 reviewed like any other — and so is a head `pr-maintenance` cannot merge unattended
 (`runas_merge_blocked`: an `ops/`/`.github/` change under `ARCHON_RUN_AS=archon`),
-unless the newest review report already names that head, which leaves it for the owner
-instead of firing a second review. Each tick it also abandons (`archon workflow abandon`) every
+unless the newest review report already names that head, which skips firing a second
+review instead: `ops-pr-review.sh` reviews or merges that head unattended on its own
+5,35-past-the-hour schedule, and waits for this review to finish rather than race it
+(`lib/live-review.sh`, #464). Each tick it also abandons (`archon workflow abandon`) every
 running or paused `archon-review`/`archon-smart-pr-review` run whose PR GitHub reads as
 merged, whatever merged it (`lib/merged-reviews.sh`)
 
@@ -1189,8 +1192,11 @@ then `archon-user-install` itself (one ntfy on failure)
 ### `ops-pr-review.sh`
 
 under `ARCHON_RUN_AS=archon`, works the current `ops-merge` marks oldest first (none: no
-gh or Claude call). A PR still at its marked head, open, trusted, unlabelled, CLEAN and
-green is checked against the sensitive set and for new network hosts (hit: one comment
+gh or Claude call). A PR still at its marked head, open, trusted, unlabelled, not under
+a live `archon-review` at that head (`lib/live-review.sh`: `pr-review-cron.sh` may fire
+one at the same merge-blocked head; this script waits for it to finish rather than race
+it — #464), CLEAN and green is checked against the sensitive set and for new network
+hosts (hit: one comment
 and the owner's weekly question, never merged), then reviewed by a tool-less `claude -p`
 over its text, its linked issues and its diff; an `escalate` that rests on live-host
 facts names them, the script checks each read-only as asiri (`sudo -n -l`,
@@ -1241,6 +1247,17 @@ author, as the head it names on its "Reviewed commit:" line and its verdict
 archon run to merge only when the report at its current head is ready;
 `pr-review-cron.sh` skips a merge-blocked archon-ship PR whose current head
 already has a report, whatever its verdict (#464)
+
+### `lib/live-review.sh`
+
+`archon_review_live_at <repo_dir> <project> <pr> <sha>`: true while
+`pr-review-cron.sh`'s `archon-review` is still running, or paused, on that PR at that
+head — its pidfile, or once reaped the `-reviewed.sha` it leaves behind, read against
+the tick's `lib/archon-active-runs.sh` snapshot. `pr-maintenance-cron.sh`'s correction
+loop waits for it rather than push over it (#336, `under_live_review`); `ops-pr-review.sh`
+waits for it rather than review or merge the same merge-blocked head unattended at the
+same time, so its own "block" report and `archon-review`'s verdict cannot land over one
+another at that head (#464)
 
 ## Morning pass
 
