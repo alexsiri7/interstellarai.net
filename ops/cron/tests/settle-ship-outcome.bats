@@ -964,6 +964,25 @@ Impact: none for an attacker"*"Options: delete buildsystem/gitlab/.gitlab-ci.yml
     grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
 }
 
+@test "security: a verdict blocked on the owner's keystore still asks for the secret (#458)" {
+    lachesis_on
+    printf "Not done: blocked on the owner's v2 release keystore.\nReport: /x\n" > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+}
+
+@test "security: a verdict blocked on a keystore step that says no secret is involved is not asked for one (#458)" {
+    lachesis_on
+    printf 'Not done: blocked on the keystore step. No secret is decoded, used or exposed; the keystore itself never executes in this fork.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    grep -q '^ask_question ' "$LACHESIS_ARGV"
+    ! grep -q 'only the owner can set' "$LACHESIS_ARGV"
+}
+
 @test "security: a refuted verdict carrying impact, likelihood and options asks with them (#458)" {
     lachesis_on
     fixture labels-9 security

@@ -41,9 +41,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # fix the flaky test"), so each is admitted only at a clause end or before a
 # pronoun/"access": a bare object noun after them ("the flaky test", "the merge
 # rights") does not count as the secret (#305 R9).
-# A keystore or signing key the run is blocked on counts as it stands ("blocked
-# on the release keystore. Only the owner holds it."): nothing else in a
-# repository can stand in for one (#458).
+# A keystore or signing key the run is blocked on counts when the owner is named
+# right after it, even past one clause break ("blocked on the release keystore.
+# Only the owner holds it."), or before it ("the owner's release keystore"), or
+# when the run lacks access to it. The keystore must close its noun phrase:
+# "blocked on the keystore step. No secret is decoded" waits on no secret
+# (#458).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 # The modal before the owner action, including the passive "has to be
 # rotated"/"needs to be set" (issue #305's own wording) alongside the bare
@@ -59,6 +62,12 @@ _severity_owner_held() {
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
     "($1),?( $w){0,6} ($bad|$modal (be )?$act(e?d)?|$_SEVERITY_OWNER_ONLY)"
 }
+_severity_owner_keystore() {
+  local w=$_SEVERITY_WORD key='(keystores?|signing keys?)'
+  printf '%s\n' "blocked on( $w){0,4} ${key}[,.;:]?( $w){0,6} (owner|maintainer)" \
+    "blocked on (the )?(owner|maintainer).?s( $w){0,3} ${key}([,.;:!?)]|\$)" \
+    "blocked on access to( $w){0,3} ${key}([,.;:!?)]|\$)"
+}
 # Where an owner-held secret lives, reused by lib/settle-ship-outcome.sh (#305
 # R2) to find the variable name next to it when the sentence that names the
 # owner action does not also name the variable.
@@ -70,7 +79,7 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
     'secret rotation' \
     'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
   _severity_owner_held '(keystores?|signing keys?)'
-  printf '%s\n' 'blocked on (the |a |an |its |our )?([a-z_-]+ ){0,3}(keystores?|signing keys?)'
+  _severity_owner_keystore
   _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'

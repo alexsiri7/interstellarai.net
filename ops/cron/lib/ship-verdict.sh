@@ -34,6 +34,14 @@ PLAN_STOP='Not done: planning stopped on calls only a person can make'
 
 SHIP_VERDICT_STOCK_WORDS='test|tests|testing|todo|tbd|fixme|placeholder|dummy|lorem|ipsum|xxx|foo|bar|baz|null|none|undefined|n|a|na'
 
+# verdict_reason <verdict> — the run's own text after the verdict's fixed
+# prefix ("No work owed in this repository: ", "Not done: blocked on ").
+verdict_reason() {
+  local reason=$1
+  [[ "$1" =~ $VERDICT_RE ]] && reason=${1#"${BASH_REMATCH[0]}"}
+  printf '%s' "${reason#"${VERDICT_BLOCKED#Not done: }"}"
+}
+
 # verdict_is_placeholder <verdict line> — 0 when the line is a verdict whose
 # reason names no #ref and carries at most one distinct word outside
 # SHIP_VERDICT_STOCK_WORDS: empty, stock words, or one value repeated in every
@@ -43,8 +51,7 @@ SHIP_VERDICT_STOCK_WORDS='test|tests|testing|todo|tbd|fixme|placeholder|dummy|lo
 verdict_is_placeholder() {
   local reason words
   [[ "$1" =~ $VERDICT_RE ]] || return 1
-  reason=${1#"${BASH_REMATCH[0]}"}
-  reason=${reason#"${VERDICT_BLOCKED#Not done: }"}
+  reason=$(verdict_reason "$1")
   reason=${reason#"$SHIP_UNSTATED_BLOCKER".}
   reason=${reason#the work item needs contract work before a run can start.}
   reason=${reason#the investigation was inconclusive.}
