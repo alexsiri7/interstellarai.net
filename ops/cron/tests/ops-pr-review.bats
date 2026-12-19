@@ -49,6 +49,11 @@ case "$1 $2" in
   "issue view") cat "$GH/issue-$3.json" 2>/dev/null || echo '{"title":"Fix the thing","body":"Please fix it.","labels":[]}' ;;
   "pr comment")
     while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s\n' "$2" >> "$T/comments"; shift; done ;;
+  "api --paginate")
+    [ -z "${GH_COMMENTS_FAIL:-}" ] || exit 1
+    pr_num=$(printf '%s' "$3" | sed -E 's#^.*/issues/([0-9]+)/comments$#\1#')
+    reportjson=$(cat "$GH/report-comments-$pr_num.json" 2>/dev/null || echo '[]')
+    if [ "$4" = --jq ]; then printf '%s' "$reportjson" | jq -r "$5"; else printf '%s' "$reportjson"; fi ;;
 esac
 exit 0
 STUB
@@ -129,6 +134,15 @@ pr() { # pr <number> <head sha> [mergeState] [files...] — a green, owner's PR
     [ $# -gt 0 ] || set -- ops/cron/pr-review-cron.sh
     printf '%s\n' "$@" > "$GH/files-$n"
     printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-old\n+new\n' "$1" "$1" "$1" "$1" > "$GH/diff-$n"
+}
+
+report() { # report <pr> <sha> ready|not-ready — a trusted archon-review report comment at <sha>
+    local line='Verdict: ready'
+    [ "$3" = not-ready ] && line='Verdict: not ready'
+    jq -nc --arg sha "$2" --arg v "$line" \
+      '[{user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-12-19T00:00:00Z", updated_at: "2026-12-19T00:00:00Z", html_url: "u",
+        body: ("<!-- archon-review-report -->\nReviewed commit: `" + $sha + "`\n" + $v + "\n\n# Review report\n")}]' \
+      > "$GH/report-comments-$1.json"
 }
 
 verdict() { # verdict merge|block|escalate [blocking finding title]
@@ -508,6 +522,47 @@ STUB
     archon_live_on_call 1000   # not live again: the deferred merge now runs, no second review
     review
     [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
+@test "a trusted not-ready report already on this exact head holds the merge even once archon-review has exited (#464 R1)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    report 500 "$SHA1" not-ready
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [[ "$output" == *"archon-review reported not ready at ${SHA1:0:10} — not merging over it"* ]]
+    [ "$(cat "$OPS_REVIEW_STATE/reviewed-500")" = "$SHA1 merge" ]
+}
+
+@test "a not-ready report on an older head does not hold the merge at a new one" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    report 500 "$SHA2" not-ready
+    review
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
+@test "a ready report at this head does not hold the merge" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    report 500 "$SHA1" ready
+    review
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
+@test "an unreadable set of PR comments holds the merge rather than risk one unread" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    export GH_COMMENTS_FAIL=1
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [[ "$output" == *"could not read this PR's review reports; not merging over one that might be unread"* ]]
+    [ "$(cat "$OPS_REVIEW_STATE/reviewed-500")" = "$SHA1 merge" ]
+    unset GH_COMMENTS_FAIL
+    review
     [ "$(calls 'gh pr merge')" -eq 1 ]
 }
 

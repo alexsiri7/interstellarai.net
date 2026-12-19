@@ -708,7 +708,11 @@ reviewed like any other — and so is a head `pr-maintenance` cannot merge unatt
 unless the newest review report already names that head, which skips firing a second
 review instead: `ops-pr-review.sh` reviews or merges that head unattended on its own
 5,35-past-the-hour schedule, and waits for this review to finish rather than race it
-(`lib/live-review.sh`, #464). Each tick it also abandons (`archon workflow abandon`) every
+(`lib/live-review.sh`, #464). When `runas_merge_blocked` cannot tell either way — a
+transient failure reading the PR's file list — no review fires this tick
+(`merge-status-unknown` in the per-tick summary log line): reviewing blind here could
+fire on a PR `pr-maintenance` goes on to merge unattended moments later. Each tick it
+also abandons (`archon workflow abandon`) every
 running or paused `archon-review`/`archon-smart-pr-review` run whose PR GitHub reads as
 merged, whatever merged it (`lib/merged-reviews.sh`)
 

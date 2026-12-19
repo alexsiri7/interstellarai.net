@@ -157,7 +157,10 @@ process_project() {
   # review report is not on this head: ops-pr-review.sh reviews or merges it
   # unattended on its own schedule too (waiting for this review to finish
   # first, lib/live-review.sh, rather than racing it — #464), and a head no
-  # ship run reviewed (a rebase) would otherwise never be.
+  # ship run reviewed (a rebase) would otherwise never be. When
+  # runas_merge_blocked itself cannot tell (a transient failure reading the
+  # PR's file list), neither case applies: no review fires this tick
+  # (merge_status_unknown) rather than reviewing blind or leaving it stuck.
   # Fifth column: the PR's head branch, which the review's worktree is cut
   # from. Git branch names cannot contain spaces.
   local rows

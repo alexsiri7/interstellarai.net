@@ -78,6 +78,8 @@ source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/live-review.sh
 source "$SCRIPT_DIR/lib/live-review.sh"
+# shellcheck source=lib/review-report.sh
+source "$SCRIPT_DIR/lib/review-report.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 OPS_REPO="${OPS_REPO:-alexsiri7/interstellarai.net}"
@@ -274,7 +276,7 @@ EOF
 # review_not_ready_action (pr-maintenance-cron.sh) reads as action: correct.
 block_report() {
   # shellcheck disable=SC2016  # literal backticks: markdown
-  printf '<!-- archon-review-report -->\nReviewed commit: `%s`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n\n# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n' "$1"
+  printf '%s\nReviewed commit: `%s`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n\n# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n' "$REVIEW_REPORT_MARKER" "$1"
   printf '%s' "$2" | jq -r '
     .summary, "",
     (.findings | to_entries[]
@@ -468,6 +470,21 @@ for row in "${ROWS[@]}"; do
 
   if live_review_blocks "$NUM" "$HEAD_SHA"; then
     skip "archon-review is live at ${HEAD_SHA:0:10} — waiting for it to finish"; continue
+  fi
+
+  # archon-review may have already posted and exited by the time
+  # live_review_blocks above sees nothing live: its verdict at this exact
+  # head still must not be squashed away unread (#464 R1).
+  REPORT_RC=0
+  REPORT=$(latest_review_report "$PROJECT" "$NUM") || REPORT_RC=$?
+  if [ "$REPORT_RC" = 2 ]; then
+    skip "could not read this PR's review reports; not merging over one that might be unread"; continue
+  fi
+  if [ "$REPORT_RC" = 0 ]; then
+    IFS=$'\t' read -r REPORT_SHA REPORT_VERDICT _ <<<"$REPORT"
+    if [ "$REPORT_SHA" = "$HEAD_SHA" ] && [ "$REPORT_VERDICT" = not-ready ]; then
+      skip "archon-review reported not ready at ${HEAD_SHA:0:10} — not merging over it"; continue
+    fi
   fi
 
   SUBJECT=$(ci_skip_clean_line "$(field '.title // ""')")
