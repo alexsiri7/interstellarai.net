@@ -508,3 +508,32 @@ FAILED_SHIP_RUN='{"runs": [{"id": "run-329", "workflow_name": "archon-ship", "st
     ! archon_failed_runs_known
     ! archon_branch_failed_run archon/task-archon-ship-17
 }
+
+@test "all-runs snapshot: the launch message of the run that opened a PR, none, or an unreadable listing" {
+    ARCHON_ALL_RUNS_SNAPSHOT="$T/snapshot.all"
+    export STUB_PAYLOAD='{"runs": [
+      {"codebase_name": "alexsiri7/proj", "working_path": "/w/proj/worktrees/archon/task-archon-ship-1", "started_at": "2026-03-01T10:00:00.000Z", "completed_at": "2026-03-01T11:00:00.000Z", "user_message": "fix #44"},
+      {"codebase_name": "alexsiri7/proj", "working_path": "/w/proj/worktrees/archon/task-archon-ship-12", "started_at": "2026-03-01T10:00:00.000Z", "completed_at": null, "user_message": "fix #9"},
+      {"codebase_name": "alexsiri7/other", "working_path": "/w/other/worktrees/archon/task-archon-audit-3", "started_at": "2026-03-01T10:00:00.000Z", "completed_at": null, "user_message": "Audit"},
+      {"codebase_name": "alexsiri7/proj", "working_path": "/w/proj", "started_at": "2026-03-01T10:00:00.000Z", "completed_at": null, "user_message": "triage #12"}]}'
+    archon_all_runs_snapshot
+    [[ " $(cat "$STUB_ARGV") " != *" --status "* ]]
+    [ "$(archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-1 2026-03-01T10:30:00Z)" = "fix #44" ]
+    [ "$(archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-12 2026-03-09T00:00:00Z)" = "fix #9" ]
+    # Opened after its run ended, or before it began: a reused branch name.
+    run archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-1 2026-03-01T11:00:01Z
+    [ "$status" -eq 1 ]
+    run archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-1 2026-03-01T09:59:59Z
+    [ "$status" -eq 1 ]
+    # Another project's run, or a run outside any worktree.
+    run archon_branch_launch_messages alexsiri7/proj archon/task-archon-audit-3 2026-03-01T10:30:00Z
+    [ "$status" -eq 1 ]
+    run archon_branch_launch_messages alexsiri7/proj proj 2026-03-01T10:30:00Z
+    [ "$status" -eq 1 ]
+    run archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-2 2026-03-01T10:30:00Z
+    [ "$status" -eq 1 ]
+    export STUB_PAYLOAD='not json'
+    archon_all_runs_snapshot 2>/dev/null
+    run archon_branch_launch_messages alexsiri7/proj archon/task-archon-ship-1 2026-03-01T10:30:00Z
+    [ "$status" -eq 2 ]
+}

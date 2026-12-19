@@ -163,6 +163,7 @@ Several factory repos are public, and every archon run is a Claude session on th
 | `TRUSTED_ISSUE_BOTS` | `sentry[bot] github-actions[bot]` | issues and comments (Sentry's integration, the repos' own workflows: Railway alerts, token-expiry issues) |
 | `TRUSTED_MERGE_ONLY_AUTHORS` | `dependabot[bot] github-actions[bot]` | PRs that `pr-maintenance` may merge when CLEAN, but that no archon run ever reads: dependabot bodies carry upstream release notes |
 | `TRUSTED_COMMENT_BOTS` | `cloudflare-workers-and-pages[bot] vercel[bot] railway-app[bot] dependabot[bot] github-actions[bot] netlify[bot] sentry-io[bot]` | comments only, and only when GitHub reports the commenter's user type as `Bot`: deploy-preview and CI apps that comment on every PR |
+| `TRUSTED_FACTORY_AUTHORS` | `alexsiri7-factory alex-siri-ltd-factory[bot]` | marks a PR as the factory's: its source issue comes from archon's run record, not the PR text (`unsafe-change` check, below) |
 
 The lists come from the ~500 newest issues and PRs of every repo in `archon-projects.txt` (2026-09-26). To override, set them in `~/.config/archon-cron/trust.env` (`ARCHON_CRON_TRUST_FILE`). That file is sourced when present, and its values win. An empty list trusts nobody.
 
@@ -241,11 +242,18 @@ Only the title and body are screened, since that is what the bridge wrote. Comme
 
 To see what screening would decide, without writing to GitHub: `ops/cron/screen-bridge-issues.sh [--days N] [project…]`.
 
-**`unsafe-change` check on PRs from screened issues.** Some PRs close an issue that only screening vetted: it carries `archon:auto-approved` without the owner's `archon:approved`. `pr-maintenance-cron.sh` merges such a PR only once its `unsafe-change` check (`UNSAFE_CHANGE_CHECK`) is `SUCCESS`:
+**`unsafe-change` check on PRs from screened issues.** Some PRs come from an issue that only screening vetted: it carries `archon:auto-approved` without the owner's `archon:approved`. `pr-maintenance-cron.sh` merges such a PR only once its `unsafe-change` check (`UNSAFE_CHANGE_CHECK`) is `SUCCESS`. Which issues a PR comes from is not left to the PR's text, since the run that wrote the PR also wrote that text (#462):
 
 - Check pending: the PR waits.
 - Check failed, or the repo has no `.github/unsafe-change.yml` (`UNSAFE_CHANGE_POLICY`): the PR gets `needs-owner-review`. From then on the PR is treated like `hold`: `pr-maintenance` leaves it alone in every phase, `pr-review` does not review it, and `pipeline-health` does not start archon-assist on its CI. The `unsafe-change` check (and the legacy `safe-change` name) never counts as red CI for that retry. Every step of this decision fails closed, and a rollup with several entries named `unsafe-change` passes only if all of them pass.
 - A held PR goes to `held-pr-review.sh` (below), not to the owner (#267). Its review either hands the PR back to the factory (approved: `pr-maintenance` merges it pinned to the reviewed head, without the scope check; blocked: a review report Phase 2 corrects, and the corrected head is held and reviewed again), or keeps it for the owner's weekly question when it weakens the factory's own checks or grants access.
+
+How a PR's issues are found:
+
+- **Factory PRs** (author on `TRUSTED_FACTORY_AUTHORS`): the issue is the `#N` in the launch message (`fix #N`) of the archon run that opened the PR: a run of the same project whose worktree is the PR's head branch and which was running when the PR was opened. archon writes that record in its local DB when the run starts. The run's GitHub identity cannot write it. It does choose the branch name, so the name alone does not pick the run: the PR's creation time, which GitHub sets, must fall within the run's lifetime, and a branch name reused after its run ended matches no run. The PR's own closing links add issues to judge, but never remove one.
+- Whether a factory PR's issue is screened-only is read from the issue's label events, not its current labels. The factory's GitHub App holds `issues: write`, so a run could relabel its own issue, but every event keeps its actor. An issue is screened-only when it was ever labelled `archon:auto-approved` and the newest `archon:approved` event is not the owner (`TRUST_OWNER`) adding it.
+- No archon run of the project opened the factory PR from its branch, or the run listing or an issue's events cannot be read: the PR is held (`needs-owner-review`). A run that names no issue (an audit, a sweep) has no source issue, and its PR is judged by its links only.
+- **Everyone else's PRs** (the owner's, Dependabot's): the issues the PR closes (`closingIssuesReferences`, or `closes`/`fixes`/`resolves #N` in its body), judged by current labels, as before.
 
 The check lives in each product repo as a `pull_request_target` workflow, so it runs base-branch code and policy and never checks out the PR. It is deliberately lenient (owner decision 2026-09-26): a denylist, the same for every issue type, so the owner does not have to check everything. The PR fails only if it:
 
@@ -256,6 +264,14 @@ The check lives in each product repo as a `pull_request_target` workflow, so it 
 - adds migration SQL beyond ordinary changes in the app's own schema(s) (`app_schemas`): `GRANT`/`REVOKE`, roles, extensions, schemas, policies/RLS, `SECURITY DEFINER`, `search_path`, `EXECUTE`, `COPY`, server-file functions, or a table in another schema.
 
 Everything else passes: app code, tests, fixtures, docs, templates, CSS, ordinary migrations. The whole policy is `.github/unsafe-change.yml` in the repo; the reference implementation is musenmingle's (`.github/unsafe-change/check.py`, which also has `--dry-run <pr>...` to replay past PRs).
+
+**What a project's `check.py` should read.** The check runs in GitHub Actions and cannot read archon's records, so `pr-maintenance` publishes them: acting as the owner, it adds `archon:source-vetted` (`TRUST_SOURCE_VETTED_LABEL`) to a factory PR, draft or not, once its run's issues are all not screened-only. A project's `check.py` should:
+
+- treat a PR whose author is a factory identity (`alexsiri7-factory`, `alex-siri-ltd-factory[bot]`, or `app/alex-siri-ltd-factory`) as in scope for the denylist, unless it carries `archon:source-vetted` **and** the newest `labeled` event for that label on the PR is by the owner (`GET /repos/{owner}/{repo}/issues/{pr}/events`). A label the factory's App added itself does not count. A vetted factory PR, and every other PR, follow the closing-issue rule;
+- count an issue as approved only when the newest `archon:approved` event on it is the owner's `labeled`, and as screened when it ever carried `archon:auto-approved`;
+- run on `labeled` and `unlabeled` too, so the check re-runs once a PR is vetted, and hold `issues: read` to read events on a private repo.
+
+Limits: in `ARCHON_RUN_AS=asiri` mode the run acts on GitHub as the owner, so this gate cannot hold against it. The record binds a PR to the run that opened it, not to its commits: the factory's App can push to any branch, so commits pushed onto an open factory PR are judged by the issue that PR was opened for. Until a project's `check.py` reads the label, the check required of a screened factory PR with no link still reports "not applicable", which counts as `SUCCESS` (alexsiri7/zoomies#17 is the first to follow).
 
 `archon-pr-maintenance` no longer merges or enables auto-merge (Archon fork, `upstream-sync-0.10`, and `~/.archon/workflows`). The cron is the one place that merges.
 

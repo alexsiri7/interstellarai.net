@@ -33,6 +33,8 @@
 #   class=$(archon_failed_run_class "$run_id") # review | review-infra | other — why it failed
 #   wt=$(archon_failed_run_path "$run_id")     # its worktree
 #   archon_failed_runs_known || ...     # false when that listing failed
+#   archon_all_runs_snapshot            # once per tick: every run's worktree, lifetime and launch message
+#   msgs=$(archon_branch_launch_messages "alexsiri7/$p" "$head" "$created") # the run that opened this PR
 #
 # Requires: archon >= 0.10 (workflow runs --json), python3, awk.
 
@@ -518,4 +520,74 @@ archon_failed_run_class() {
 archon_failed_run_path() {
   [ -n "$1" ] && [ -s "$ARCHON_FAILED_RUNS_SNAPSHOT" ] || return 0
   awk -F'\t' -v id="$1" '$1 == id { print $2; exit }' "$ARCHON_FAILED_RUNS_SNAPSHOT"
+}
+
+# Every run, whatever its status, as
+# "<codebase>\t<working_path>\t<started_at>\t<completed_at>\t<user_message>"
+# lines: the launch message is the launcher's own argument ("fix #N" for an
+# issue's ship run), written when the run starts and never by anything the run
+# does. Times are UTC ISO 8601; completed_at is empty while the run lasts.
+# The listing is newest first; a run older than ARCHON_ALL_RUNS_LIMIT runs is
+# simply not in it, so a full page is not treated as unreadable (it would be,
+# every tick, once the run DB outgrew the limit).
+ARCHON_ALL_RUNS_SNAPSHOT="${ARCHON_ALL_RUNS_SNAPSHOT:-$ARCHON_RUNS_SNAPSHOT.all}"
+ARCHON_ALL_RUNS_LIMIT="${ARCHON_ALL_RUNS_LIMIT:-5000}"
+ARCHON_ALL_RUNS_OK=0
+
+# archon_all_runs_snapshot — once per tick: snapshot every run to
+# $ARCHON_ALL_RUNS_SNAPSHOT. A listing failure leaves it empty and
+# ARCHON_ALL_RUNS_OK=0 with one stderr line, as archon_runs_snapshot does.
+# Always returns 0.
+archon_all_runs_snapshot() {
+  : > "$ARCHON_ALL_RUNS_SNAPSHOT"
+  ARCHON_ALL_RUNS_OK=0
+  local raw problem
+  raw=$(CLAUDECODE=0 ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1 \
+    archon workflow runs --all --limit "$ARCHON_ALL_RUNS_LIMIT" --json --cwd "$ARCHON_RUNS_CWD" 2>/dev/null) || true
+  if problem=$(printf '%s' "$raw" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stderr.write(raw.strip()[:200] or "no output from archon")
+    sys.exit(3)
+runs = d.get("runs") if isinstance(d, dict) else None
+if not isinstance(runs, list):
+    err = d.get("error") if isinstance(d, dict) else None
+    sys.stderr.write(str(err or raw.strip()[:200]).replace("\n", " "))
+    sys.exit(3)
+
+def field(value):
+    return (value if isinstance(value, str) else "").replace("\t", " ").replace("\n", " ")
+
+for r in runs:
+    if isinstance(r, dict):
+        print("\t".join(field(r.get(k)) for k in
+              ("codebase_name", "working_path", "started_at", "completed_at", "user_message")))
+' 2>&1 > "$ARCHON_ALL_RUNS_SNAPSHOT"); then
+    ARCHON_ALL_RUNS_OK=1
+    return 0
+  fi
+  : > "$ARCHON_ALL_RUNS_SNAPSHOT"
+  echo "$(date -Is) [archon-active-runs] could not list all runs — factory PRs' source issues are unknown this tick: ${problem}" >&2
+  return 0
+}
+
+# archon_branch_launch_messages <repo> <branch> <opened-at> — print the launch
+# message of the run that opened a PR from <branch>: a run of <repo> whose
+# worktree is <branch> (archon names each run's worktree after its branch) and
+# which was running at <opened-at>, the PR's creation time. The branch name is
+# the PR author's to choose, so it alone would let a run claim any other run's
+# record; GitHub sets the creation time, and a name reused after its run ended
+# matches nothing. Exit 0 on a match, 1 on none, 2 when this tick's listing
+# failed.
+archon_branch_launch_messages() {
+  [ "$ARCHON_ALL_RUNS_OK" = 1 ] || return 2
+  [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 1
+  awk -F'\t' -v repo="$1" -v tail="/worktrees/$2" -v at="${3:0:19}" '
+    $1 == repo && substr($2, length($2) - length(tail) + 1) == tail \
+      && $3 != "" && substr($3, 1, 19) <= at && ($4 == "" || at <= substr($4, 1, 19)) {
+      print $5; found = 1 }
+    END { exit found ? 0 : 1 }' "$ARCHON_ALL_RUNS_SNAPSHOT"
 }
