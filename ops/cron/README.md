@@ -1234,9 +1234,10 @@ the owner may approve a change to.
 
 `latest_review_report <project> <pr>`: the PR's newest review report from a trusted
 author, as the head it names on its "Reviewed commit:" line and its verdict
-(`report_verdict`). `pr-maintenance-cron.sh` needs a ready report at the
-current head to merge; `pr-review-cron.sh` skips a merge-blocked archon-ship PR whose
-current head already has one (#464)
+(`report_verdict`). `pr-maintenance-cron.sh` releases a PR left by a failed
+archon run to merge only when the report at its current head is ready;
+`pr-review-cron.sh` skips a merge-blocked archon-ship PR whose current head
+already has a report, whatever its verdict (#464)
 
 ## Morning pass
 
