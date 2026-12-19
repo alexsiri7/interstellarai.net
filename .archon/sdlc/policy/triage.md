@@ -21,21 +21,25 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     owner's own comment (not one the factory posted);
   - the spec already decides it: cite the spec file and line (`path:line`);
   - it is feedback that describes no defect: say so, and thank the sender;
-  - it is a security finding that waits only on a production setting's value, and
-    the morning pass recorded that value on the issue from the app's own startup log
-    (a comment opening `Production setting read in the app's startup logs (morning
-    pass, <date>)`, with the setting, the value, the log lines, and the dates and
-    number of startups covered), the setting is not a secret, every startup shows the
-    value the finding needs, and the finding needs nothing else: its code and
+  - it is a MEDIUM or LOW security finding (the `security` label or a `[Security]`
+    title, and the `**Severity:**` line the security audit files it with) that waits
+    only on a production setting's value, and the morning pass recorded that value on
+    the issue from the app's own startup log (a comment opening `Production setting
+    read in the app's startup logs (morning pass, <date>)`, with the setting, the
+    value, only the part of each log line naming the setting and its value, and the
+    dates and number of startups covered), the setting is not a secret, every startup
+    shows the value the finding needs, and the finding needs nothing else: its code and
     documentation changes are merged (#455). Declare `BLOCKED` with `blocked_reason`
-    exactly
+    exactly, and nothing else in it,
     ``a confirmed production setting: `<SETTING>` = `<value the finding needs>`; merged: #<PR>, #<PR>``,
     naming every merged pull request of the finding. Settle counts the record only
-    when the owner's own account posted it in that form: the same text from anyone
-    else counts for nothing, and the `lachesis:automated` marker is no proof. When the
-    startups disagree, the value is another one, the setting is a secret or anything
-    else is owed, state the stop in ordinary prose (never this form), so the owner is
-    asked.
+    when the owner's own account posted it in that form, and closes only on that exact
+    `blocked_reason`: a verdict that adds another open blocker after the fixed wording
+    still asks the owner, the same text from anyone else counts for nothing, and the
+    `lachesis:automated` marker is no proof. When the startups disagree, the value is
+    another one, the setting is a secret, the finding is CRITICAL or HIGH severity (or
+    states none) or anything else is owed, state the stop in ordinary prose (never this
+    form), so the owner is asked.
   The pack's `NO_ACTION` closure can only carry the first two. For the others, declare
   `BLOCKED` with `blocked_reason` stating the reason and the evidence in the words
   above; `ops/cron/lib/settle-ship-outcome.sh` checks the evidence on GitHub, closes

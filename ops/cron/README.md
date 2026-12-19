@@ -530,13 +530,17 @@ a false positive, duplicate or superseded report with a closed same-repo precede
 verdict names (never a ref itself closed as a duplicate, nor a verdict saying the error
 is still recurring, which is not offered as a close default either, #305), a spec file
 the verdict cites that exists, or in-app feedback that names no defect (closed with
-thanks), or a security finding that waits only on a production setting the morning pass
-read in the app's own startup logs (#455: a `Not done: blocked on a confirmed production
-setting: …; merged: …` verdict, the grammar in `.archon/sdlc/policy/triage.md`, closes
-when the setting names no secret, every PR it names is merged and the morning pass's
-latest record of it on the issue, posted from the owner's own account in the form
+thanks), or a MEDIUM/LOW security finding that waits only on a production setting the
+morning pass read in the app's own startup logs (#455: a `Not done: blocked on a
+confirmed production setting: …; merged: …` verdict, matched only as the whole
+`blocked_reason` with nothing else owed, the grammar in `.archon/sdlc/policy/triage.md`,
+closes when the setting names no secret, every PR it names is merged and the morning
+pass's latest record of it on the issue, posted from the owner's own account in the form
 `prompts/morning-pass.md` gives, shows that value at every startup it covers; the close
-quotes the record's log lines). Precedent, spec and feedback closes are vetoed on a
+quotes only the part of each log line naming the setting and its value, never the line
+verbatim; a CRITICAL/HIGH or unstated severity still asks the owner, since the record's
+own account check cannot tell the owner apart from the factory's own `gh` running as
+them). Precedent, spec and feedback closes are vetoed on a
 tier-3 outcome, on a verdict that leaves a spec decision to the owner, on a split, a
 plan-level split stop, a stop on where to land the change (#270, below), a stop saying
 the fix belongs in another repository (#370, below), or a MEDIUM/LOW security finding accepted as a
