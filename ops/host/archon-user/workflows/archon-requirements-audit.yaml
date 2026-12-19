@@ -317,7 +317,7 @@ nodes:
   # with requirements.yaml, regenerate requirements/coverage.yaml.
   # Needs BOTH traces (default all_success): on one trace alone it, and
   # every node acting on its output, is skipped, so a half audit files no
-  # issue, closes none and opens no PR (#463).
+  # issue and opens no PR, and closes none beyond recheck's own (#463).
   # ═══════════════════════════════════════════════════════════════
 
   - id: synthesize

@@ -231,6 +231,10 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
 @test "synthesize and every node acting on its output run only when both traces succeeded" {
     node_block synthesize | grep -qxF '    depends_on: [trace-forward, trace-reverse]'
     local node
+    for node in validate file-issues group-undocumented; do
+        node_block "$node" | grep -qE '^    depends_on: \[(.*, )?synthesize(, .*)?\]$'
+    done
+    node_block create-pr | grep -qE '^    depends_on: \[(.*, )?validate(, .*)?\]$'
     for node in synthesize validate file-issues group-undocumented create-pr; do
         if node_block "$node" | grep -q '^    trigger_rule:'; then return 1; fi
     done
