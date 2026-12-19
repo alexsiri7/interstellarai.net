@@ -67,7 +67,7 @@
 # recheck_owner_conditions tests them every tick and releases the issue once
 # all of them hold; nothing here changes how it is settled.
 #
-# Before release_if_stale and the tiers, three scope and ownership calls are
+# Before release_if_stale and the tiers, four scope and ownership calls are
 # the factory's own (#270), pickup on or off: a triage split verdict (the
 # grammar in this project's triage policy) files the part that waits as a new
 # issue blocked on its open blocker and runs the issue again for the part it
@@ -79,7 +79,7 @@
 # route (#421) has its current pieces sliced by a no-tools model call and
 # filed as sub-issues of the issue; a bundle then closes, and a PRD or epic
 # runs again once they close. It asks nothing; any failure on the way asks
-# the owner as before. A fourth follows them (#370), pickup on or
+# the owner as before. A fifth follows them (#370), pickup on or
 # off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
 # one other repository of the same owner that Lachesis has registered files
 # the fix there (or links the open issue there that already tracks it) and
@@ -1193,6 +1193,57 @@ route_split_held() {
   sub_issue_counts && [ "$sub_open" -gt 0 ]
 }
 
+# route_split_pack_drift — prints what no longer matches and returns 0 when
+# the live engine checkout's own split-queue marker template (.shared/split.ts
+# splitMarker) or slice-node schema (split/archon-split.yaml) has drifted from
+# the copies above (archon-split marker, ROUTE_SPLIT_SCHEMA): this Bash script
+# can run neither the pack's TypeScript nor its own workflow engine to read
+# them directly, so a format change there would otherwise desync without ever
+# producing a loud failure. Checked against $ARCHON_LIVE_DIR, the checkout
+# archon-update.sh swaps (lib/ship-workflow.sh); returns 1 (nothing to report)
+# when it, or either file, is unreadable — a CI/test host, or before the first
+# archon-update run, is not drift.
+route_split_pack_drift() {
+  local live="${ARCHON_LIVE_DIR:-/mnt/ext-fast/archon}/.archon/workflows/sdlc"
+  local split_ts="$live/.shared/split.ts" split_yaml="$live/split/archon-split.yaml"
+  [ -r "$split_ts" ] && [ -r "$split_yaml" ] || return 1
+
+  local pack_tpl pack_skeleton
+  # shellcheck disable=SC2016  # the backtick is TypeScript's template-literal quote, not shell
+  pack_tpl=$(sed -n '/^export function splitMarker/,/^}/p' "$split_ts" | grep -oE '`[^`]*`' | head -n1)
+  pack_skeleton=$(printf '%s' "$pack_tpl" | tr -d '`' | sed -E 's/\$\{[^}]*\}/@/g')
+  if [ "$pack_skeleton" != '<!-- archon-split: @ @ -->' ]; then
+    echo "the split-piece body marker template"
+    return 0
+  fi
+
+  local section
+  section=$(awk '/^  - id: slice/{f=1; print; next} f && /^  - id: /{exit} f' "$split_yaml")
+
+  local kind_line pack_kind local_kind
+  kind_line=$(printf '%s\n' "$section" | grep -oE 'kind: \{ type: string, enum: \[[^]]*\] \}' | grep -v '\[whole\]' | head -n1)
+  pack_kind=$(printf '%s' "$kind_line" | grep -oE '\[[^]]*\]' | tr -d '[]" ' | tr ',' '\n' | sort | paste -sd, -)
+  local_kind=$(jq -r '.properties.kind.enum | sort | join(",")' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$kind_line" ] || [ "$pack_kind" != "$local_kind" ]; then
+    echo "the slice node's kind enum"
+    return 0
+  fi
+
+  local issues_block field line pack_val local_val
+  issues_block=$(printf '%s\n' "$section" | awk '/^        issues:/{f=1} f && /^        existing:/{exit} f')
+  for field in key title body; do
+    line=$(printf '%s\n' "$issues_block" | grep -oE "${field}: \\{ type: string, pattern: '[^']*' \\}" | head -n1)
+    pack_val=$(printf '%s' "$line" | grep -oE "'[^']*'" | sed "s/^'//;s/'\$//")
+    local_val=$(jq -r --arg f "$field" '.properties.issues.items.properties[$f].pattern' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+    if [ -z "$line" ] || [ "$pack_val" != "$local_val" ]; then
+      echo "the issues.$field pattern"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
 # settle_route_split — when triage routed the item `split` (#421), files its
 # current pieces as sub-issues of the issue, comments the plan and the pieces,
 # then closes a bundle or releases a PRD or epic, held by its open pieces
@@ -1210,6 +1261,11 @@ route_split_held() {
 # skips to the hold check and the close or release.
 settle_route_split() {
   [[ "$verdict" == "$SHIP_SPLIT_STOP"* ]] || return 0
+  local drifted
+  if drifted=$(route_split_pack_drift); then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — ${drifted} in the live engine checkout no longer matches this script's copy; asking the owner"
+    return 0
+  fi
   local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist link_err link_note="" unlinked_list
   local -a nums=() lines=() unlinked=()
   local -A filed=()

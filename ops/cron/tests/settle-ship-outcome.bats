@@ -33,7 +33,10 @@ setup() {
     # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
     # conditions (#356) read the environments fixture (one name per line) and,
     # for repos/o/r/<path>, the fixture <path> with / as _ (absent = 404; a
-    # line starting "gh:" is that error).
+    # line starting "gh:" is that error). GH_SUB_ISSUES_LINK_RC fails the
+    # sub_issues POST (the relink call, not the GET sub-<N> count), printing
+    # GH_SUB_ISSUES_LINK_ERR (default: a generic failure, not HTTP 422) to
+    # stderr, so a 422 tolerance test can tell it from any other failure.
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_ARGV"
@@ -44,6 +47,8 @@ case "$*" in
     [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
     grep -q '^gh:' "$f" && { cat "$f" >&2; exit 1; }
     jq -r "$4" "$f" ;;
+  "api --method POST "*/sub_issues*)
+    [ -n "${GH_SUB_ISSUES_LINK_RC:-}" ] && { echo "${GH_SUB_ISSUES_LINK_ERR:-gh: failed}" >&2; exit "$GH_SUB_ISSUES_LINK_RC"; } ;;
   *sub_issues*)       cat "$GH_FIXTURES/sub-$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")" 2>/dev/null || printf '0\t0\n' ;;
   *"/comments"*)
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
@@ -114,6 +119,9 @@ exit "${CLAUDE_RC:-0}"
 STUB
     chmod +x "$T/bin/claude"
     export ROUTE_SPLIT_LOCK_DIR="$T/locks"
+    # route_split_pack_drift (#441 review R1/R2): a nonexistent live checkout
+    # by default, so these tests never read the real host's /mnt/ext-fast/archon.
+    export ARCHON_LIVE_DIR="$T/live"
     export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"first","title":"First","body":"B"}],"comment":"Plan.","summary":"S"}}'
     export PATH="$T/bin:$PATH"
     export GH_ARGV="$T/gh-argv"
@@ -4635,4 +4643,164 @@ Run log: \`${RUN_LOG##*/}\`
         [ ! -e "$T/claude-argv" ] || { echo "case $case called claude"; return 1; }
         assert_parked 7
     done
+}
+
+# live_pack_fixture: writes $ARCHON_LIVE_DIR's .shared/split.ts and
+# split/archon-split.yaml exactly as the pack defines them today, so
+# route_split_pack_drift (R1/R2) finds no drift. Tests override one field to
+# plant drift.
+live_pack_fixture() {
+    local sdlc="$ARCHON_LIVE_DIR/.archon/workflows/sdlc"
+    mkdir -p "$sdlc/.shared" "$sdlc/split"
+    cat > "$sdlc/.shared/split.ts" <<'EOF'
+export function splitMarker(item: number, key: string): string {
+  return `<!-- archon-split: ${String(item)} ${key} -->`;
+}
+EOF
+    cat > "$sdlc/split/archon-split.yaml" <<'EOF'
+nodes:
+  - id: facts
+    script: facts
+  - id: slice
+    command: slice
+    output_format:
+      type: object
+      properties:
+        split:
+          anyOf:
+            - type: object
+              additionalProperties: false
+              properties:
+                kind: { type: string, enum: [prd, epic, bundle] }
+              required: [kind]
+            - type: object
+              additionalProperties: false
+              properties:
+                kind: { type: string, enum: [whole] }
+                route: { type: string, enum: [plan, deliver] }
+              required: [kind, route]
+        issues:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              key: { type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$' }
+              title: { type: string, pattern: '\S' }
+              body: { type: string, pattern: '\S' }
+            required: [key, title, body]
+        existing:
+          type: array
+  - id: publish
+    script: publish
+EOF
+}
+
+@test "route split: the live engine's marker template and slice schema matching this script's copy, files as usual" {
+    lachesis_on
+    route_split_log
+    live_pack_fixture
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    assert_released 7
+}
+
+@test "route split: a live engine whose split marker template has changed is not silently trusted — asks the owner" {
+    route_split_log
+    live_pack_fixture
+    sed -i 's/\${key} -->/\${key} \${field} -->/' \
+        "$ARCHON_LIVE_DIR/.archon/workflows/sdlc/.shared/split.ts"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [[ "$output" == *"the split-piece body marker template in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
+    assert_parked 7
+}
+
+@test "route split: a live engine whose slice schema's kind enum has changed is not silently trusted — asks the owner" {
+    route_split_log
+    live_pack_fixture
+    sed -i 's/enum: \[prd, epic, bundle\]/enum: [prd, epic, bundle, saga]/' \
+        "$ARCHON_LIVE_DIR/.archon/workflows/sdlc/split/archon-split.yaml"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [[ "$output" == *"the slice node's kind enum in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
+    assert_parked 7
+}
+
+@test "route split: a piece already linked by an earlier phase answers 422 to relink, and is not named 'Could not link'" {
+    route_split_log
+    ref 100 open-issue
+    printf '100\n' > "$T/fixtures/create-seq"
+    fixture sub-7 $'2\t2'
+    jq -nc '[{number: 99, title: "Phase one", state: "OPEN", body: "<!-- archon-split: 7 phase-one -->\n\nB"}]' \
+        > "$T/fixtures/issue-list"
+    export CLAUDE_OUT='{"structured_output":{"kind":"epic","issues":[{"key":"phase-two","title":"Phase two","body":"B"}],"comment":"Plan.","summary":"S"}}'
+    export GH_SUB_ISSUES_LINK_RC=1 GH_SUB_ISSUES_LINK_ERR='gh: Validation Failed (HTTP 422): Issue is already a sub-issue'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    [ "$(gh_calls 'Could not link')" -eq 0 ]
+    grep -qx -- "- #99 Phase one" "$GH_ARGV"
+    grep -qx -- "- #100 Phase two" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: epic 100 99 -->" "$GH_ARGV"
+}
+
+@test "route split: the triage report, when present, reaches the slice model's prompt" {
+    ref 99 open-issue
+    fixture sub-7 $'1\t1'
+    echo 'The item is clogged on two unrelated blockers, A and B.' > "$T/triage-report.md"
+    jq -cn --arg path "$T/triage-report.md" \
+      '{delivered:false, summary: ("Not done: triage judged that the item cannot be built as one work item, so the factory files its current pieces as sub-issues. Too big for one run.\nReport: " + $path)}' \
+      > "$RUN_LOG"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "The item is clogged on two unrelated blockers, A and B." "$T/prompt"
+    grep -q -- "BEGIN UNTRUSTED .* triage-report" "$T/prompt"
+}
+
+@test "route split, bundle: a close that fails does not fall through to the PRD/epic release path" {
+    route_split_log
+    ref 100 open-issue
+    printf '99\n100\n' > "$T/fixtures/create-seq"
+    fixture sub-7 $'2\t2'
+    export CLAUDE_OUT='{"structured_output":{"kind":"bundle","issues":[{"key":"a","title":"A","body":"Task A"},{"key":"b","title":"B","body":"Task B"}],"comment":"Two tasks.","summary":"S"}}'
+    export GH_CLOSE_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 7 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
+    [[ "$output" == *"split into #99, #100, but the close failed; asking the owner"* ]]
+    [[ "$output" != *"released, held by its sub-issues"* ]]
+    [ "$(gh_calls '--add-label archon:done')" -eq 0 ]
+    [ "$(gh_calls '--add-label archon:queued')" -eq 0 ]
+    [ "$(grep -c '^add_note' "$LACHESIS_ARGV" 2>/dev/null || echo 0)" -eq 0 ]
+    grep -q -- "issue edit 7 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:skipped" "$GH_ARGV"
+}
+
+@test "route split, epic: the Lachesis decision note on a successful release names the issue, kind and pieces" {
+    lachesis_on
+    route_split_log
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e \
+        'select(.type == "decision") | .issue == 7 and (.text | contains("Split #7 (epic) into #99") and contains("Taken without asking (#421)"))'
 }
