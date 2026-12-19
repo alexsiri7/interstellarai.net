@@ -620,6 +620,32 @@ label_event() { # label_event <labeled|unlabeled> <label> <created_at>
     ! gh_called '^run rerun'
 }
 
+@test "scope: the latest label change across every screened issue the PR closes dates the pass" {
+    for late in 44 45; do
+        : > "$STUB_GH_ARGV"
+        rm -f "$HOME/.archon/state/pr-maintenance/proj-700.unsafe-change-rerun"
+        stale_pr 2026-12-01T10:00:00Z
+        GH_PR_VIEW=$(jq -c '.body = "Closes #44, closes #45" | .closingIssuesReferences = [{number: 44}, {number: 45}]' <<<"$GH_PR_VIEW")
+        echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-45"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T09:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T09:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-45"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-$late"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        ! gh_called '^pr merge'
+        gh_called '^run rerun 111 --repo alexsiri7/proj$'
+    done
+}
+
+@test "scope: a fresh unsafe-change run of another workflow does not hide a stale one" {
+    stale_pr 2026-12-01T10:00:00Z
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup += [{name: "unsafe-change", workflowName: "unsafe-change-fork", conclusion: "SUCCESS", startedAt: "2026-12-01T12:00:00Z", detailsUrl: "https://github.com/alexsiri7/proj/actions/runs/222/job/2"}]' <<<"$GH_PR_VIEW")
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge'
+    gh_called '^run rerun 111 --repo alexsiri7/proj$'
+    ! gh_called '^run rerun 222'
+}
+
 @test "scope: a stale pass that cannot be refreshed holds the PR (fail closed)" {
     stale_pr 2026-12-01T10:00:00Z
     echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
