@@ -373,6 +373,25 @@ Verdict: ready" '[{"updated_at":"2026-09-10T00:00:00Z","user":{"login":"alex-sir
     run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
 }
 
+@test "review: a CLEAN archon-ship PR pr-maintenance will not merge is skipped at a head its report names, whatever its verdict (#464)" {
+    archon_mode
+    export GH_PR_DIFF="ops/cron/pr-review-cron.sh"
+    # 300's report at its current head says not ready; 301's has no verdict
+    # line at all. Neither is re-reviewed: the report already names the head.
+    report() { # report <reviewed commit> <verdict line>
+        jq -nc --arg b "<!-- archon-review-report -->
+Reviewed commit: $1
+$2" '[{"updated_at":"2026-09-10T00:00:00Z","user":{"login":"alex-siri-ltd-factory[bot]","type":"Bot"},"html_url":"u","body":$b}]'
+    }
+    export GH_COMMENTS_300="$(report abc300 "Verdict: not ready")" GH_COMMENTS_301="$(report abc301 "")"
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1), $(pr 301 false CLEAN '[]' archon/task-archon-ship-2)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"2 reviewed-at-this-SHA"*"0 ship-merging, 0 fired"* ]]
+    run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'review PR #301' "$STUB_ARCHON_ARGV"
+}
+
 @test "review: under archon, a CLEAN archon-ship PR pr-maintenance will merge is still skipped (#71)" {
     archon_mode
     export GH_PR_DIFF="src/pages/index.astro"

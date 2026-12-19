@@ -702,7 +702,10 @@ so the review sees the PR's head rather than `main`. A CLEAN PR on an
 `archon/task-archon-ship-*` head is skipped: its ship run reviewed it and
 `pr-maintenance` merges it on its next tick. Once `pr-maintenance` has launched a review
 correction for the PR at an earlier head (`<project>-<PR>.corrected`), the head is
-reviewed like any other. Each tick it also abandons (`archon workflow abandon`) every
+reviewed like any other — and so is a head `pr-maintenance` cannot merge unattended
+(`runas_merge_blocked`: an `ops/`/`.github/` change under `ARCHON_RUN_AS=archon`),
+unless the newest review report already names that head, which leaves it for the owner
+instead of firing a second review. Each tick it also abandons (`archon workflow abandon`) every
 running or paused `archon-review`/`archon-smart-pr-review` run whose PR GitHub reads as
 merged, whatever merged it (`lib/merged-reviews.sh`)
 

@@ -419,28 +419,14 @@ head_unchanged_for() {
 # comments cannot be read. Given a head, also exit 1 unless the report's
 # "Reviewed commit:" is that head: a report on an earlier head is stale.
 review_not_ready_action() {
-  local rows login type b64 body action reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 1
-  [ -n "$rows" ] || return 1
-  while IFS=$'\t' read -r _ login type b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
-    if [ -n "${2:-}" ]; then
-      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-      [ "$reviewed" = "$2" ] || return 1
-    fi
-    [ "$(report_verdict "$body")" = not-ready ] || return 1
-    action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
-      | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-    case "$action" in
-      correct|replan|needs_human) echo "$action"; return 0 ;;
-    esac
-    return 1
-  done < <(printf '%s\n' "$rows" | sort -r)
+  local body action
+  body=$(latest_review_report_body "$PROJECT" "$1" "${2:-}") || return 1
+  [ "$(report_verdict "$body")" = not-ready ] || return 1
+  action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
+    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
+  case "$action" in
+    correct|replan|needs_human) echo "$action"; return 0 ;;
+  esac
   return 1
 }
 

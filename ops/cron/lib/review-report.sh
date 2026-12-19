@@ -7,8 +7,9 @@
 #
 #   source "$SCRIPT_DIR/lib/trust.sh"
 #   source "$SCRIPT_DIR/lib/review-report.sh"
-#   report_verdict <body>                  # ready, not-ready or unknown
-#   latest_review_report <project> <pr>    # "<sha>\t<verdict>\t<url>"
+#   report_verdict <body>                       # ready, not-ready or unknown
+#   latest_review_report <project> <pr>         # "<sha>\t<verdict>\t<url>"
+#   latest_review_report_body <project> <pr> [<head>]  # decoded body
 
 [ -n "${_REVIEW_REPORT_SH:-}" ] && return 0
 _REVIEW_REPORT_SH=1
@@ -48,6 +49,34 @@ latest_review_report() {
       | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
     # "-" for a report naming no commit: read's tab IFS would drop an empty field.
     printf '%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url"
+    return 0
+  done < <(printf '%s\n' "$rows" | sort -r)
+  return 1
+}
+
+# latest_review_report_body <project> <pr> [<head>] — print the decoded body
+# of the PR's newest trusted review report comment (by updated_at: the run
+# rewrites one comment each round), markdown emphasis stripped. Given a head,
+# only when that report's "Reviewed commit:" line is that head; a report on
+# an earlier head is stale. Exit 1 when there is no report, no trusted one,
+# or (given a head) none matching it; also exit 1 when the comments cannot be
+# read (callers treat an unreadable report the same as none).
+latest_review_report_body() {
+  local rows login type b64 body reviewed
+  rows=$(gh api --paginate "repos/alexsiri7/$1/issues/$2/comments" \
+    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
+    2>/dev/null) || return 1
+  [ -n "$rows" ] || return 1
+  while IFS=$'\t' read -r _ login type b64; do
+    [ -n "$b64" ] || continue
+    trust_comment_author_ok "$login" "$type" || continue
+    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
+    if [ -n "${3:-}" ]; then
+      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
+        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+      [ "$reviewed" = "$3" ] || return 1
+    fi
+    printf '%s\n' "$body"
     return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
