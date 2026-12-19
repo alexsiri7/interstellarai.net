@@ -1230,6 +1230,14 @@ ends every run with the owner's weekly question (see "Held PRs")
 `lib/owner-paths.sh` (sourced by `held-pr-review.sh`, `ops-pr-review.sh`): the paths only
 the owner may approve a change to.
 
+### `lib/review-report.sh`
+
+`latest_review_report <project> <pr>`: the PR's newest review report from a trusted
+author, as the head it names on its "Reviewed commit:" line and its verdict
+(`report_verdict`). `pr-maintenance-cron.sh` needs a ready report at the
+current head to merge; `pr-review-cron.sh` skips a merge-blocked archon-ship PR whose
+current head already has one (#464)
+
 ## Morning pass
 
 `morning-pass.sh` runs at 07:30 (host clock, Europe/London) on the owner's own Claude account (`~/.claude`, the one his claude.ai connectors live on). It replaces the claude.ai scheduled morning chat, which could read through connectors but could not fix anything on this host.
