@@ -778,6 +778,7 @@ make_cargo_config_sandbox() {
 
 @test "check_archon_tmp_trim runs the wrapper's --tmp-only trim as archon, and nothing when not cut over" {
     load_fn check_archon_tmp_trim
+    load_fn archon_tick_trim
     runas_wrapper() { echo "wrapper $*"; }
     runas_archon() { return 0; }
     run check_archon_tmp_trim
@@ -785,6 +786,20 @@ make_cargo_config_sandbox() {
     [[ "$output" == "[archon] wrapper worktree-trim --tmp-only" ]]
     runas_archon() { return 1; }
     run check_archon_tmp_trim
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "check_archon_cargo_orphans runs the wrapper's --cargo-orphans trim as archon, and nothing when not cut over" {
+    load_fn check_archon_cargo_orphans
+    load_fn archon_tick_trim
+    runas_wrapper() { echo "wrapper $*"; }
+    runas_archon() { return 0; }
+    run check_archon_cargo_orphans
+    [ "$status" -eq 0 ]
+    [[ "$output" == "[archon] wrapper worktree-trim --cargo-orphans" ]]
+    runas_archon() { return 1; }
+    run check_archon_cargo_orphans
     [ "$status" -eq 0 ]
     [ -z "$output" ]
 }

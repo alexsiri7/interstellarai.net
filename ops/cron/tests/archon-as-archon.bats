@@ -503,6 +503,78 @@ STUB
     [ ! -e "$bd/ab/old1" ] && [ -d "$bd/ab/mixed" ] && [ -d "$bd/cd/new1" ] && [ -d "$bd/ef/recent" ]
 }
 
+# build_dir <dir> <source path...>: a Cargo build dir whose dep-info names the
+# given sources, nothing written to it for an hour.
+build_dir() {
+    local d="$1"; shift
+    mkdir -p "$d/debug/deps"
+    echo "$d/debug/deps/x.d: $*" > "$d/debug/deps/x.d"
+    touch -d '1 hour ago' "$d/debug/deps/x.d" "$d/debug/deps" "$d/debug" "$d"
+}
+
+@test "worktree-trim --cargo-orphans drops build dirs whose workspace is gone, keeps live, unattributed and fresh ones; --dry-run removes nothing" {
+    echo notcloned > "$T/noprojects"
+    export ARCHON_AS_PROJECTS_FILE="$T/noprojects"
+    ws="$T/home/.archon/workspaces/alexsiri7/p"
+    wt="$ws/worktrees/archon"
+    mkdir -p "$wt/task-archon-ship-live/src"; touch "$wt/task-archon-ship-live/src/lib.rs"
+    bd="$T/home/.cache/cargo-build"
+    build_dir "$bd/aa/gone" "$wt/task-archon-ship-gone/src/lib.rs"
+    build_dir "$bd/aa/scratch" "$ws/artifacts/runs/r1/.archon/scratch/nodes/n/x/src/lib.rs"
+    build_dir "$bd/bb/live" "$wt/task-archon-ship-live/src/lib.rs" "$wt/task-archon-ship-live/src/deleted.rs"
+    build_dir "$bd/cc/registry" "$T/home/.cargo/registry/src/x/lib.rs"
+    build_dir "$bd/dd/fresh" "$wt/task-archon-ship-gone/src/lib.rs"; touch "$bd/dd/fresh/debug/deps/x.d"
+    mkdir -p "$bd/ee/empty/debug"; touch -d '1 hour ago' "$bd/ee/empty/debug" "$bd/ee/empty"
+    # No gh may run: any call fails the trim's output check below.
+    printf '#!/usr/bin/env bash\necho GH-CALLED\n' > "$T/home/.local/bin/gh"; chmod +x "$T/home/.local/bin/gh"
+    run "$W" worktree-trim --cargo-orphans --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would remove cargo build dir $bd/aa/gone ("*"MB, workspace gone)"* ]]
+    [[ "$output" == *"would remove cargo build dir $bd/aa/scratch ("*"MB, workspace gone)"* ]]
+    [[ "$output" == *"dry run — 2 orphaned cargo build dirs"* ]]
+    [ -d "$bd/aa/gone" ] && [ -d "$bd/aa/scratch" ]
+    run "$W" worktree-trim --cargo-orphans
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"removed 2 cargo build dirs whose workspace is gone"* ]]
+    [[ "$output" != *GH-CALLED* ]]
+    [ ! -e "$bd/aa" ]
+    [ -d "$bd/bb/live" ] && [ -d "$bd/cc/registry" ] && [ -d "$bd/dd/fresh" ] && [ -d "$bd/ee/empty" ]
+}
+
+@test "worktree-trim drops the build dir of a worktree whose pull request is closed, keeps one whose run has no PR or an open one" {
+    echo testproj > "$T/projects"
+    git init -q "$T/home/repos/testproj"
+    git -C "$T/home/repos/testproj" remote add origin https://github.com/alexsiri7/testproj.git
+    wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon"
+    mkdir -p "$wt/task-archon-ship-merged/src" "$wt/task-archon-ship-running/src" "$wt/task-archon-ship-reopened/src"
+    touch "$wt/task-archon-ship-merged/src/lib.rs" "$wt/task-archon-ship-running/src/lib.rs" "$wt/task-archon-ship-reopened/src/lib.rs"
+    # The stub stands in for gh and its --jq filter: one merged PR, and a
+    # branch with both a closed PR and an open one.
+    cat > "$T/home/.local/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *"--state open"*) echo archon/task-archon-ship-reopened ;;
+    *"--state all"*) printf '%s\n' archon/task-archon-ship-merged archon/task-archon-ship-reopened ;;
+esac
+exit 0
+STUB
+    chmod +x "$T/home/.local/bin/gh"
+    bd="$T/home/.cache/cargo-build"
+    build_dir "$bd/aa/merged" "$wt/task-archon-ship-merged/src/lib.rs"
+    build_dir "$bd/bb/running" "$wt/task-archon-ship-running/src/lib.rs"
+    build_dir "$bd/cc/merged-fresh" "$wt/task-archon-ship-merged/src/lib.rs"; touch "$bd/cc/merged-fresh/debug/deps/x.d"
+    build_dir "$bd/dd/reopened" "$wt/task-archon-ship-reopened/src/lib.rs"
+    run "$W" worktree-trim --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would remove cargo build dir $bd/aa/merged ("*"MB, pull request closed)"* ]]
+    [[ "$output" != *running* && "$output" != *merged-fresh* && "$output" != *reopened* ]]
+    run "$W" worktree-trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"removed 1 cargo build dirs whose pull request is closed"* ]]
+    [ ! -e "$bd/aa/merged" ] && [ -d "$bd/bb/running" ] && [ -d "$bd/cc/merged-fresh" ] && [ -d "$bd/dd/reopened" ]
+    [ -d "$wt/task-archon-ship-merged" ] && [ -d "$wt/task-archon-ship-running" ] && [ -d "$wt/task-archon-ship-reopened" ]
+}
+
 # 2026-10-02/03: pipeline-health ran worktree-trim from asiri's home, which
 # archon cannot enter. The host's find (bfs) fails outright from there, every
 # freshness test read "idle", and live run worktrees were deleted. The stub find
@@ -556,8 +628,9 @@ STUB
     printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh-calls" > "$T/home/.local/bin/gh"; chmod +x "$T/home/.local/bin/gh"
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
-    grep -q '^pr list --repo Alex-Siri-ltd/filmduel ' "$T/gh-calls"
-    [ "$(wc -l < "$T/gh-calls")" -eq 1 ]
+    grep -q '^pr list --repo Alex-Siri-ltd/filmduel --state open ' "$T/gh-calls"
+    grep -q '^pr list --repo alexsiri7/filmduel --state all ' "$T/gh-calls"
+    [ "$(wc -l < "$T/gh-calls")" -eq 2 ]
     [ ! -e "$T/home/.archon/workspaces/alexsiri7/filmduel/worktrees/archon/task-archon-ship-1" ]
     [ -d "$T/home/.archon/workspaces/alexsiri7/reli/worktrees/archon/task-archon-ship-1" ]
     [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
@@ -592,7 +665,12 @@ STUB
     rm "$T/listing-fails"
     run "$W" worktree-trim
     [ "$status" -eq 0 ]
-    [[ "$output" != *"failed for filmduel"* && "$output" != *ghs_apptoken* ]]
+    # The closed-PR listing (gh pr list --state all) goes through the plain
+    # PAT path, not the App fallback app_open_pr_heads uses, so it still fails
+    # for a moved repo; the build dirs it would have named just fall to the
+    # idle-6h rule instead. Only the open listing, which the App does reach,
+    # must not fail.
+    [[ "$output" != *"gh pr list failed for filmduel"* && "$output" != *ghs_apptoken* ]]
     [ ! -e "$wt/task-archon-ship-1" ]
     [ -d "$wt/task-archon-ship-2" ] && [ -d "$wt/task-archon-ship-3" ]
 }
@@ -698,6 +776,8 @@ make_tmp_sandbox() {
     run "$W" worktree-trim --all
     [ "$status" -eq 64 ]
     run "$W" worktree-trim /tmp
+    [ "$status" -eq 64 ]
+    run "$W" worktree-trim --tmp-only --cargo-orphans
     [ "$status" -eq 64 ]
 }
 
