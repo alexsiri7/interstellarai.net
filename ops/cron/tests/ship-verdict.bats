@@ -28,7 +28,7 @@ stop() {
         [no_action]='No delivery needed: S.'
         [blocked]='Not done: blocked on #12 landing first. S.'
         [needs_contract]='Not done: the work item needs contract work before a run can start. S.'
-        [split]='Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. S.'
+        [split]='Not done: triage judged that the item cannot be built as one work item, so the factory files its current pieces as sub-issues. S.'
         [refuted]='No work owed in this repository: S.'
         [not_rooted]='Not done: the investigation was inconclusive. S.'
     )

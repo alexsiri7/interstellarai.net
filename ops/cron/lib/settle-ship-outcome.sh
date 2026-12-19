@@ -1210,8 +1210,8 @@ route_split_held() {
 # skips to the hold check and the close or release.
 settle_route_split() {
   [[ "$verdict" == "$SHIP_SPLIT_STOP"* ]] || return 0
-  local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist
-  local -a nums=() lines=()
+  local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist link_err link_note="" unlinked_list
+  local -a nums=() lines=() unlinked=()
   local -A filed=()
   if ! { mkdir -p "$ROUTE_SPLIT_LOCK_DIR" && exec {lock_fd}>"$ROUTE_SPLIT_LOCK_DIR/$project-$issue.lock"; } 2>/dev/null; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not open the split lock in $ROUTE_SPLIT_LOCK_DIR; asking the owner"
@@ -1288,11 +1288,25 @@ Split from #$issue by the factory (#421).
     done <<<"$listing"
 
     for n in "${nums[@]}"; do
-      # An already linked piece answers 422; route_split_held below catches
-      # any link that really failed.
-      id=$(gh api "repos/$repo/issues/$n" --jq .id 2>/dev/null) && [[ "$id" =~ ^[0-9]+$ ]] \
-        && gh api --method POST "repos/$repo/issues/$issue/sub_issues" -F sub_issue_id="$id" >/dev/null 2>&1
+      # An already linked piece answers 422 — not a real failure, so it is
+      # not recorded in unlinked[]. Anything else (a failed id lookup, or a
+      # POST that fails for any other reason) is: route_split_held's
+      # aggregate open-sub-issue count alone cannot tell a partial link
+      # failure from a fully linked split.
+      if id=$(gh api "repos/$repo/issues/$n" --jq .id 2>/dev/null) && [[ "$id" =~ ^[0-9]+$ ]]; then
+        link_err=$(gh api --method POST "repos/$repo/issues/$issue/sub_issues" -F sub_issue_id="$id" 2>&1 >/dev/null) && continue
+        [[ "$link_err" == *"(HTTP 422)"* ]] && continue
+      fi
+      unlinked+=("$n")
     done
+    if [ ${#unlinked[@]} -gt 0 ]; then
+      unlinked_list=$(printf '#%s, ' "${unlinked[@]}") unlinked_list=${unlinked_list%, }
+      if [ ${#unlinked[@]} -eq 1 ]; then
+        link_note=" Could not link ${unlinked_list} as a sub-issue; its body names #$issue."
+      else
+        link_note=" Could not link ${unlinked_list} as sub-issues; their bodies name #$issue."
+      fi
+    fi
   fi
 
   if [ ${#nums[@]} -eq 0 ] || ! route_split_held; then
@@ -1304,7 +1318,7 @@ Split from #$issue by the factory (#421).
 
 $(printf '%s\n' "${lines[@]}")
 
-Decided by the factory without asking (#421): triage routed the item \`split\`, and the factory files its current pieces itself. Run log: \`${run_log}\`
+Decided by the factory without asking (#421): triage routed the item \`split\`, and the factory files its current pieces itself.${link_note} Run log: \`${run_log}\`
 
 <!-- archon-settle-route-split: $kind ${nums[*]} -->
 <!-- lachesis:automated -->" >/dev/null 2>&1; then

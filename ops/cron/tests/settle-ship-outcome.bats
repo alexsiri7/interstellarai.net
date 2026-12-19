@@ -3934,7 +3934,7 @@ v18_db_node() {
 
     [ "$status" -eq 0 ]
     assert_parked 7
-    grep -q -- 'Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. Three independent features in one issue.$' "$GH_ARGV"
+    grep -q -- 'Not done: triage judged that the item cannot be built as one work item, so the factory files its current pieces as sub-issues. Three independent features in one issue.$' "$GH_ARGV"
 }
 
 @test "v0.18 refuted parks as 'No work owed in this repository'" {
@@ -4295,6 +4295,49 @@ route_split_log() {
     grep -q -- "Closed as archon:done: split into #99, #100, a bundle" "$GH_ARGV"
     grep -q -- "--add-label archon:done" "$GH_ARGV"
     [ "$(gh_calls 'archon:skipped')" -eq 0 ]
+}
+
+@test "route split, bundle: a piece that fails to link is named in the comment, not silently held" {
+    route_split_log
+    printf '99\n100\n' > "$T/fixtures/create-seq"
+    fixture sub-7 $'1\t1'
+    export CLAUDE_OUT='{"structured_output":{"kind":"bundle","issues":[{"key":"a","title":"A","body":"Task A"},{"key":"b","title":"B","body":"Task B"}],"comment":"Two tasks.","summary":"S"}}'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 2 ]
+    [ "$(gh_calls 'sub_issue_id=')" -eq 1 ]
+    grep -qx -- "api --method POST repos/alexsiri7/testproj/issues/7/sub_issues -F sub_issue_id=1099" "$GH_ARGV"
+    grep -q -- "files its current pieces itself. Could not link #100 as a sub-issue; its body names #7. Run log:" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: bundle 99 100 -->" "$GH_ARGV"
+    grep -q -- "issue close 7 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
+}
+
+@test "route split: a failed comments read does not pay for the model again" {
+    route_split_log
+    export GH_COMMENTS_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    assert_parked 7
+}
+
+@test "route split: a failed issue-list read does not re-file an already-split piece" {
+    lachesis_on
+    route_split_log
+    export GH_ISSUE_LIST_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    assert_parked 7
+    grep -q '^ask_question' "$LACHESIS_ARGV"
 }
 
 @test "route split: a failed or unusable slice files nothing and asks the owner as before" {
