@@ -4476,6 +4476,21 @@ route_split_log() {
     grep -q -- "issue close 7 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
 }
 
+@test "route split: a successful id lookup followed by a genuine (non-422) link failure is still named 'Could not link'" {
+    lachesis_on
+    route_split_log
+    export GH_SUB_ISSUES_LINK_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -qx -- "api --method POST repos/alexsiri7/testproj/issues/7/sub_issues -F sub_issue_id=1099" "$GH_ARGV"
+    grep -q -- "files its current pieces itself. Could not link #99 as a sub-issue; its body names #7. Run log:" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+    assert_released 7
+}
+
 @test "route split: a failed comments read does not pay for the model again" {
     route_split_log
     export GH_COMMENTS_RC=1
@@ -4738,6 +4753,21 @@ EOF
     [ "$(gh_calls 'issue create')" -eq 0 ]
     [ ! -e "$T/claude-argv" ]
     [[ "$output" == *"the slice node's kind enum in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
+    assert_parked 7
+}
+
+@test "route split: a live engine whose slice schema's issues.title pattern has changed is not silently trusted — asks the owner" {
+    route_split_log
+    live_pack_fixture
+    sed -i "/title: { type: string, pattern:/s/pattern: '[^']*' }/pattern: 'X' }/" \
+        "$ARCHON_LIVE_DIR/.archon/workflows/sdlc/split/archon-split.yaml"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [[ "$output" == *"the issues.title pattern in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
     assert_parked 7
 }
 

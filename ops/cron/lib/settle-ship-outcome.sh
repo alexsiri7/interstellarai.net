@@ -75,8 +75,10 @@
 # run again; a plan-level stop naming a part that waits on another open issue
 # is released to run again so its triage splits it off in turn. Each is
 # commented on the issue, asks nothing, is taken once per issue, and never on
-# tier 3 or a pipeline-health issue. Under the same gates, a triage `split`
-# route (#421) has its current pieces sliced by a no-tools model call and
+# tier 3 or a pipeline-health issue. Under the same tier-3/pipeline-health
+# gates, but taken once per run rather than once per issue (so a released
+# PRD or epic can split again on a later phase), a triage `split` route
+# (#421) has its current pieces sliced by a no-tools model call and
 # filed as sub-issues of the issue; a bundle then closes, and a PRD or epic
 # runs again once they close. It asks nothing; any failure on the way asks
 # the owner as before. A fifth follows them (#370), pickup on or
@@ -1151,17 +1153,18 @@ route_split_answer() {
   rc=$?
   rm -rf "$dir"
   [ "$rc" -eq 0 ] || return 1
-  printf '%s' "$out" | jq -ec --arg key_re "$ROUTE_SPLIT_KEY_RE" '
-    select(.is_error != true and (.structured_output | type == "object"))
+  printf '%s' "$out" | jq -ec --arg key_re "$ROUTE_SPLIT_KEY_RE" --argjson schema "$ROUTE_SPLIT_SCHEMA" '
+    ($schema.properties.issues) as $ischema
+    | select(.is_error != true and (.structured_output | type == "object"))
     | .structured_output
-    | select((.kind | IN("prd", "epic", "bundle"))
-        and (.issues | type == "array" and length <= 12)
+    | select((.kind | IN($schema.properties.kind.enum[]))
+        and (.issues | type == "array" and length <= $ischema.maxItems)
         and all(.issues[]; type == "object"
           and (.key | type == "string" and test($key_re))
-          and (.title | type == "string" and test("\\S"))
-          and (.body | type == "string" and test("\\S")))
+          and (.title | type == "string" and test($ischema.items.properties.title.pattern))
+          and (.body | type == "string" and test($ischema.items.properties.body.pattern)))
         and ([.issues[].key] | length == (unique | length))
-        and (.comment | type == "string" and test("\\S")))' 2>/dev/null
+        and (.comment | type == "string" and test($schema.properties.comment.pattern)))' 2>/dev/null
 }
 
 # route_split_prompt <comments> <filed> — prompts/route-split.md, then the

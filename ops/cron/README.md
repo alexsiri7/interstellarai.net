@@ -568,7 +568,10 @@ and splits the part off itself; a `Not done:` stop on where to land the change (
 in a shared repository) is answered "land it here" in a comment and run again. Each asks
 nothing, is taken once per issue (an
 `archon-settle-split`/`archon-settle-plan-split`/`archon-settle-land-here` comment
-marker) and never on tier 3 or a pipeline-health issue. Under the same gates, an
+marker) and never on tier 3 or a pipeline-health issue. Under the same tier-3/
+pipeline-health gates, but taken once per run rather than once per issue (its own
+marker, below, is checked only against this run's comments, so a released PRD or
+epic can split again on a later phase), an
 `archon-ship` run that triage routed `split` (#421) has its current pieces sliced by a
 no-tools `claude -p` (the instructions in `prompts/route-split.md`; `ROUTE_SPLIT_MODEL`,
 default opus, on the account in `ROUTE_SPLIT_CLAUDE_DIR`, default `~/.claude`, within
