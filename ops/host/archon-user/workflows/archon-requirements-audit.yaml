@@ -1,0 +1,628 @@
+name: archon-requirements-audit
+description: |
+  Use when: User wants a requirements-to-code traceability audit.
+  Triggers: "requirements audit", "traceability audit", "requirements coverage",
+            "verify requirements", "trace requirements", "coverage.yaml",
+            "which requirements are implemented", "orphaned behavior".
+  Does: Picks the specification (openspec/specs/ where it exists, else
+        requirements/requirements.yaml) -> rechecks the open requirements-gap issues,
+        closing the settled ones with their evidence -> maps repo structure -> traces
+        every requirement to implementing code and verifying tests (and the reverse pass:
+        code behavior with no requirement) -> files requirements-gap issues for app/spec
+        disagreements -> adds undocumented behavior to the project's one open
+        "Write down the existing behaviour no requirement describes" issue ->
+        with requirements.yaml only, regenerates requirements/coverage.yaml in a draft PR.
+  NOT for: Writing requirements from scratch (run requirements back-porting first),
+           feature development, security or test audits.
+  Run by ops/cron/sweep-audits.sh for Lachesis's requirements audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-requirements-audit by filename (home scope), so pack updates to it do not apply here.
+
+provider: claude
+model: sonnet
+
+nodes:
+  # ═══════════════════════════════════════════════════════════════
+  # Source: `openspec` when openspec/specs/ holds a spec.md (it wins
+  # over a requirements.yaml beside it), else `requirements-yaml`
+  # when requirements/requirements.yaml exists, else `none`, which
+  # skips the audit through report-missing (#430).
+  #
+  # Every issue this workflow closes gets a closing comment ending in
+  # the line `<!-- requirements-audit:settled -->`; the morning pass
+  # (ops/cron/morning-pass.sh, snap_requirements_closed) lists the
+  # issues closed with it so the owner can reopen any.
+  #
+  # Label policy: disagreements between the app and the specification
+  # get ONLY `requirements-gap` (the owner vets them before the
+  # factory builds anything). Undocumented behavior goes to one open
+  # issue per project titled "Write down the existing behaviour no
+  # requirement describes ...", labelled ONLY `enhancement`, so the
+  # factory writes it down without vetting.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: spec-source
+    bash: |
+      if [ -n "$(find openspec/specs -name spec.md -type f -print -quit 2>/dev/null)" ]; then
+        echo openspec
+      elif [ -f requirements/requirements.yaml ]; then
+        echo requirements-yaml
+      else
+        echo none
+      fi
+    timeout: 30000
+
+  # openspec is an index (each spec file and its requirement titles), since a
+  # project's specs can run to hundreds of KB; the agents read the files.
+  - id: load-spec
+    bash: |
+      source=$spec-source.output
+      case "$source" in
+        openspec)
+          echo "Specification: openspec/specs/ (one spec.md per capability; read each file for the full statements and scenarios)"
+          find openspec/specs -name spec.md -type f | sort | while IFS= read -r f; do
+            echo "== $f"
+            sed -n 's/^### Requirement:[[:space:]]*/- /p' "$f"
+          done ;;
+        requirements-yaml)
+          echo "Specification: requirements/requirements.yaml"
+          cat requirements/requirements.yaml ;;
+      esac
+    depends_on: [spec-source]
+    timeout: 30000
+
+  # Graceful exit path: this is the only downstream node that runs when
+  # the repository has no specification. The run completes successfully with
+  # this report as its outcome.
+  - id: report-missing
+    model: haiku
+    when: "$spec-source.output == 'none'"
+    prompt: |
+      This repository has no specification, so the requirements-to-code
+      traceability audit cannot run.
+
+      Produce a short, clear report (plain text, no tools needed) stating:
+
+      1. "No specification found — run requirements back-porting or adopt openspec first."
+      2. What was looked for: a `spec.md` under `openspec/specs/<capability>/`, then
+         `requirements/requirements.yaml` at the repo root.
+      3. What a `requirements/requirements.yaml` must contain before this audit can run:
+         a `meta:` block (project, prefix, ported date) and a `requirements:` list of
+         entries with id, title, statement (EARS), category
+         (functional|non-functional|constraint), priority (must|should|may), status
+         (active|deprecated), source, and acceptance criteria.
+      4. That no code was analyzed, no issues were filed or closed, and no PR was created.
+
+      Output only the report.
+    depends_on: [spec-source]
+    context: fresh
+    denied_tools: [Write, Edit, Bash]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 1: RECHECK the open requirements-gap issues against the
+  # current code and specification. Runs beside mapping and tracing;
+  # filing waits for it, so new issues dedupe against what it left open.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: recheck
+    model: claude-opus-5-5
+    when: "$spec-source.output != 'none'"
+    prompt: |
+      You recheck the requirements-gap issues an earlier audit filed, against the
+      current code and the current specification, before this audit files anything new.
+
+      ## Specification (source: $spec-source.output)
+
+      $load-spec.output
+
+      For `openspec`, a requirement is a `### Requirement:` block in
+      `openspec/specs/<capability>/spec.md`, identified as `<capability>/<requirement title>`;
+      its scenarios are its acceptance criteria. For `requirements-yaml`, a requirement is an
+      entry of `requirements/requirements.yaml`, identified by its id. Judge every issue
+      against this specification, not against the text the issue quotes, which may be
+      months old.
+
+      ## Instructions
+
+      1. List the open issues:
+         `gh issue list --label requirements-gap --state open --limit 200 --json number,title,body,createdAt`
+      2. For each one, read the issue, then read the code, tests and specification it is
+         about. Read them: do not infer from names. Give it exactly one verdict:
+         - **settled**: the current code and specification agree on what it raised, or the
+           requirement or behavior it names is gone.
+         - **changed**: still a real disagreement, but the facts differ from the issue's text.
+         - **undocumented**: it is existing behavior that no requirement describes (often
+           titled `[req-gap] orphan: ...`).
+         - **unchanged**: still a real disagreement, as the issue describes it.
+         Close only on evidence you read; when unsure, the verdict is unchanged.
+      3. Act on the verdict:
+         - settled: close it with the evidence, in this shape (the last line exactly):
+           ```bash
+           gh issue close <n> --reason completed --comment "Settled: <one or two sentences, plain words>.
+           Evidence: <spec file and requirement title, or requirements.yaml id>; <code paths>; <test paths, if any>.
+           Closed by the nightly requirements audit; reopen if this is wrong.
+
+           <!-- requirements-audit:settled -->"
+           ```
+         - changed: one `gh issue comment <n> --body "..."` saying, in plain words, what
+           changed since the issue was written and what the disagreement is now. Change
+           no label.
+         - undocumented: leave it open; the group-undocumented node adds it to the
+           project's undocumented-behavior issue and closes it there.
+         - unchanged: nothing.
+
+      ## Output
+
+      Return as your final response one section per verdict, each listing
+      `#<n> <title>` with a one-line reason. For each undocumented issue also give:
+      - behavior: one-line description
+      - code_paths: files implementing it
+      - suggested_requirement: a single EARS statement that would cover it
+    depends_on: [spec-source, load-spec]
+    context: fresh
+    denied_tools: [Write, Edit]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 2: MAP REPO STRUCTURE
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: scan-structure
+    model: sonnet
+    when: "$spec-source.output != 'none'"
+    prompt: |
+      You are mapping a repository so that requirement-tracing agents can navigate it quickly.
+
+      ## Instructions
+
+      Explore the repository (directory listings, key file reads, targeted greps) and produce
+      a concise structural map covering:
+
+      1. **Layout**: top-level directories and what lives in each (source, tests, config,
+         scripts, docs, infra). Note the language(s) and framework(s).
+      2. **Entry points**: main/server/CLI entry files, route registrations, background jobs,
+         cron/scheduled tasks, exported public APIs.
+      3. **Core modules**: the files where business logic actually lives (not glue), with a
+         one-line summary each.
+      4. **Test layout**: where tests live, the test runner(s), naming conventions
+         (test_*.py, *.test.ts, __tests__/, etc.), and any fixtures/helpers directories.
+      5. **Data layer**: schema/migration/model files, external services called.
+
+      Keep it under ~150 lines — this is a navigation aid, not an audit.
+
+      ## Output
+
+      Return the map as your final response, using the section headings above.
+    depends_on: [spec-source]
+    context: fresh
+    denied_tools: [Write, Edit]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 3: TRACE (parallel, deep reasoning)
+  # Forward: every requirement -> code + tests + verdict.
+  # Reverse: significant code behavior -> requirement, or orphan.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: trace-forward
+    prompt: |
+      You are a requirements traceability specialist performing the **forward pass**:
+      requirement -> implementing code -> verifying tests.
+
+      ## Specification ($spec-source.output)
+
+      $load-spec.output
+
+      ## Repository Map
+
+      $scan-structure.output
+
+      ## Requirement entry format
+
+      For `openspec`: each `### Requirement:` block of `openspec/specs/<capability>/spec.md`
+      is one requirement, identified as `<capability>/<requirement title>`; its statement is
+      the block's text, its `#### Scenario:` blocks are its acceptance criteria, and every
+      one has status `active`. Read each spec file listed above.
+
+      For `requirements-yaml`: each entry has: id, title, statement (EARS form), category
+      (functional|non-functional|constraint), priority (must|should|may),
+      status (active|deprecated), source, acceptance (list of criteria), notes?.
+
+      ## Instructions
+
+      For EVERY requirement with status `active` (list `deprecated` ones separately,
+      unaudited):
+
+      1. Read the code that should implement the statement. Follow the repository map,
+         then grep/read as needed. Record the actual file paths (with line ranges where
+         useful).
+      2. Find the tests that verify it. Match tests against the requirement's
+         **acceptance criteria** — a test counts as verifying only if it exercises an
+         acceptance criterion, not merely touches the same file.
+      3. Compare the code's ACTUAL behavior against the requirement statement — read the
+         code, do not assume from names.
+      4. Assign exactly one verdict:
+         - **covered**: implemented as stated AND acceptance criteria are exercised by tests
+         - **partial**: implemented (or mostly) but acceptance criteria are not fully
+           tested, or only part of the statement is implemented
+         - **uncovered**: no implementing code found
+         - **stale**: implementing code exists but its actual behavior no longer matches
+           the statement (the requirement or the code has drifted)
+
+      Be conservative: if you cannot confirm a test exercises an acceptance criterion,
+      the verdict is at best partial.
+
+      ## Output
+
+      Return your findings as your final response:
+
+      For each requirement:
+      - id, title, verdict
+      - code_paths: implementing files (empty list if uncovered)
+      - test_paths: verifying test files (empty list if none)
+      - notes: one or two sentences of evidence — for stale, state exactly how the
+        behavior diverges from the statement
+
+      End with a tally: counts per verdict, plus the list of deprecated ids skipped.
+    depends_on: [spec-source, load-spec, scan-structure]
+    context: fresh
+    model: claude-opus-5-5
+    denied_tools: [Write, Edit]
+
+  - id: trace-reverse
+    prompt: |
+      You are a requirements traceability specialist performing the **reverse pass**:
+      code behavior -> requirement, hunting for orphans.
+
+      ## Specification ($spec-source.output)
+
+      $load-spec.output
+
+      For `openspec`, a requirement is a `### Requirement:` block (statement and
+      `#### Scenario:` blocks) of the spec files listed above; read them.
+
+      ## Repository Map
+
+      $scan-structure.output
+
+      ## Instructions
+
+      1. Walk the entry points and core modules from the map and enumerate the
+         **significant behaviors** the code actually implements: user-facing features,
+         API endpoints, background jobs, data invariants, integrations, notable
+         non-functional guarantees (auth gates, rate limits, retention rules).
+      2. For each behavior, check whether ANY requirement's statement or acceptance
+         criteria plausibly covers it.
+      3. A behavior with NO covering requirement is an **orphan**. Ignore trivial
+         plumbing (logging, config parsing, framework boilerplate) — orphans are
+         behaviors a product owner would expect to see written down.
+      4. For each orphan, draft a `suggested_requirement`: a single EARS-form statement
+         ("When <trigger>, the system shall <response>" or "The system shall ...")
+         that would cover it.
+
+      ## Output
+
+      Return your findings as your final response:
+
+      For each orphan:
+      - behavior: one-line description
+      - code_paths: files implementing it
+      - suggested_requirement: the drafted EARS statement
+
+      End with a count of orphans found and a one-paragraph note on overall drift
+      (is the specification tracking reality?).
+    depends_on: [spec-source, load-spec, scan-structure]
+    context: fresh
+    model: claude-opus-5-5
+    denied_tools: [Write, Edit]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 4: SYNTHESIZE -> disagreements and undocumented behavior;
+  # with requirements.yaml, regenerate requirements/coverage.yaml
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: synthesize
+    prompt: |
+      You are the lead auditor. Merge the forward and reverse traces.
+
+      The specification's source is `$spec-source.output`.
+
+      ## Forward Trace (requirement -> code/tests)
+
+      $trace-forward.output
+
+      ## Reverse Trace (orphan behaviors)
+
+      $trace-reverse.output
+
+      ## Instructions
+
+      1. Cross-check the two passes: if the reverse pass found behavior that the forward
+         pass mapped to a requirement, it is not an orphan — drop it. If the passes
+         disagree about a requirement, read the code yourself and decide.
+      2. Only when the source is `requirements-yaml`: write `requirements/coverage.yaml`
+         (overwrite it — this file is REGENERATED on every audit run, never hand-edited)
+         with exactly this shape:
+
+         ```yaml
+         meta:
+           generated: <today's date, YYYY-MM-DD>
+           workflow: archon-requirements-audit
+           totals:
+             covered: <n>
+             partial: <n>
+             uncovered: <n>
+             stale: <n>
+             orphans: <n>
+         coverage:
+           - id: <requirement id>
+             status: covered | partial | uncovered | stale
+             code_paths: [<paths>]
+             test_paths: [<paths>]
+             notes: <one-line evidence>
+         orphans:
+           - behavior: <one-line description>
+             code_paths: [<paths>]
+             suggested_requirement: <EARS statement>
+         ```
+
+         Every active requirement id from the forward trace appears exactly once under
+         `coverage:`. Keep notes to a single line. Valid YAML — quote strings containing
+         colons.
+      3. Only when the source is `requirements-yaml`: verify the file parses:
+         `bun -e "const f=await Bun.file('requirements/coverage.yaml').text(); const {parse}=await import('yaml'); parse(f); console.log('OK')"`
+         (or `python3 -c "import yaml,sys; yaml.safe_load(open('requirements/coverage.yaml')); print('OK')"`).
+         When the source is `openspec`, write no file at all.
+
+      ## Output
+
+      Return as your final response:
+      - The totals block (covered, partial, uncovered, stale, orphans)
+      - **Disagreements** — every uncovered and stale requirement: its id (for openspec,
+        `<capability>/<requirement title>`), title, priority when it has one, what the app
+        does, what the specification says (quoted, with file and requirement), and which
+        side the audit recommends changing — the app or the specification — and why.
+        The issue-filing node acts on this list, so include everything issue-worthy and
+        nothing else.
+      - **Undocumented behavior** — every orphan: behavior, code_paths,
+        suggested_requirement.
+    depends_on: [trace-forward, trace-reverse]
+    trigger_rule: one_success
+    context: fresh
+    model: claude-opus-5-5
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 5: VALIDATE the regenerated coverage file
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: validate
+    when: "$spec-source.output == 'requirements-yaml'"
+    bash: |
+      echo "=== VALIDATING requirements/coverage.yaml ==="
+      if [ ! -f requirements/coverage.yaml ]; then
+        echo "coverage.yaml was not generated"
+        echo "VALIDATION_STATUS: FAIL"
+        exit 0
+      fi
+      if python3 -c "import yaml,sys; d=yaml.safe_load(open('requirements/coverage.yaml')); assert isinstance(d, dict) and 'meta' in d and 'coverage' in d, 'missing meta/coverage keys'" 2>&1 \
+         || bun -e "const {parse}=await import('yaml'); const d=parse(await Bun.file('requirements/coverage.yaml').text()); if(!d||!d.meta||!d.coverage) throw new Error('missing meta/coverage keys')" 2>&1; then
+        echo "VALIDATION_STATUS: PASS"
+      else
+        echo "VALIDATION_STATUS: FAIL"
+      fi
+    depends_on: [synthesize]
+    timeout: 60000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 6: FILE ISSUES for disagreements between the app and the
+  # specification. Label policy: ONLY `requirements-gap` —
+  # deliberately NOT `enhancement` or `bug`. Those labels would make
+  # issue-pickup-cron auto-ingest the issue into the implementation
+  # factory before a human has vetted whether the gap is real and
+  # worth building. A human promotes a vetted gap by adding
+  # enhancement/bug themselves.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: file-issues
+    model: sonnet
+    prompt: |
+      File GitHub issues for the disagreements between the app and its specification
+      found by the audit.
+
+      ## Audit Summary
+
+      $synthesize.output
+
+      ## Recheck of the open requirements-gap issues
+
+      $recheck.output
+
+      ## Instructions
+
+      1. Ensure the label exists (safe if it already does):
+         ```bash
+         gh label create requirements-gap --description "Requirements traceability gap found by archon-requirements-audit" --color D93F0B || true
+         ```
+      2. List the open issues the recheck left, to avoid duplicates:
+         `gh issue list --label requirements-gap --state open --limit 200`
+         If an open issue already covers a disagreement (same requirement id in the
+         title), skip it.
+      3. For each **significant** entry of the summary's Disagreements list, create ONE issue:
+         - Uncovered requirement — title: `[req-gap] <ID>: not implemented — <title>`
+         - Stale requirement — title: `[req-gap] <ID>: implementation drifted — <title>`
+         Body, in plain words:
+         ```
+         What the app does: <...>
+         What the specification says: <quoted, with its file and requirement>
+         Recommendation: change the app | change the specification — <why>
+         Code: <paths>
+         Tests: <paths, or none>
+         ```
+         Undocumented behavior is not filed here (the group-undocumented node owns it).
+      4. Label each issue with ONLY `requirements-gap` — do NOT add `enhancement`,
+         `bug`, or any other label (see the label policy comment in this workflow:
+         those labels trigger automatic factory ingestion before human vetting).
+      5. Use judgment on "significant": every uncovered/stale `must` requirement, and every
+         openspec requirement, is significant; skip `may` requirements unless the audit
+         flagged them as risky.
+
+      ## Output
+
+      List the issues created (number + title) and the disagreements skipped as
+      duplicates or insignificant, with one-line reasons.
+    depends_on: [synthesize, recheck]
+    context: fresh
+    denied_tools: [Write, Edit]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 7: GROUP undocumented behavior in the project's one open
+  # "Write down the existing behaviour no requirement describes"
+  # issue, labelled ONLY `enhancement` (never `requirements-gap`).
+  # ═══════════════════════════════════════════════════════════════
+
+  # `gh api user --jq .login` and `--author @me` both resolve the run's own
+  # login via `/user`, which an installation token cannot read (review #447
+  # R2) — the same gap `gh_factory_creator_login` exists to close for
+  # sweep-audits.sh. Archon's own App mode sets `GITHUB_APP_SLUG` directly in
+  # the run's environment (ops/host/factory-gh-app/README.md "Switching the
+  # factory over"), so this node derives the login the same way without
+  # needing the sudo/app.env machinery gh-factory.sh uses for cron scripts.
+  - id: group-undocumented-login
+    bash: |
+      if [ -n "$GITHUB_APP_SLUG" ]; then
+        echo "${GITHUB_APP_SLUG}[bot]"
+      else
+        gh api user --jq .login
+      fi
+    timeout: 30000
+
+  - id: group-undocumented
+    model: sonnet
+    prompt: |
+      Collect the behavior the app has but no requirement describes in this project's one
+      open undocumented-behavior issue.
+
+      ## Audit Summary (its Undocumented behavior list)
+
+      $synthesize.output
+
+      ## Recheck (its undocumented issues)
+
+      $recheck.output
+
+      ## Instructions
+
+      The items are the summary's Undocumented behavior entries and the recheck's
+      undocumented issues. When there are none, do nothing and say so.
+
+      1. Find the group issue: the oldest open issue authored by this run's own login
+         (`$group-undocumented-login.output`) whose title starts with
+         `Write down the existing behaviour no requirement describes`:
+         `gh issue list --state open --author "$group-undocumented-login.output" --search "in:title \"Write down the existing behaviour no requirement describes\"" --limit 20 --json number,title,body,labels,createdAt,author`
+         (check the title prefix and author yourself; the search is loose). When checking
+         the author, `app/<slug>` and `<slug>[bot]` are the same identity — GitHub's API
+         reports an App's issues as `app/<slug>` even though `$group-undocumented-login.output`
+         reads `<slug>[bot]`; normalize both sides before comparing (lowercase, then strip
+         the `app/` prefix and add `[bot]`, the same equivalence `lib/trust.sh`'s
+         `trust_canon_login` encodes). An issue of the right title but a genuinely
+         different author is never "the" group issue — skip it and create a new one in
+         step 4, the same way
+         `sweep-audits.sh`'s own `creator=$login` match for this issue treats it.
+      2. When it carries the `archon:in-progress` label, the factory is working it: add
+         nothing, close nothing, and report the items as left for the next run.
+      3. Body files are written with Bash under `$ARTIFACTS_DIR` (Write is denied), e.g.
+         `cat > "$ARTIFACTS_DIR/undocumented-body.md" <<'EOF' ... EOF`.
+         An item line is `- [ ] <behavior> — <code paths>; suggested requirement: <statement>`;
+         a recheck issue's line is `- [ ] #<n> <title> — <behavior>`.
+      4. When there is no group issue, create it:
+         `gh issue create --title "Write down the existing behaviour no requirement describes (<n> items from the requirements audit)" --label enhancement --body-file "$ARTIFACTS_DIR/undocumented-body.md"`
+         with this body:
+         ```
+         Behaviour the app already has, but no requirement describes, gets written down (owner decision on alexsiri7/interstellarai.net#430). Found by the nightly requirements audit.
+
+         ## Items
+
+         <one item line per item>
+
+         ## Task
+
+         For each item, check it against the current code and the current specification (`openspec/specs/` where it exists, else `requirements/requirements.yaml`):
+         - already described: tick it and name the requirement;
+         - missing: write the requirement describing what the app does today, through the repository's normal specification-change path;
+         - gone from the code: tick it and say so.
+
+         Write down only what exists: add no feature and change no code. A behaviour that looks wrong is filed as its own issue, not fixed here.
+         ```
+         Label it with ONLY `enhancement` — never `requirements-gap`: this issue goes to the
+         factory without vetting.
+      5. When the group issue exists, add only the items its `## Items` list does not
+         already have (judge by the behavior, not the wording): write its whole body with
+         the new item lines appended to `## Items`, then
+         `gh issue edit <n> --body-file "$ARTIFACTS_DIR/undocumented-body.md"`. Post the
+         "Added <k> items..." comment below only once that edit succeeds; if it fails, do
+         not comment, and report the edit failure and which items were not added in your
+         final response instead. Only when the edit succeeded:
+         `gh issue comment <n> --body "Added <k> items from the requirements audit."`.
+         Change none of its labels. When nothing is new, edit nothing.
+      6. Then close each recheck undocumented issue now listed in the group issue (unless
+         step 2 stopped you):
+         ```bash
+         gh issue close <n> --reason completed --comment "Tracked in #<group>, which writes down the behaviour this issue found.
+
+         <!-- requirements-audit:settled -->"
+         ```
+
+      ## Output
+
+      The group issue's number and title (and whether it was created), the items added,
+      the items skipped as already listed, and the issues closed.
+    depends_on: [synthesize, recheck, group-undocumented-login]
+    context: fresh
+    denied_tools: [Write, Edit]
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 8: DRAFT PR with the regenerated coverage.yaml (requirements.yaml
+  # source only). Draft on purpose — a human reviews coverage changes;
+  # nothing here marks the PR ready or enables auto-merge.
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: create-pr
+    when: "$spec-source.output == 'requirements-yaml'"
+    prompt: |
+      Create a DRAFT pull request containing only the regenerated coverage file.
+
+      ## Context
+      - Audit summary: $synthesize.output
+      - Validation: $validate.output
+      - Issues filed: $file-issues.output
+
+      ## Instructions
+
+      1. If the Validation line above contains `VALIDATION_STATUS: FAIL`, stop now:
+         report the validation failure and do not stage, commit, push, or open
+         anything. A failing coverage.yaml must never reach a PR.
+      2. Check `git status --porcelain` — the only intended change is
+         `requirements/coverage.yaml`. If it is unchanged, report "coverage.yaml
+         unchanged — no PR needed" and stop.
+      3. Stage and commit ONLY that file:
+         ```bash
+         git add requirements/coverage.yaml
+         git commit -m "docs(requirements): regenerate coverage.yaml from traceability audit"
+         ```
+      4. Push: `git push -u origin HEAD`
+      5. Create the PR as a DRAFT (do NOT mark it ready, do NOT enable auto-merge):
+         ```bash
+         # Fork-safe target: without --repo, gh opens the PR against the upstream parent
+         ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+         gh pr create --repo "$ORIGIN_REPO" --draft --title "docs(requirements): regenerate coverage.yaml" --body-file -
+         ```
+         Body: the totals block, the list of filed requirements-gap issues, and a note
+         that coverage.yaml is machine-generated by archon-requirements-audit.
+      6. Save the PR URL to `$ARTIFACTS_DIR/.pr-url`
+    depends_on: [file-issues, validate]
+    context: fresh
+    model: haiku
+    hooks:
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              permissionDecision: deny
+              permissionDecisionReason: "PR creation node — do not modify source files. Use only git and gh commands."

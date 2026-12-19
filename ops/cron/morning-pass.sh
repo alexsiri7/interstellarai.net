@@ -15,7 +15,8 @@
 #      a host snapshot: pipeline-status, the tails of the cron logs, the
 #      archon user's gh auth status, archon run logs of the last 24h, main CI of
 #      every project in archon-projects.txt, Lachesis read_fuel, the reference
-#      crontab lines the live crontab lacks;
+#      crontab lines the live crontab lacks, the requirements-gap issues the
+#      requirements audit closed in the last 24h;
 #   4. writes the prompt (prompts/morning-pass.md, then the briefing, then the
 #      snapshot fenced as untrusted data) into a fresh run directory and starts
 #      the session on it:
@@ -79,6 +80,12 @@ source "$SCRIPT_DIR/lib/heartbeat.sh"
 # it was overridden from the default).
 # shellcheck source=lib/gh-factory.sh
 source "$SCRIPT_DIR/lib/gh-factory.sh"
+# shellcheck source=lib/human-labels.sh
+source "$SCRIPT_DIR/lib/human-labels.sh"
+# For trust_issue_ok (snap_requirements_closed: only a trusted login's closing
+# comment counts as the requirements audit's own evidence, #430).
+# shellcheck source=lib/trust.sh
+source "$SCRIPT_DIR/lib/trust.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 STATE="${MORNING_PASS_STATE:-$HOME/.local/state/archon-cron/morning-pass}"
@@ -96,6 +103,9 @@ TMUX_SOCKET=morning-pass
 TMUX_SESSION=morning-pass
 GH_ARCHON_HOME="${GH_FACTORY_HOME:-/mnt/ext-fast/archon-home}"
 PROJECTS_ROOT="${MORNING_PASS_PROJECTS_ROOT:-/mnt/ext-fast}"
+# The last line of every closing comment the requirements audit
+# (ops/host/archon-user/workflows/archon-requirements-audit.yaml) writes.
+REQUIREMENTS_AUDIT_SETTLED_MARKER='<!-- requirements-audit:settled -->'
 
 DRY_RUN=0 REPORT_ONLY=0
 for arg in "$@"; do
@@ -183,11 +193,12 @@ snap_failed_runs() {
     [ -z "${seen[$real]:-}" ] || continue
     seen[$real]=1
     total=$((total + 1))
-    if tail -n 3 "$f" | grep -qiE 'outcome: failed|workflow failed|^error|[^a-z]failed[^a-z]'; then
+    local tail3; tail3=$(tail -n 3 "$f")
+    if grep -qiE 'outcome: failed|workflow failed|^error|[^a-z]failed[^a-z]' <<<"$tail3"; then
       failed=$((failed + 1))
       n=$((n + 1))
       [ "$n" -le 30 ] || continue
-      { echo "== $f"; tail -n 3 "$f" | cut -c1-240; } >> "$TMP/runs"
+      { echo "== $f"; cut -c1-240 <<<"$tail3"; } >> "$TMP/runs"
     fi
   done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name 'cron-issue-*.log' -mmin -1440 2>/dev/null \
            | xargs -r ls -t 2>/dev/null)
@@ -267,6 +278,55 @@ snap_ntfy() {
 
 snap_pickup() {
   if lachesis_pickup_enabled; then echo "LACHESIS_PICKUP=on"; else echo "LACHESIS_PICKUP=off"; fi
+}
+
+# The requirements-gap issues closed in the last 24h whose closing comment
+# carries REQUIREMENTS_AUDIT_SETTLED_MARKER from a trusted login: the ones the
+# nightly requirements audit settled itself (the owner closes them too, under
+# the same login — several factory repos are public, so an untrusted
+# commenter's marker must never be read as the audit's own evidence, #430 R1),
+# one line each with the audit's evidence and link, so he can reopen any.
+snap_requirements_closed() {
+  local since found repo n title url comments evidence count=0 lines=""
+  since=$(date -u -d '-24 hours' +%FT%TZ)
+  if ! found=$(timeout 30 gh api -X GET search/issues -f q="user:$TRUST_OWNER label:$REQUIREMENTS_GAP_LABEL is:issue is:closed closed:>=$since" -f per_page=100 2>/dev/null); then
+    echo "could not search the closed requirements-gap issues"; return
+  fi
+  while IFS=$'\t' read -r repo n title url; do
+    if ! comments=$(timeout 30 gh api "repos/$repo/issues/$n/comments?since=$since&per_page=100" 2>/dev/null); then
+      lines+="$repo#$n: could not read its comments"$'\n'; continue
+    fi
+    # Last marker comment *from a trusted login*: a later untrusted comment
+    # must never override genuine audit evidence, but an untrusted marker
+    # earlier in the thread must never count either.
+    local idx login marker_idx="" markers
+    if ! markers=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" '
+      [.[] | select(.body | contains($m))] | to_entries[]
+      | "\(.key)\t\(.value.user.login // "")"' <<<"$comments" 2>/dev/null); then
+      lines+="$repo#$n: could not read its settled marker"$'\n'; continue
+    fi
+    while IFS=$'\t' read -r idx login; do
+      [ -n "$idx" ] || continue
+      trust_issue_ok "$login" && marker_idx="$idx"
+    done <<<"$markers"
+    [ -n "$marker_idx" ] || continue
+    if ! evidence=$(jq -r --arg m "$REQUIREMENTS_AUDIT_SETTLED_MARKER" --argjson i "$marker_idx" '
+      [.[] | select(.body | contains($m))] | .[$i].body
+      | split("\n") | map(select(test("^\\s*<!--") | not)) | join(" ")
+      | gsub("\\s+"; " ") | ltrimstr(" ") | .[0:240]' <<<"$comments" 2>/dev/null); then
+      lines+="$repo#$n: could not read its settled marker"$'\n'; continue
+    fi
+    if [ -z "$evidence" ]; then
+      lines+="$repo#$n: closed by the requirements audit but its closing comment carried no evidence text"$'\n'
+      continue
+    fi
+    count=$((count + 1))
+    lines+="${repo#*/}: $title — $evidence $url"$'\n'
+  done < <(jq -r '.items[] | [(.repository_url | ltrimstr("https://api.github.com/repos/")), .number, .title, .html_url] | @tsv' <<<"$found" 2>/dev/null)
+  if [ "$count" -eq 0 ]; then echo "none closed by the requirements audit in the last 24h"
+  else echo "$count requirements-gap issues the requirements audit closed in the last 24h"; fi
+  [ "$(jq -r '.total_count // 0' <<<"$found" 2>/dev/null)" -le 100 ] || echo "(only the first 100 closes were checked)"
+  printf '%s' "$lines"
 }
 
 # build_prompt <run-dir> <briefing-file> <snapshot-file>
@@ -390,6 +450,7 @@ fi
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
   snap_ntfy 2>&1 | section "factory ntfy alerts of the last 12h (grouped by title)"
+  snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"
 } > "$TMP/snapshot"
 
 build_prompt "$RUN_DIR" "$TMP/briefing" "$TMP/snapshot" > "$RUN_DIR/prompt.md"

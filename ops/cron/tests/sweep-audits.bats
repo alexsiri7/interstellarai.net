@@ -25,7 +25,7 @@ setup() {
     export GH_CALLS="$TEST_TMP/gh-calls"
     export ARCHON_DB="$TEST_TMP/none.db"
     export LACHESIS_CALL_CMD="$TEST_TMP/lachesis"
-    unset LACHESIS_FAIL GH_FAIL
+    unset LACHESIS_FAIL GH_FAIL GH_COMMENTS_FAIL
     offer '{"repo":"alexsiri7/reli","kind":"security","capability":null,"model":"claude"}'
 
     local repo
@@ -55,9 +55,15 @@ EOF
 echo "\$*" >> "\$GH_CALLS"
 case "\$1 \$2" in
   "issue list") echo '[]' ;;
-  "api user") echo factory-bot ;;
+  "api user") echo "\${STUB_FACTORY_LOGIN:-factory-bot}" ;;
   "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
-  "api repos/"*/issues*) cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*/comments*) [ -n "\${GH_COMMENTS_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
+    cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
+  "api repos/"*/issues*)
+    case "\$*" in
+      *labels=*) cat "$TEST_TMP/issues-labelled.json" 2>/dev/null || cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+      *) cat "$TEST_TMP/issues.json" 2>/dev/null || echo '[]' ;;
+    esac ;;
   "api repos/"*/pulls*) cat "$TEST_TMP/pulls.json" 2>/dev/null || echo '[]' ;;
 esac
 exit 0
@@ -327,6 +333,8 @@ pulls_fixture() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&labels=security&state=all&since=' "$GH_CALLS"
+    # security has no grouped issue to also check for — only the labelled listing is read.
+    ! grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS" || false
     [ "$(report | jq -c '[.outcome, .issues]')" = '["findings",[41]]' ]
 }
 
@@ -337,6 +345,195 @@ pulls_fixture() {
     [ "$status" -eq 0 ]
     grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&labels=requirements-gap&state=all&since=' "$GH_CALLS"
     [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[41]]' ]
+}
+
+@test "a requirements run that only grouped undocumented behaviour into its one issue is still reported findings, not clean" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# A comment from a deleted/ghost GitHub account reaches the grouped-issue
+# comment check as "user":null. The login comparison used to pipe
+# .user.login straight into test("^app/") with no // "" guard (review #447
+# R1), so jq -e errored on this element instead of just not matching it —
+# and the surrounding call site has no || return 1, so the error and a
+# genuine no-match took the same silently-skipped path. That swallowed the
+# factory's own genuine "Added N items" comment sitting right next to the
+# null-author one in the same page of comments, misreporting findings as
+# clean. Guarding .user.login the same way .body already is fixes this.
+@test "a requirements run's grouped issue is still findings when a null-author comment sits alongside its own qualifying comment" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":null,"created_at":"2999-01-01T00:00:00Z","body":"irrelevant"},
+           {"user":{"login":"factory-bot"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# The group branch used to count the grouped issue as findings whenever
+# GitHub showed it .updated_at since the last run, with no check that this
+# run's own login made the update (review #447 R3) — any touch during the
+# run window (most plausibly the factory itself picking the issue up to work
+# it, a state this same workflow's group-undocumented node anticipates and
+# handles) bumped updated_at and got misreported as findings. This issue is
+# old by created_at and carries no qualifying comment, so a regression that
+# brings back the bare .updated_at check would wrongly flip this to findings.
+@test "a requirements run's grouped issue with only a bumped updated_at, and no qualifying comment, stays out of its findings" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
+}
+
+# The fix for review #447 R3: a grouped issue old by created_at is still
+# findings when the run's own login left the workflow's "Added <k> items..."
+# comment on it since the last run — the one signal that distinguishes this
+# run genuinely adding items from some other touch (e.g. the factory working
+# the issue) bumping updated_at.
+@test "a requirements run's grouped issue is findings when its own login added an 'Added N items' comment since the last run, even with a long-past created_at" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"factory-bot"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues/55/comments?since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# Same comment, but from a different login (e.g. a human replying on the
+# issue) — must not count, since only this run's own login adding items
+# should flip the outcome to findings.
+@test "a requirements run's grouped issue stays out of its findings when the qualifying comment is from a different login" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"someone-else"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","clean",[]]' ]
+}
+
+# The group branch's title-prefix filter (sweep-audits.sh:289) is the only
+# thing excluding an unrelated issue the same creator touched, since that
+# listing carries no label at all. Every fixture above has at most one fresh
+# candidate issue in the unlabelled listing, so none of them would notice a
+# regression dropping the startswith($prefix) clause (review #447 R3). This
+# gives the unlabelled creator-listing two fresh issues — one correctly
+# titled, one not — with the labelled listing emptied out so only the group
+# branch's own filter can be responsible for which one survives.
+# In App mode, gh_factory_creator_login returns "<slug>[bot]" (an
+# installation token can't read /user, lib/gh-factory.sh), but GitHub reports
+# the App's own comment authorship as "app/<slug>" — the two forms this run's
+# own login can take disagree. The app/<slug> -> <slug>[bot] normalization at
+# sweep-audits.sh:298 bridges that gap; without it this is exactly the
+# "different login" case above, and the run's own comment stops counting as
+# its own (review #447 R2). gh_factory_creator_login's own App-mode return
+# value is covered in isolation (gh-factory.bats); standing up real App mode
+# here would mean ARCHON_RUN_AS=archon, which this file's gh stub does not
+# model and which routes sweep-audits.sh's workflow launch through the real
+# archon-shim/archon wrapper — not something a test should do. Faking
+# gh_factory_creator_login's return value (STUB_FACTORY_LOGIN) reaches the
+# same comment-matching jq with the same shapes without any of that.
+@test "a requirements run's grouped issue is findings when its own comment is from app/<slug>, matching a login that already ends in [bot]" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    export STUB_FACTORY_LOGIN='alex-siri-ltd-factory[bot]'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"app/alex-siri-ltd-factory"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qF 'api repos/alexsiri7/reli/issues?creator=alex-siri-ltd-factory[bot]&state=all&since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# trust_canon_login (lib/trust.sh) lowercases before folding app/<slug> ->
+# <slug>[bot]; the comment-matching jq used to omit that lowercase half, so a
+# casing difference between gh_factory_creator_login's own login and GitHub's
+# reported comment author — e.g. $GH_FACTORY_APP_SLUG's stored casing vs.
+# GitHub's — would make the run's own "Added N items..." comment stop
+# matching, and its genuine findings would be reported clean (#447 R2).
+@test "a requirements run's grouped issue is findings when its own login's casing differs from the comment author's" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    export STUB_FACTORY_LOGIN='Alex-Siri-Ltd-Factory[bot]'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"alex-siri-ltd-factory[bot]"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# read_findings's grouped-issue branch guards its per-candidate comments
+# fetch with `|| return 1` (sweep-audits.sh:300) the same way its other
+# GitHub reads are guarded, so an outage there is reported failed rather than
+# misread as "no qualifying comment" (clean). Every other requirements test
+# above leaves GitHub readable, and the two existing GH_FAIL tests fail the
+# very first call (the pulls listing) before read_findings ever reaches this
+# branch — none of them would catch a regression dropping this guard (review
+# #447 R2). GH_COMMENTS_FAIL targets only the comments fetch, leaving the
+# candidate listing (and its stale, pre-since created_at, which is what
+# makes read_findings fetch this issue's comments at all) to succeed.
+@test "a requirements run's grouped-issue comments fetch failing is reported failed, not clean" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    export GH_COMMENTS_FAIL=1
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/alexsiri7/reli/issues/55/comments?since=' "$GH_CALLS"
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","failed",[]]' ]
+    grep -q '^Sweep unread: reli' "$HOME/ntfy"
+}
+
+@test "the grouped issue's title-prefix filter excludes a differently-titled fresh issue from the same creator" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"},
+           {"number":56,"title":"Unrelated issue the bot also touched","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[55]]' ]
+}
+
+# read_findings's two reads (the issue_label-matched listing and the
+# group_title_prefix-matched grouped-issue listing) are unioned at
+# sweep-audits.sh:308. Every other requirements test above leaves one of the
+# two branches empty or coincident with the other, so none of them would
+# notice a regression that reassigned `issues` from one branch alone instead
+# of folding both in (review #447 R2). This gives the label branch a
+# requirements-gap issue (41) and the group branch a distinct grouped issue
+# (55) in the same window, and asserts the run's findings carry both.
+@test "a requirements run's findings include both its own requirements-gap issue and a distinct grouped issue in the same window" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2999-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(report | jq -c '[.kind, .outcome, .issues]')" = '["requirements","findings",[41,55]]' ]
+}
+
+@test "a requirements offer runs archon-requirements-audit, telling it openspec/specs/ comes before requirements.yaml" {
+    offer '{"repo":"alexsiri7/reli","kind":"requirements","capability":null,"model":"claude"}'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q ' workflow run archon-requirements-audit .*openspec/specs/ where it exists, else requirements/requirements.yaml' "$HOME/archon-calls"
 }
 
 @test "the run's own PR makes it findings; another run's PR in the repo does not" {
@@ -357,6 +554,47 @@ pulls_fixture() {
     [ "$status" -eq 0 ]
     ! grep -q '/issues' "$GH_CALLS" || false
     [ "$(report | jq -c '[.outcome, .issues]')" = '["clean",[]]' ]
+}
+
+# Review #447 round-1-this-cycle R2: audit_spec resets group_title_prefix="" at
+# its own top, the only thing stopping a requirements audit's unlabelled
+# grouped-issue search from leaking into a later, different-kind audit later
+# the same night — both run in the same shell process, with no subshell
+# boundary between them, via the top-level `while` loop's repeated
+# sweep_once/audit_spec calls. Runs a requirements audit on reli, then (still
+# the same process, SWEEP_MAX_AUDITS=2) a security audit on filmduel, and
+# checks filmduel's read_findings never issues the unlabelled search that only
+# a requirements-kind audit's grouped issue should trigger.
+@test "a requirements audit's grouped-issue search does not leak into a later different-kind audit the same night" {
+    export SWEEP_MAX_AUDITS=2
+    jq -nc '{reason: "selected", audit: {repo: "alexsiri7/reli", kind: "requirements", capability: null, model: "claude"}}' \
+      > "$TEST_TMP/next-1.json"
+    jq -nc '{reason: "selected", audit: {repo: "alexsiri7/filmduel", kind: "security", capability: null, model: "claude"}}' \
+      > "$TEST_TMP/next-2.json"
+    cat > "$TEST_TMP/lachesis" <<EOF
+#!/usr/bin/env bash
+echo "\$1 \$2" >> "\$HOME/lachesis-calls"
+case "\$1" in
+  next_issue)
+    n=\$(grep -c '^next_issue ' "\$HOME/lachesis-calls")
+    if [ "\$n" -le 1 ]; then cat "$TEST_TMP/next-1.json"; else cat "$TEST_TMP/next-2.json"; fi
+    ;;
+  read_audit_history) cat "$TEST_TMP/history.json" ;;
+  *) echo '{}' ;;
+esac
+EOF
+    chmod +x "$TEST_TMP/lachesis"
+
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 2 ]
+    # the requirements audit on reli does reach the grouped search — otherwise
+    # this test would pass vacuously without the mechanism it's checking.
+    grep -q '^api repos/alexsiri7/reli/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
+    # the security audit on filmduel reads only its own labelled listing...
+    grep -q '^api repos/alexsiri7/filmduel/issues?creator=factory-bot&labels=security&state=all&since=' "$GH_CALLS"
+    # ...and never the unlabelled grouped-issue search reli's requirements audit used.
+    ! grep -q '^api repos/alexsiri7/filmduel/issues?creator=factory-bot&state=all&since=' "$GH_CALLS" || false
 }
 
 @test "GitHub unreadable after the run: reported failed, not clean, and notified" {

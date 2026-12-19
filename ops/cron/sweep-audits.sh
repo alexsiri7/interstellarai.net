@@ -12,7 +12,9 @@
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
 # loop stops at the first failure, since a failed audit stays due.
 #
-# Five kinds have a workflow (audit_spec). When the offer is
+# Five kinds have a workflow (audit_spec). The requirements kind's is the
+# override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
+# which picks its specification itself and ignores the prompt. When the offer is
 # another kind, the sweep runs the oldest due workflow-backed audit from
 # read_audit_history instead, in a repo with no open audit issue, so an
 # unrunnable kind never stalls it. An audit Lachesis names a non-Claude model
@@ -60,6 +62,8 @@ quota_may_launch "sweep-audits" || exit 0
 source "$SCRIPT_DIR/lib/claude-auth.sh"
 # shellcheck source=lib/human-labels.sh
 source "$SCRIPT_DIR/lib/human-labels.sh"
+# shellcheck source=lib/trust.sh
+source "$SCRIPT_DIR/lib/trust.sh"
 BASE_DIR="/mnt/ext-fast"
 STATE_DIR="$HOME/.archon/sweep-state"
 LOG_DIR="$HOME/.archon/logs/sweep"
@@ -95,10 +99,13 @@ record_sweep() {
   log "summary: outcome=$1${2:+ ($2)} sweep=$sweep_name repo=$repo_name account=${3:-none}"
 }
 
-# audit_spec <kind> — sets workflow, prompt and issue_label (the label the
-# workflow files its findings issues under, empty when it files none) for a
+# audit_spec <kind> — sets workflow, prompt, issue_label (the label the
+# workflow files its disagreement issues under, empty when it files none) and
+# group_title_prefix (the title prefix of the one grouped issue the workflow
+# edits instead of labelling per-finding, empty when it has none) for a
 # Lachesis audit kind. Fails for a kind no workflow here runs.
 audit_spec() {
+  group_title_prefix=""
   case "$1" in
     architecture)
       workflow=archon-architect-sweep issue_label=""
@@ -114,7 +121,8 @@ audit_spec() {
       prompt="Audit the codebase against Robert C. Martin's Clean Code standards — above all, keep business rules apart from I/O, frameworks and delivery — and file one issue per coherent refactor" ;;
     requirements)
       workflow=archon-requirements-audit issue_label=$REQUIREMENTS_GAP_LABEL
-      prompt="Audit requirements-to-code traceability — verify each requirement in requirements/requirements.yaml is implemented and tested, regenerate requirements/coverage.yaml, and file requirements-gap issues for uncovered or stale requirements and orphaned behavior" ;;
+      group_title_prefix="Write down the existing behaviour no requirement describes"
+      prompt="Audit the requirements against the code — read the specification from openspec/specs/ where it exists, else requirements/requirements.yaml; first recheck the open requirements-gap issues, closing each one the current code or specification settles with its evidence and updating the ones that changed; file a requirements-gap issue for each disagreement between the app and the specification, saying what the app does, what the specification says and which side to change; and add behaviour no requirement describes to the project's one open 'Write down the existing behaviour no requirement describes' issue (enhancement, not requirements-gap)" ;;
     *) return 1 ;;
   esac
 }
@@ -258,19 +266,47 @@ sweep_once() {
   # read_findings <since-iso> — sets issues (a JSON array of numbers) and prs
   # (a count) to what the run launched at since_epoch filed. Its PR is the one
   # on its own branch, archon/task-<workflow>-<launch ms>; its issues are the
-  # ones the factory login opened since then under its workflow's issue_label.
+  # ones the factory login opened since then under its workflow's issue_label,
+  # plus — for a kind with a group_title_prefix — the one grouped issue the
+  # run created or added items to (it carries no distinct label, so it is
+  # matched by title prefix and counted when either it was created since
+  # since_iso, or the run's own login left its "Added <k> items..." comment on
+  # it since then — not merely touched, e.g. by the factory picking it up).
   # Fails when GitHub could not be read.
   read_findings() {
-    local since_iso="$1" pulls login listing
+    local since_iso="$1" pulls login listing group_issues="[]"
     pulls=$(gh_factory_gh api "repos/$repo/pulls?state=all&sort=created&direction=desc&per_page=100") || return 1
     prs=$(jq --arg p "archon/task-$workflow-" --argjson ms "$(( since_epoch * 1000 ))" \
       '[.[].head.ref | select(startswith($p)) | ltrimstr($p) | select((tonumber? // 0) >= $ms)] | length' \
       <<<"$pulls") || return 1
-    [ -n "$issue_label" ] || return 0
+    issues="[]"
+    [ -n "$issue_label" ] || [ -n "$group_title_prefix" ] || return 0
     login=$(gh_factory_creator_login) && [ -n "$login" ] || return 1
-    listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&labels=$issue_label&state=all&since=$since_iso&per_page=100") || return 1
-    issues=$(jq -c --arg s "$since_iso" \
-      '[.[] | select((has("pull_request") | not) and .created_at >= $s) | .number]' <<<"$listing") || return 1
+    if [ -n "$issue_label" ]; then
+      listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&labels=$issue_label&state=all&since=$since_iso&per_page=100") || return 1
+      issues=$(jq -c --arg s "$since_iso" \
+        '[.[] | select((has("pull_request") | not) and .created_at >= $s) | .number]' <<<"$listing") || return 1
+    fi
+    if [ -n "$group_title_prefix" ]; then
+      listing=$(gh_factory_gh api "repos/$repo/issues?creator=$login&state=all&since=$since_iso&per_page=100") || return 1
+      local candidates n comments
+      candidates=$(jq -c --arg prefix "$group_title_prefix" \
+        '[.[] | select((has("pull_request") | not) and ((.title // "") | startswith($prefix)))]' <<<"$listing") || return 1
+      group_issues=$(jq -c --arg s "$since_iso" \
+        '[.[] | select(.created_at >= $s) | .number]' <<<"$candidates") || return 1
+      local login_canon
+      login_canon=$(trust_canon_login "$login")
+      for n in $(jq -r --arg s "$since_iso" '.[] | select(.created_at < $s) | .number' <<<"$candidates"); do
+        comments=$(gh_factory_gh api "repos/$repo/issues/$n/comments?since=$since_iso&per_page=100") || return 1
+        jq -e --arg login "$login_canon" \
+          "$_TRUST_CANON_LOGIN_JQ"'
+          any(.[]; ((.user.login // "") | trust_canon_login) == $login
+            and (.body // "" | test("^Added [0-9]+ items from the requirements audit")))' \
+          <<<"$comments" >/dev/null \
+          && group_issues=$(jq -cn --argjson a "$group_issues" --argjson b "$n" '$a + [$b]')
+      done
+      issues=$(jq -cn --argjson a "$issues" --argjson b "$group_issues" '($a + $b) | unique') || return 1
+    fi
   }
 
   # report_audit ok|failed — report the run that just finished with
