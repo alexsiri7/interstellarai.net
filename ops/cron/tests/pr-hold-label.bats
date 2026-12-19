@@ -11,7 +11,8 @@
 # gh stub answers `pr list` with $GH_PR_LIST (applying the script's own --jq
 # filter), `pr view --json state` with MERGED for the numbers in
 # $GH_MERGED_PRS and OPEN otherwise, any other `pr view` with $GH_PR_VIEW,
-# `pr diff` with the file list $GH_PR_DIFF,
+# `pr diff` with the file list $GH_PR_DIFF, `api .../issues/<n>/comments` with
+# $GH_COMMENTS_<n> (default none),
 # fails `pr merge --auto` when
 # $GH_MERGE_AUTO_FAILS is set, and records every invocation. The archon stub
 # lists $ARCHON_RUNNING_RUNS as the running runs, fails the paused listing when
@@ -83,6 +84,15 @@ if [ "$1 $2" = "pr view" ]; then
   esac
 fi
 [ "$1 $2" = "pr diff" ] && printf '%s\n' "${GH_PR_DIFF:-}"
+if [ "$1" = api ]; then
+  case "$*" in
+    *"/issues/"*"/comments"*)
+      n="$*"; n="${n#*/issues/}"; n="${n%%/*}"; comments="GH_COMMENTS_$n"
+      jqf="" prev=""
+      for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
+      printf '%s' "${!comments:-[]}" | jq -r "${jqf:-.}" ;;
+  esac
+fi
 # Linked issues (pr-maintenance's scope gate): owner issues, no labels.
 [ "$1 $2" = "issue view" ] && printf '{"labels":[]}'
 exit 0
@@ -343,6 +353,24 @@ archon_mode() {
     review_fired 300
     run ! grep -q 'review PR #301' "$STUB_ARCHON_ARGV"
     gh_called '^pr diff 300 --repo alexsiri7/proj --name-only$'
+}
+
+@test "review: a CLEAN archon-ship PR pr-maintenance will not merge is not re-reviewed at a head its report names (#464)" {
+    archon_mode
+    export GH_PR_DIFF="ops/cron/pr-review-cron.sh"
+    # The ship run reported on 300's head; 301's report is on an earlier head.
+    report() { # report <reviewed commit>
+        jq -nc --arg b "<!-- archon-review-report -->
+Reviewed commit: $1
+Verdict: ready" '[{"updated_at":"2026-09-10T00:00:00Z","user":{"login":"alex-siri-ltd-factory[bot]","type":"Bot"},"html_url":"u","body":$b}]'
+    }
+    export GH_COMMENTS_300="$(report abc300)" GH_COMMENTS_301="$(report abcold)"
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1), $(pr 301 false CLEAN '[]' archon/task-archon-ship-2)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 reviewed-at-this-SHA"*"0 ship-merging, 1 fired"* ]]
+    review_fired 301
+    run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
 }
 
 @test "review: under archon, a CLEAN archon-ship PR pr-maintenance will merge is still skipped (#71)" {

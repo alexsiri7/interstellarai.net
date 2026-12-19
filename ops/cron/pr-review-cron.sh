@@ -58,6 +58,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/held-review.sh
 source "$SCRIPT_DIR/lib/held-review.sh"
+# shellcheck source=lib/review-report.sh
+source "$SCRIPT_DIR/lib/review-report.sh"
 
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 STATE_DIR="$HOME/.archon/state/pr-review"
@@ -151,8 +153,9 @@ process_project() {
   # itself before flipping it ready, and pr-maintenance merges it on its next
   # tick: a review fired now only races that merge. A head pushed after a
   # review correction (corrected_since) is reviewed like any other, and so is
-  # one pr-maintenance will not merge (runas_merge_blocked): it waits for the
-  # owner, and a head no ship run reviewed (a rebase) would otherwise never be.
+  # one pr-maintenance will not merge (runas_merge_blocked) and whose newest
+  # review report is not on this head: it waits for the owner, and a head no
+  # ship run reviewed (a rebase) would otherwise never be.
   # Fifth column: the PR's head branch, which the review's worktree is cut
   # from. Git branch names cannot contain spaces.
   local rows
@@ -177,8 +180,13 @@ process_project() {
     fi
 
     if [ "${ship_clean:-false}" = "true" ] && ! corrected_since "$project" "$pr_num" "$sha"; then
-      local merge_hold
+      local merge_hold report
       if merge_hold=$(runas_merge_blocked "$project" "$pr_num"); then
+        if report=$(latest_review_report "$project" "$pr_num") && [ "${report%%$'\t'*}" = "$sha" ]; then
+          reviewed=$((reviewed + 1))
+          log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold), already reported on at this head — skipping"
+          continue
+        fi
         log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold) — reviewing it at this head"
       else
         ship_merging=$((ship_merging + 1))
