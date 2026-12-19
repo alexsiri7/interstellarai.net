@@ -954,6 +954,30 @@ Impact: none for an attacker"*"Options: delete buildsystem/gitlab/.gitlab-ci.yml
     [[ "$output" == *"tier 3, default none"* ]]
 }
 
+@test "security: a verdict blocked on a keystore the owner holds, in its own sentence, still asks for the secret (#458)" {
+    lachesis_on
+    printf 'Not done: blocked on the release keystore. Only the owner holds it.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+}
+
+@test "security: a refuted verdict carrying impact, likelihood and options asks with them (#458)" {
+    lachesis_on
+    fixture labels-9 security
+    fixture comments-9 '<!-- archon-settle-risk-reframe -->'
+    printf 'No work owed in this repository: Impact: none, no data is exposed. Likelihood: zero, nothing invokes it. Options: close as not applicable (recommended); or report it upstream.\nReport: /x/investigation.md\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+        [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
+
+Impact: none, no data is exposed."*"Options: close as not applicable (recommended)"* ]]
+}
+
 @test "security: a second question still lacking the parts asks the owner with the run's verdict, with no default (#426)" {
     lachesis_on
     security_unframed_verdict
@@ -1002,7 +1026,7 @@ REPORT
     [ "$status" -eq 0 ]
     assert_parked 9
     [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
-    [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
+        [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
 
 Impact: a stolen refresh token keeps working for 30 days; account data is readable with it.
 Likelihood: low; the attacker needs the device or its backup first.

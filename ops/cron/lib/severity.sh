@@ -41,6 +41,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # fix the flaky test"), so each is admitted only at a clause end or before a
 # pronoun/"access": a bare object noun after them ("the flaky test", "the merge
 # rights") does not count as the secret (#305 R9).
+# A keystore or signing key the run is blocked on counts as it stands ("blocked
+# on the release keystore. Only the owner holds it."): nothing else in a
+# repository can stand in for one (#458).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 # The modal before the owner action, including the passive "has to be
 # rotated"/"needs to be set" (issue #305's own wording) alongside the bare
@@ -67,6 +70,7 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
     'secret rotation' \
     'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
   _severity_owner_held '(keystores?|signing keys?)'
+  printf '%s\n' 'blocked on (the |a |an |its |our )?([a-z_-]+ ){0,3}(keystores?|signing keys?)'
   _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'

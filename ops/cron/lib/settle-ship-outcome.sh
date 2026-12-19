@@ -1556,10 +1556,13 @@ owner_secret=0
 # issue that could not be read carries no labels or title (view_ok=0 above),
 # so security_finding is false for it and it falls through to the ordinary
 # fallback below — the pre-existing "any gh failure parks" promise still
-# holds for it. The run's blocked reason follows the fixed "Not done: blocked
-# on " prefix, so the parts are read without it: "blocked on Impact:" would
-# otherwise hide the Impact part (vlc-subtitle-sync#17, #458).
-risk_gate="" risk_missing="" risk_text="${verdict_block#"$VERDICT_BLOCKED"}" risk_report="" risk_report_path=""
+# holds for it. The run's own text follows the verdict's fixed prefix ("No
+# work owed in this repository: ", "Not done: blocked on "), so the parts are
+# read without it: "blocked on Impact:" would otherwise hide the Impact part
+# (vlc-subtitle-sync#17, #458).
+[[ "$verdict" =~ $VERDICT_RE ]]
+risk_text=${verdict_block#"${BASH_REMATCH[0]}"}
+risk_gate="" risk_missing="" risk_text=${risk_text#"${VERDICT_BLOCKED#Not done: }"} risk_report="" risk_report_path=""
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
   risk_missing=$(risk_framing_missing "$risk_text")
