@@ -314,7 +314,10 @@ nodes:
 
   # ═══════════════════════════════════════════════════════════════
   # PHASE 4: SYNTHESIZE -> disagreements and undocumented behavior;
-  # with requirements.yaml, regenerate requirements/coverage.yaml
+  # with requirements.yaml, regenerate requirements/coverage.yaml.
+  # Needs BOTH traces (default all_success): on one trace alone it, and
+  # every node acting on its output, is skipped, so a half audit files no
+  # issue, closes none and opens no PR (#463).
   # ═══════════════════════════════════════════════════════════════
 
   - id: synthesize
@@ -383,7 +386,6 @@ nodes:
       - **Undocumented behavior** — every orphan: behavior, code_paths,
         suggested_requirement.
     depends_on: [trace-forward, trace-reverse]
-    trigger_rule: one_success
     context: fresh
     model: claude-opus-5-5
 
