@@ -555,7 +555,7 @@ as host-wide (the same node and error, repo name aside, in 3+ repos' ship runs w
 `pipeline-health-cron.sh` files one manual-review issue per such signature (#342). A
 verdict that defers to PRs (`No delivery needed`, `Not done: blocked on`) whose every
 named PR answers 404, is closed (or merged, when blocked on it), or is by an untrusted
-author is released to run again instead, once per PR (#211). Three scope and ownership
+author is released to run again instead, once per PR (#211). Four scope and ownership
 calls are the factory's own, pickup on or off (#270): a triage split verdict (`Not done:
 blocked on a split: this issue keeps "…"; "…" waits on #N`, the grammar in
 `.archon/sdlc/policy/triage.md`) whose blocker is an open same-repo issue files the
@@ -577,7 +577,7 @@ each filed once (an `archon-split: <issue> <key>` body marker) as a sub-issue of
 issue, with the plan and the pieces commented (an `archon-settle-route-split` marker); a
 bundle then closes, and a PRD or epic is released, held by its open sub-issues until its
 triage splits off the next phase or finds nothing left. A failed call or create, or no
-open piece holding the issue, asks the owner as before. A fourth follows them, pickup
+open piece holding the issue, asks the owner as before. A fifth follows them, pickup
 on or off and on tier 3 too (#370): a `Not done: blocked on` or plan-level stop whose
 prose says the fix lives in a different/separate repository (or "belongs in
 `owner/repo`") and names exactly one other repository of the same owner, which
