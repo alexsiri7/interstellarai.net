@@ -48,7 +48,9 @@ case "$*" in
     grep -q '^gh:' "$f" && { cat "$f" >&2; exit 1; }
     jq -r "$4" "$f" ;;
   "api --method POST "*/sub_issues*)
-    [ -n "${GH_SUB_ISSUES_LINK_RC:-}" ] && { echo "${GH_SUB_ISSUES_LINK_ERR:-gh: failed}" >&2; exit "$GH_SUB_ISSUES_LINK_RC"; } ;;
+    if [ -n "${GH_SUB_ISSUES_LINK_RC:-}" ]; then
+      echo "${GH_SUB_ISSUES_LINK_ERR:-gh: failed}" >&2; exit "$GH_SUB_ISSUES_LINK_RC"
+    fi ;;
   *sub_issues*)       cat "$GH_FIXTURES/sub-$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")" 2>/dev/null || printf '0\t0\n' ;;
   *"/comments"*)
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
