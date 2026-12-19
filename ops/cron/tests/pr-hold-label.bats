@@ -13,7 +13,8 @@
 # $GH_MERGED_PRS and OPEN otherwise, any other `pr view` with $GH_PR_VIEW,
 # `pr diff` with the file list $GH_PR_DIFF, `api .../issues/<n>/comments` with
 # $GH_COMMENTS_<n> (default none), failing the --name-only listing when
-# $GH_PR_DIFF_FAILS is set,
+# $GH_PR_DIFF_FAILS is set, failing the comments read when $GH_COMMENTS_FAIL
+# is set,
 # fails `pr merge --auto` when
 # $GH_MERGE_AUTO_FAILS is set, and records every invocation. The archon stub
 # lists $ARCHON_RUNNING_RUNS as the running runs, fails the paused listing when
@@ -49,6 +50,9 @@ setup() {
 
     # Set to make `gh pr diff --name-only` fail (runas_merge_blocked's read).
     export GH_PR_DIFF_FAILS=""
+
+    # Set to make `gh api .../issues/<n>/comments` fail (a review-report read).
+    export GH_COMMENTS_FAIL=""
 
     # Space-separated PR numbers `gh pr view <n> --json state` reads as MERGED.
     export GH_MERGED_PRS=""
@@ -96,6 +100,7 @@ fi
 if [ "$1" = api ]; then
   case "$*" in
     *"/issues/"*"/comments"*)
+      [ -n "$GH_COMMENTS_FAIL" ] && exit 1
       n="$*"; n="${n#*/issues/}"; n="${n%%/*}"; comments="GH_COMMENTS_$n"
       jqf="" prev=""
       for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
@@ -371,6 +376,18 @@ archon_mode() {
     run "$CRON_DIR/pr-review-cron.sh"
     [ "$status" -eq 0 ]
     [[ "$output" == *"PR #300 is a CLEAN archon-ship PR — could not tell whether pr-maintenance will merge it (cannot list the files"*"); not reviewing it blind this tick"* ]]
+    [[ "$output" == *"0 ship-merging, 0 fired, 1 merge-status-unknown"* ]]
+    run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
+}
+
+@test "review: a CLEAN archon-ship PR pr-maintenance will not merge is not reviewed blind when its review reports cannot be read, so as not to fire a redundant review over one already there (#464 R2)" {
+    archon_mode
+    export GH_PR_DIFF="ops/cron/pr-review-cron.sh"
+    export GH_COMMENTS_FAIL=1
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR #300 is a CLEAN archon-ship PR pr-maintenance will not merge (touches"*") — could not read its review reports; not reviewing it blind this tick"* ]]
     [[ "$output" == *"0 ship-merging, 0 fired, 1 merge-status-unknown"* ]]
     run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
 }

@@ -189,11 +189,11 @@ ops_review_host_checks() {
 
 # live_review_blocks <pr> <sha> — a fresh archon_review_live_at check, for
 # right before an action (posting a block report, merging) that must not race
-# archon-review's own verdict at the same head. The top-of-loop check (:343)
-# is taken once per PR, before up to two run_review calls that can each run
-# for $OPS_REVIEW_TIMEOUT; pr-review-cron.sh fires every 5 minutes, so a
-# review can go live in that gap. Re-snapshotting here, right before the
-# action, closes it (#464 R1).
+# archon-review's own verdict at the same head. The top-of-loop
+# `archon_review_live_at` check is taken once per PR, before up to two
+# run_review calls that can each run for $OPS_REVIEW_TIMEOUT; pr-review-cron.sh
+# fires every 5 minutes, so a review can go live in that gap. Re-snapshotting
+# here, right before the action, closes it (#464 R1).
 live_review_blocks() {
   archon_runs_snapshot
   archon_review_live_at "$REPO" "$PROJECT" "$1" "$2"

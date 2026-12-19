@@ -185,7 +185,7 @@ process_project() {
     fi
 
     if [ "${ship_clean:-false}" = "true" ] && ! corrected_since "$project" "$pr_num" "$sha"; then
-      local merge_hold report
+      local merge_hold report report_rc
       if merge_hold=$(runas_merge_blocked "$project" "$pr_num"); then
         # runas_merge_blocked fails closed on a read error ("cannot list the
         # files..."), which is right for its original caller (may I merge?)
@@ -202,7 +202,14 @@ process_project() {
             continue
             ;;
         esac
-        if report=$(latest_review_report "$project" "$pr_num") && [ "${report%%$'\t'*}" = "$sha" ]; then
+        report_rc=0
+        report=$(latest_review_report "$project" "$pr_num") || report_rc=$?
+        if [ "$report_rc" = 2 ]; then
+          merge_status_unknown=$((merge_status_unknown + 1))
+          log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold) — could not read its review reports; not reviewing it blind this tick"
+          continue
+        fi
+        if [ "$report_rc" = 0 ] && [ "${report%%$'\t'*}" = "$sha" ]; then
           reviewed=$((reviewed + 1))
           log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold), already reported on at this head — skipping"
           continue

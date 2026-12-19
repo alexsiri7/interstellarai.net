@@ -286,7 +286,7 @@ With `archon`:
 - the stale-worktree trim also runs as archon over its own layout;
 - `archon-update.sh` installs the required plugins as archon with `sudo -n -u archon setpriv --no-new-privs -- env -i … archon plugin …`, outside the wrapper, which has no `plugin` verb: the same no_new_privs and fresh environment, but no fixed verb grammar, and the plugin's own code runs as archon;
 - `pr-maintenance-cron.sh` never auto-merges an interstellarai.net PR that touches `ops/**` or `.github/**`;
-- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`, unless a PR touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` and `lib/review-report.sh`), adds a network host main does not name, or closes an issue only screening vetted: those wait for the owner (one comment, and the PR goes into the owner's weekly question);
+- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`, unless a PR touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/live-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` and `lib/review-report.sh`), adds a network host main does not name, or closes an issue only screening vetted: those wait for the owner (one comment, and the PR goes into the owner's weekly question);
 - `ops-self-update.sh` holds any update touching `ops/**` for `ops-self-update.sh --approve` (unless every commit is the owner's pull request, or `--approve-reviewed` releases the one commit `ops-pr-review.sh` merged), and after a fast-forward that changes `ops/host/**` runs `archon-ops-promote` and `archon-user-install` itself.
 
 Setup, cutover, verification and the one-step rollback: [`../host/archon-user/README.md`](../host/archon-user/README.md).
@@ -479,7 +479,7 @@ everything, one section.
 | `morning-pass.sh` | 07:30 daily, as asiri on `~/.claude` | the owner's morning pass |
 | `held-pr-review.sh` | every 30 min (`20,50`), as asiri on `~/.claude` | reviews the PRs labelled `hold` or `needs-owner-review` |
 | `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
-| `lib/review-report.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh` | a PR's latest trusted review report: the head it judged and its verdict |
+| `lib/review-report.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh` and `ops-pr-review.sh` | a PR's latest trusted review report: the head it judged and its verdict |
 | `lib/live-review.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh` | is `pr-review-cron.sh`'s `archon-review` still running, or paused, on this PR at this head? |
 | `lib/run-as.sh`, `lib/archon-shim/archon` | sourced by the archon-calling scripts | the `ARCHON_RUN_AS` flag (see "Factory user") and the owner-side `archon` that forwards to the factory user |
 
@@ -1209,10 +1209,13 @@ what it observed is final, with a fact it could not check, or one only the secon
 review named, called "not verified on the host" in the hold reason (or in the decision
 note, when the second review merges it); check output other than `sudo -n -l` is
 redacted (`ship_breaker_redact`) before the review sees it, and a check whose output
-lost values to that is "not verified on the host" too. `merge`: squash-merged pinned to
-the reviewed head, then made live with `ops-self-update.sh --approve-reviewed` (a
-refusal stops further merges until it passes, one ntfy); `block`: a review-report
-comment Phase 2 corrects; `escalate`: one comment and the owner's weekly question.
+lost values to that is "not verified on the host" too. `merge`: right before merging,
+checks the PR's review-report comments (`lib/review-report.sh`) at the current head and
+holds off, next tick, when they can't be read or `archon-review` already posted
+not-ready at that exact head; otherwise squash-merged pinned to the reviewed head, then
+made live with `ops-self-update.sh --approve-reviewed` (a refusal stops further merges
+until it passes, one ntfy); `block`: a review-report comment Phase 2 corrects;
+`escalate`: one comment and the owner's weekly question.
 Every decision is logged and written as a Lachesis note; `pipeline-status` shows "ops
 PRs awaiting review"
 
@@ -1250,7 +1253,9 @@ author, as the head it names on its "Reviewed commit:" line and its verdict
 (`report_verdict`). `pr-maintenance-cron.sh` releases a PR left by a failed
 archon run to merge only when the report at its current head is ready;
 `pr-review-cron.sh` skips a merge-blocked archon-ship PR whose current head
-already has a report, whatever its verdict (#464)
+already has a report, whatever its verdict (#464); `ops-pr-review.sh` checks
+it right before merging, holding off when it's unreadable or
+`archon-review` has already posted not-ready at that exact head.
 
 ### `lib/live-review.sh`
 

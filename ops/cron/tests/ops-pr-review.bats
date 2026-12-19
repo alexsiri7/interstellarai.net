@@ -174,7 +174,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
              ops/cron/lib/archon-shim/archon ops/cron/archon-projects.txt \
              ops/cron/ops-pr-review.sh ops/cron/ops-self-update.sh .github/unsafe-change.yml \
              ops/cron/held-pr-review.sh ops/cron/pr-maintenance-cron.sh \
-             ops/cron/lib/held-review.sh ops/cron/lib/owner-digest.sh ops/cron/lib/owner-paths.sh ops/cron/lib/review-report.sh; do
+             ops/cron/lib/held-review.sh ops/cron/lib/live-review.sh ops/cron/lib/owner-digest.sh ops/cron/lib/owner-paths.sh ops/cron/lib/review-report.sh; do
         run ops_review_sensitive <<<"$f"
         [ "$status" -eq 0 ] || { echo "not flagged: $f"; false; }
         [[ "$output" == "$f ("*")" ]]
