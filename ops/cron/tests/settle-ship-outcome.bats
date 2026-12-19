@@ -27,7 +27,10 @@ setup() {
     # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
-    # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
+    # fixture (default: none), or fails with GH_ISSUE_LIST_RC. A missing
+    # ref-<N> fixture normally answers empty; GH_ISSUES_REAL_404 instead
+    # answers the raw error body GitHub actually sends on a 404, to model a
+    # failed lookup faithfully. The owner-step
     # conditions (#356) read the environments fixture (one name per line) and,
     # for repos/o/r/<path>, the fixture <path> with / as _ (absent = 404; a
     # line starting "gh:" is that error).
@@ -74,7 +77,12 @@ case "$*" in
   "api "*/dependencies/blocked_by*)
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
     jq -r "$4" "$GH_FIXTURES/blocked-by-$n" 2>/dev/null || echo '[]' | jq -r "$4" ;;
-  "api "*/issues/*)   [ "$3" = --jq ] && jq -r "$4" "$GH_FIXTURES/ref-${2##*/}" 2>/dev/null ;;
+  "api "*/issues/*)
+    if [ ! -e "$GH_FIXTURES/ref-${2##*/}" ] && [ -n "${GH_ISSUES_REAL_404:-}" ]; then
+      echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/issues/issues#get-an-issue","status":"404"}'
+      exit 1
+    fi
+    [ "$3" = --jq ] && jq -r "$4" "$GH_FIXTURES/ref-${2##*/}" 2>/dev/null ;;
   *"issue list"*)     cat "$GH_FIXTURES/issue-list" 2>/dev/null || echo '[]'
                        exit "${GH_ISSUE_LIST_RC:-0}" ;;
   *"issue create"*)
@@ -3826,12 +3834,14 @@ LOG
     grep -q -- "This LOW security finding's main fix merged in #548" "$GH_ARGV"
 }
 
-@test "residual risk not taken: MEDIUM or above, LOW not the first severity, no severity, no security label, a fix GitHub does not show merged, any part of the grammar missing or changed, free prose, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+@test "residual risk not taken: MEDIUM or above, LOW not the first severity, no severity, no security label, a fix GitHub does not show merged, any part of the grammar missing or changed, a blank bound, a 'none' that admits an exception, free prose, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
     lachesis_on
     for case in medium high critical severity-low-not-first no-severity no-label \
         fix-not-merged fix-is-issue fix-lookup-fails no-main-fix-token fix-not-said-merged \
-        data-exposed no-data-token no-bound-token free-prose owner-only-step marker tier3 health; do
+        data-exposed no-data-token no-bound-token empty-bound qualified-none \
+        free-prose owner-only-step marker tier3 health; do
         : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        unset GH_ISSUES_REAL_404
         residual_risk_issue
         case "$case" in
             medium) fixture body-506 '**Severity:** MEDIUM' ;;
@@ -3842,12 +3852,14 @@ LOG
             no-label) fixture labels-506 'archon:in-progress' ;;
             fix-not-merged) ref 548 pr ;;
             fix-is-issue) ref 548 closed-issue ;;
-            fix-lookup-fails) rm -f "$T/fixtures/ref-548" ;;
+            fix-lookup-fails) rm -f "$T/fixtures/ref-548"; export GH_ISSUES_REAL_404=1 ;;
             no-main-fix-token) sed -i 's/main fix: #548 merged; //' "$RUN_LOG" ;;
             fix-not-said-merged) sed -i 's/main fix: #548 merged/main fix: #548/' "$RUN_LOG" ;;
             data-exposed) sed -i "s/data exposed: none/data exposed: the visitor's email/" "$RUN_LOG" ;;
             no-data-token) sed -i 's/; data exposed: none//' "$RUN_LOG" ;;
             no-bound-token) sed -i 's/; bound:/;/' "$RUN_LOG" ;;
+            empty-bound) sed -i 's/bound:[^;]*;/bound: ;/' "$RUN_LOG" ;;
+            qualified-none) sed -i "s/data exposed: none\./data exposed: none except the visitor's email./" "$RUN_LOG" ;;
             free-prose) sed -i '1c Not done: blocked on whether to accept that a contact-form token stays reusable for up to 24 hours now that #548 merged; the per-visitor rate limit bounds it and no data is exposed.' "$RUN_LOG" ;;
             owner-only-step) sed -i 's/The token replay window/Single-use tokens need owner-only steps in the GitHub console. The token replay window/' "$RUN_LOG" ;;
             marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;

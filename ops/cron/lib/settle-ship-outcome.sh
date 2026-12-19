@@ -711,7 +711,7 @@ accept_risk_stop() {
 # merged elsewhere); the risk and the bound are the model's own words, and
 # "data exposed: none" is its literal commitment, as "requirement change:
 # none" is for ACCEPT_RISK_RE.
-RESIDUAL_RISK_RE='a residual risk:[^;]+; main fix: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+ merged; bound:[^;]+; data exposed: none\b'
+RESIDUAL_RISK_RE='a residual risk:[^;]*\S[^;]*; main fix: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+ merged; bound:[^;]*\S[^;]*; data exposed: none(\.|$)'
 
 # residual_risk_stop — true when a "Not done: blocked on" verdict stops a
 # security finding whose body's first **Severity:** line says LOW with a
@@ -721,7 +721,7 @@ RESIDUAL_RISK_RE='a residual risk:[^;]+; main fix: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.
 # unmerged PR, a failed lookup — falls through to the owner's question.
 accept_fix=""
 residual_risk_stop() {
-  local severity m ref fix_repo
+  local severity m ref fix_repo merged_at
   [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
   severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *[A-Za-z]+' <<<"$body" | grep -oE '[A-Za-z]+$')
   [ "${severity^^}" = LOW ] || return 1
@@ -729,7 +729,8 @@ residual_risk_stop() {
   ref=$(grep -oiE 'main fix: [^ ]+ merged' <<<"$m" | sed -E 's/^main fix: //I; s/ merged$//I')
   fix_repo=$repo
   [[ "$ref" == */* ]] && fix_repo=${ref%#*}
-  [ -n "$(gh api "repos/$fix_repo/issues/${ref##*#}" --jq '.pull_request.merged_at // empty' 2>/dev/null)" ] || return 1
+  merged_at=$(gh api "repos/$fix_repo/issues/${ref##*#}" --jq '.pull_request.merged_at // empty' 2>/dev/null) || return 1
+  [[ "$merged_at" =~ ^[0-9]{4}- ]] || return 1
   accept_severity=LOW accept_fix=$ref
 }
 
