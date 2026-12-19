@@ -992,7 +992,7 @@ Impact: none for an attacker"*"Options: delete buildsystem/gitlab/.gitlab-ci.yml
     [ "$status" -eq 0 ]
     assert_parked 9
     [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
-        [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
+    [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
 
 Impact: none, no data is exposed."*"Options: close as not applicable (recommended)"* ]]
 }
@@ -1045,7 +1045,7 @@ REPORT
     [ "$status" -eq 0 ]
     assert_parked 9
     [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
-        [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
+    [[ "$(asked .question)" == "#9 is a security finding. In plain words, from the run:
 
 Impact: a stolen refresh token keeps working for 30 days; account data is readable with it.
 Likelihood: low; the attacker needs the device or its backup first.

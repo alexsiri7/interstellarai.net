@@ -129,7 +129,8 @@ setup() {
         "Not done: blocked on the Play upload signing key, which lives only on the owner's machine." \
         "Not done: blocked on the app's release keystore. Only the owner holds it." \
         "Not done: blocked on the owner's v2 release keystore." \
-        'Not done: blocked on access to the release keystore.'; do
+        'Not done: blocked on access to the release keystore.' \
+        'Not done: blocked on the release keystore, which the owner holds'; do
         grep -qiwE "$SEVERITY_SECRET_RE" <<<"$text" || { echo "not owner-held: $text"; return 1; }
     done
     for text in \
@@ -145,6 +146,7 @@ setup() {
         'Not done: blocked on the keystore step. No owner-held secret is involved.' \
         'Not done: blocked on the keystore step. The owner holds no secret here and nothing is decoded.' \
         'Not done: blocked on the keystore step. It never runs in the fork the owner controls, so no secret is decoded.' \
+        'Not done: blocked on the keystore step. No secret is decoded in the fork the owner controls.' \
         'Not done: blocked on the keystore step. No secret is decoded, so the file should be removed by the maintainer.' \
         'Not done: blocked on the keystore step. No secret is decoded and nothing needs to be done by the owner.'; do
         ! grep -qiwE "$SEVERITY_SECRET_RE" <<<"$text" || { echo "owner-held: $text"; return 1; }
