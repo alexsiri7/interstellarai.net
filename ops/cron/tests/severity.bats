@@ -139,7 +139,14 @@ setup() {
         'Not done: blocked on the keystore decode step, which never runs; no secret is decoded and the owner need not act.' \
         "Not done: blocked on the owner's keystore step. No secret is decoded." \
         'Not done: blocked on access to the keystore step. No secret is decoded.' \
-        'Not done: blocked on Impact: none for an attacker, the keystore-decode step never executes in this fork, so no secret is decoded. Likelihood: zero. Options: delete it (recommended).'; do
+        'Not done: blocked on Impact: none for an attacker, the keystore-decode step never executes in this fork, so no secret is decoded. Likelihood: zero. Options: delete it (recommended).' \
+        'Not done: blocked on the keystore step. No secret is decoded, so the unused file can be deleted by the owner.' \
+        'Not done: blocked on the keystore step. No secret is decoded, so nothing needs to be done by the owner.' \
+        'Not done: blocked on the keystore step. No owner-held secret is involved.' \
+        'Not done: blocked on the keystore step. The owner holds no secret here and nothing is decoded.' \
+        'Not done: blocked on the keystore step. It never runs in the fork the owner controls, so no secret is decoded.' \
+        'Not done: blocked on the keystore step. No secret is decoded, so the file should be removed by the maintainer.' \
+        'Not done: blocked on the keystore step. No secret is decoded and nothing needs to be done by the owner.'; do
         ! grep -qiwE "$SEVERITY_SECRET_RE" <<<"$text" || { echo "owner-held: $text"; return 1; }
     done
 }

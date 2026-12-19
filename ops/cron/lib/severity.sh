@@ -47,7 +47,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # added by the owner"), or names it the owner's ("the owner's release keystore"),
 # or the run lacks access to it. Merely naming the owner does not count: "blocked
 # on the keystore. No secret is decoded and the owner need do nothing" waits on
-# no secret (#458).
+# no secret (#458). The bare "owner holds/owns/controls/keeps" and "be … by the
+# owner" phrasings take at most one word before a clause end or pronoun, and the
+# passive form only an owner action, so a disclaiming verdict that goes on to
+# mention the owner doing something ordinary ("holds no secret", "the fork the
+# owner controls", "deleted by the owner", "No owner-held secret is involved")
+# does not count either (#458 R3).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 # The modal before the owner action, including the passive "has to be
 # rotated"/"needs to be set" (issue #305's own wording) alongside the bare
@@ -65,7 +70,8 @@ _severity_owner_held() {
 }
 _severity_owner_keystore() {
   local w=$_SEVERITY_WORD key='(keystores?|signing keys?)' who='(owner|maintainer)'
-  local held="$_SEVERITY_OWNER_ONLY|only on (the )?$who.?s|${who}[- ]held|$who (holds?|owns?|controls?|keeps?)|$who $_SEVERITY_OWNER_MODAL (be )?($_SEVERITY_OWNER_ACT|upload|supply)|be( $w){0,2} by (the )?$who"
+  local end='(\$|[.;:!?)]| (it|them|access))'
+  local held="$_SEVERITY_OWNER_ONLY|only on (the )?$who.?s|${who}[- ]held$end|$who (holds?|owns?|controls?|keeps?)( $w)?$end|$who $_SEVERITY_OWNER_MODAL (be )?($_SEVERITY_OWNER_ACT|upload|supply)|be (${_SEVERITY_OWNER_ACT}(e?d)?|uploaded|supplied) by (the )?$who"
   printf '%s\n' "blocked on( $w){0,4} ${key}( $w){0,3}[,.;:]?( $w){0,10} \\(?($held)" \
     "blocked on (the )?$who.?s( $w){0,3} ${key}([,.;:!?)]|\$)" \
     "blocked on access to( $w){0,3} ${key}([,.;:!?)]|\$)"
