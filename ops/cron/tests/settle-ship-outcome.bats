@@ -4497,18 +4497,22 @@ setting_issue() {
         "${1:-TRUSTED_PROXY_COUNT}" > "$RUN_LOG"
     fixture title-505 '[Security] Rate limits key on a client-supplied X-Forwarded-For hop'
     fixture labels-505 "$(printf 'security\narchon:in-progress')"
+    fixture body-505 '**Severity:** MEDIUM'
     ref 510 merged-pr
 }
 
 # setting_record <login> <association> <startups> <value at each startup...> —
 # the issue's comments: an older owner comment, then the morning pass's record,
-# whose Value line is the first startup's.
+# whose Value line is the first startup's. Each startup line's quote is only
+# the setting's own part of that startup's log line — `TRUSTED_PROXY_COUNT=$v`
+# — never the line verbatim, even though the real startup log line also holds
+# other values (a request id, another setting) a record must never repeat.
 setting_record() {
     local login="$1" assoc="$2" count="$3" value="$4" v day=14 lines=""
     shift 3
     for v in "$@"; do
         day=$((day + 1))
-        lines+="- 2026-12-${day} 08:01 value \`$v\`: [info] musenmingle starting, TRUSTED_PROXY_COUNT=$v"$'\n'
+        lines+="- 2026-12-${day} 08:01 value \`$v\`: \`TRUSTED_PROXY_COUNT=$v\`"$'\n'
     done
     jq -n --arg login "$login" --arg assoc "$assoc" --arg value "$value" \
         --arg rec "Production setting read in the app's startup logs (morning pass, 2026-12-17)
@@ -4537,7 +4541,8 @@ ${lines}
     assert_factory_closed 505 "--reason completed"
     grep -q -- "its changes are merged (#510)" "$GH_ARGV"
     grep -q -- "at all 3 startups from 2026-12-15 to 2026-12-17 (https://github.com/alexsiri7/testproj/issues/505#issuecomment-2)" "$GH_ARGV"
-    [ "$(grep -c -- '^> 2026-12-1[5-7] 08:01 value `1`: \[info\] musenmingle starting, TRUSTED_PROXY_COUNT=1$' "$GH_ARGV")" -eq 3 ]
+    [ "$(grep -c -- '^> 2026-12-1[5-7] 08:01 value `1`: `TRUSTED_PROXY_COUNT=1`$' "$GH_ARGV")" -eq 3 ]
+    [ "$(gh_calls 'musenmingle starting')" -eq 0 ]
     [ -z "$(lachesis_asked)" ]
 }
 
@@ -4696,6 +4701,95 @@ ${lines}
     grep -q -- "its changes are merged (#510 #511)" "$GH_ARGV"
 }
 
+# Owner review of 2026-12-19: FC_SETTING_RE was matched anywhere in the
+# verdict block with a plain =~ search, so a blocked_reason that opened with
+# the fixed wording and then tacked on a further, unrelated blocker still
+# matched and closed the finding, silently dropping the extra blocker.
+@test "setting read: the fixed wording with a further blocker tacked on still asks the owner" {
+    setting_issue
+    printf 'Not done: blocked on a confirmed production setting: `TRUSTED_PROXY_COUNT` = `1`; merged: #510; staging still needs the same setting confirmed separately.\nReport: /x/triage.md\n' \
+        > "$RUN_LOG"
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [ "$(gh_calls 'the production setting')" -eq 0 ]
+}
+
+# Owner review of 2026-12-19: the record counts only from the owner's login
+# with OWNER association, but that is also the account the factory's own gh
+# runs as, so a misled run could post a convincing record itself. Bounding
+# this close to the severities accept_risk_stop already trusts the factory to
+# decide alone (#377) limits what such a forged record could do: a CRITICAL
+# or HIGH finding, or one with no stated severity, still asks the owner
+# however complete and correct the record on it looks.
+@test "setting read: a CRITICAL/HIGH or unstated severity still asks the owner even with a valid record" {
+    for case in critical high no-severity; do
+        : > "$GH_ARGV"; rm -f "$T/fixtures/"*
+        setting_issue
+        case "$case" in
+            critical) fixture body-505 '**Severity:** CRITICAL' ;;
+            high) fixture body-505 '**Severity:** HIGH' ;;
+            no-severity) fixture body-505 'Rate limits key on the wrong hop.' ;;
+        esac
+        setting_record alexsiri7 OWNER 1 1
+
+        run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+        [ "$status" -eq 0 ]
+        assert_parked 505
+    done
+}
+
+# Owner review of 2026-12-19: a startup log line can hold more than the one
+# setting (another setting's value, a request id), and some repositories are
+# public, so the record — and this close's evidence, posted in a comment on
+# the same repository — must hold only the part of that line naming the
+# setting and its value, never the line verbatim.
+@test "setting read: the record and close quote only the setting's own part of a startup line that also holds other values" {
+    setting_issue
+    jq -n --arg rec "Production setting read in the app's startup logs (morning pass, 2026-12-17)
+
+Setting: \`TRUSTED_PROXY_COUNT\`
+Value: \`1\`
+Startups: 1, 2026-12-15 to 2026-12-15
+- 2026-12-15 08:01 value \`1\`: \`TRUSTED_PROXY_COUNT=1\`
+
+<!-- morning-pass:production-setting -->
+<!-- lachesis:automated -->" '[
+      {user: {login: "alexsiri7"}, author_association: "OWNER",
+       html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-2", body: $rec}
+    ]' > "$T/fixtures/comments-json-505"
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- '> 2026-12-15 08:01 value `1`: `TRUSTED_PROXY_COUNT=1`$' "$GH_ARGV"
+    # The real startup line this reading came from also carried a request id
+    # and another setting; neither reaches the record or the close comment.
+    [ "$(gh_calls 'request_id\|OTHER_SETTING\|musenmingle starting')" -eq 0 ]
+}
+
+# The pre-review record shape quoted the whole startup log line verbatim
+# after "value `<v>`: "; that tail is no longer fenced to only the setting's
+# part, so it must no longer be read as a record at all.
+@test "setting read: a startup line quoted in full, not fenced to only the setting's part, is no record" {
+    setting_issue
+    setting_record alexsiri7 OWNER 1 1
+    jq '.[-1].body |= sub("value `1`: `TRUSTED_PROXY_COUNT=1`"; "value `1`: [info] musenmingle starting, OTHER_SETTING=5 TRUSTED_PROXY_COUNT=1 request_id=abc123")' \
+        "$T/fixtures/comments-json-505" > "$T/c" && mv "$T/c" "$T/fixtures/comments-json-505"
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"is not in the morning pass's form"* ]]
+    [ "$(gh_calls 'OTHER_SETTING\|request_id')" -eq 0 ]
+}
+
 @test "setting read: the morning pass's prompt gives the record form settle reads" {
     source "$(dirname "$SCRIPT")/factory-close.sh"
     prompt="$(dirname "$SCRIPT")/../prompts/morning-pass.md"
@@ -4704,5 +4798,5 @@ ${lines}
     grep -qxF -- 'Setting: `<SETTING>`' "$prompt"
     grep -qxF -- 'Value: `<the value>`' "$prompt"
     grep -qE -- '^Startups: <[^>]+>, <[^>]+> to <[^>]+>$' "$prompt"
-    grep -qE -- '^- <YYYY-MM-DD HH:MM> value `<[^>]+>`: <[^>]+>$' "$prompt"
+    grep -qE -- '^- <YYYY-MM-DD HH:MM> value `<[^>]+>`: `<[^>]+>`$' "$prompt"
 }

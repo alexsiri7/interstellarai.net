@@ -127,13 +127,16 @@
 # ask.
 #
 # A security finding that waits only on a production setting's value is one
-# of the closes with a reason, pickup on or off and on any tier (#455): it closes when triage
-# says so in the fixed grammar FC_SETTING_RE (lib/factory-close.sh), the
-# setting is no secret, every PR it names is merged, and the morning pass's
-# latest record of that setting on the issue, posted from the owner's own
-# account in its fixed form, shows the value the finding needs at every
-# startup it covers. A record from anyone else, startups that disagree, or
-# another value asks the owner as before.
+# of the closes with a reason, pickup on or off and on any tier (#455): it
+# closes when triage says so, exactly and with nothing else owed, in the
+# fixed grammar FC_SETTING_RE (lib/factory-close.sh), the finding is stated
+# MEDIUM or LOW severity, the setting is no secret, every PR it names is
+# merged, and the morning pass's latest record of that setting on the issue,
+# posted from the owner's own account in its fixed form, shows the value the
+# finding needs at every startup it covers. A record from anyone else,
+# startups that disagree, another value, a CRITICAL/HIGH or unstated
+# severity, or a blocked_reason that tacks on more than the fixed grammar
+# asks the owner as before.
 #
 # With Lachesis pickup on, a run that ends on a verdict, a pull request (or a
 # delivery that did not finish) or a result settle cannot read also leaves one
@@ -967,7 +970,19 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
   # value the morning pass recorded from the app's startup logs (#455). It
   # stands in for the owner's answer, so like owner-decided it is taken on
   # any tier; anything short of the whole rule asks the owner as before.
+  #
+  # Gated to a stated MEDIUM or LOW severity (owner review of 2026-12-19,
+  # the same **Severity:** line accept_risk_stop already trusts): a record
+  # counts only from the owner's own login with OWNER association, but that
+  # account is the one the factory's own gh also runs as, so a run a bad
+  # prompt or a compromised dependency misled could post a convincing-looking
+  # record itself and close its own finding. Restricting this path to the
+  # severities the factory is already trusted to decide alone bounds what a
+  # forged record can do; a CRITICAL or HIGH finding, or one with no stated
+  # severity, still asks the owner no matter what any record on it says.
+  setting_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$')
   if [ "$health_filed" = 0 ] && security_finding "$issue_labels" "$title" \
+      && [ -n "$setting_severity" ] \
       && [[ "$verdict_block" =~ $FC_SETTING_RE ]]; then
     settle_setting_read "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   fi

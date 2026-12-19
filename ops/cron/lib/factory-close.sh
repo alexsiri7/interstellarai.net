@@ -30,10 +30,17 @@
 #                  spec file that exists on the default branch.
 #   feedback       in-app feedback whose text describes no defect, which the
 #                  verdict calls praise or no defect.
-#   setting-read   a security finding that waits only on a production
-#                  setting's value, which the morning pass read in the app's
-#                  own startup logs and recorded on the issue (#455). No cue:
-#                  the verdict's fixed grammar (FC_SETTING_RE) names it.
+#   setting-read   a MEDIUM or LOW security finding that waits only on a
+#                  production setting's value, which the morning pass read in
+#                  the app's own startup logs and recorded on the issue
+#                  (#455). No cue: the verdict's fixed grammar (FC_SETTING_RE)
+#                  names it, matched only when it is the whole blocked_reason
+#                  — nothing else owed. The caller gates this one on severity
+#                  too (settle-ship-outcome.sh): a CRITICAL/HIGH or unstated
+#                  severity still asks the owner whatever the record says,
+#                  since the record's own "owner's login, OWNER association"
+#                  check cannot tell the owner's account apart from the
+#                  factory's own gh running as it.
 #
 # The caller vetoes precedent, spec and feedback on a tier-3 outcome
 # (lib/severity.sh) and on a verdict that leaves a spec decision to the owner
@@ -220,8 +227,22 @@ fc_owner_decision() {
 # The blocked_reason this project's triage policy gives a security finding
 # that waits only on a production setting the morning pass read (#455):
 #   a confirmed production setting: `<SETTING>` = `<value the finding needs>`; merged: #<PR>, #<PR>
+# Anchored to the start of the verdict (owner review of 2026-12-19): matched
+# with a plain =~ search, a blocked_reason that opens with this fixed wording
+# and then tacks on another open blocker ("...merged: #510; also blocked on
+# OWNER_SECRET") still found the fixed-wording substring and closed the
+# finding, silently dropping the extra blocker the model was still raising.
+# The trailing `(\.|$)` requires the merged-PR list to end the reason outright
+# — the literal "." ship_verdict_line always appends before a real run's
+# summary, or the true end of the string a test fixture (or a v0.14 engine's
+# own plain-text line) gives with no summary at all. Anything else right there
+# — a semicolon, "and", free prose — means the reason owes more than this
+# form says, so it no longer matches and settle asks the owner as before.
+# "Not done: blocked on " is lib/ship-verdict.sh's VERDICT_BLOCKED, duplicated
+# as a literal rather than referenced: this file is sourced standalone by
+# pipeline-health-cron.sh, which never sources ship-verdict.sh.
 # shellcheck disable=SC2016,SC2034  # the backticks are literal; read by settle
-FC_SETTING_RE='a confirmed production setting: `([A-Za-z_][A-Za-z0-9_.-]*)` = `([^`]+)`; merged: (#[0-9]+(, #[0-9]+)*)'
+FC_SETTING_RE='^Not done: blocked on a confirmed production setting: `([A-Za-z_][A-Za-z0-9_.-]*)` = `([^`]+)`; merged: (#[0-9]+(, #[0-9]+)*)(\.|$)'
 # A setting whose name says it holds a credential. Its value is never
 # recorded, so no reading of it can confirm anything.
 # shellcheck disable=SC2034
@@ -239,6 +260,15 @@ FC_SETTING_MARKER='<!-- morning-pass:production-setting -->'
 # association: anyone can comment the same text on a public repository, or
 # type the lachesis:automated marker. A record must open with
 # FC_SETTING_HEAD, which no settle or park comment does.
+#
+# Each startup line's trailing quote must itself be backtick-quoted (owner
+# review of 2026-12-19): the morning pass's startup log line can hold more
+# than the one setting (another setting's value, a request id, a hostname),
+# and some repositories are public, so the record — and this close's evidence
+# paragraph, posted in a comment on the same repository — hold only the part
+# of that line naming the setting and its value, never the line verbatim. A
+# line whose quote is not fenced in backticks is not in the morning pass's
+# form at all, the same as a missing Startups: count below.
 # shellcheck disable=SC2016  # the backticks are the record's markdown
 fc_setting_reading() {
   local repo="$1" issue="$2" setting="$3" want="$4" last url rec
@@ -253,7 +283,7 @@ fc_setting_reading() {
   value=$(sed -nE 's/^Value: `([^`]+)`$/\1/p' <<<"$rec" | head -1)
   read -r count first lastd < <(sed -nE \
     's/^Startups: ([0-9]+), ([0-9]{4}-[0-9]{2}-[0-9]{2}) to ([0-9]{4}-[0-9]{2}-[0-9]{2})$/\1 \2 \3/p' <<<"$rec" | head -1)
-  lines=$(grep -E '^- [0-9]{4}-[0-9]{2}-[0-9]{2}[^`]* value `[^`]+`: .+' <<<"$rec")
+  lines=$(grep -E '^- [0-9]{4}-[0-9]{2}-[0-9]{2}[^`]* value `[^`]+`: `[^`]+`$' <<<"$rec")
   n=$(grep -c . <<<"$lines")
   if [ -z "$value" ] || [ -z "$count" ] || [ "$count" -lt 1 ] || [ "$n" -ne "$count" ]; then
     echo "the record $url is not in the morning pass's form"; return 1
