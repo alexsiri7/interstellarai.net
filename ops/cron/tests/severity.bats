@@ -112,6 +112,38 @@ setup() {
     done
 }
 
+# The secret floor settle reads for owner_secret: a keystore or signing key the
+# run is blocked on counts only when the verdict says the owner holds it (#458).
+@test "a keystore or signing key the run is blocked on is an owner-held secret only when the owner holds it (#458)" {
+    local text
+    for text in \
+        'Not done: blocked on the release keystore. Only the owner holds it.' \
+        'Not done: blocked on the release keystore: only the owner holds it.' \
+        'Not done: blocked on the release keystore file. Only the owner holds it.' \
+        'Not done: blocked on the release keystore password. Only the owner holds it.' \
+        'Not done: blocked on the release keystore and its password. Only the owner holds them.' \
+        'Not done: blocked on the release keystore (owner-held).' \
+        'Not done: blocked on the release keystore, which is not in the repository and only the owner can upload.' \
+        'Not done: blocked on the Android release keystore (KEYSTORE_BASE64), which is not in this repo and must be added by the owner.' \
+        'Not done: blocked on the release keystore that the owner keeps offline; the owner has to supply it.' \
+        "Not done: blocked on the Play upload signing key, which lives only on the owner's machine." \
+        "Not done: blocked on the app's release keystore. Only the owner holds it." \
+        "Not done: blocked on the owner's v2 release keystore." \
+        'Not done: blocked on access to the release keystore.'; do
+        grep -qiwE "$SEVERITY_SECRET_RE" <<<"$text" || { echo "not owner-held: $text"; return 1; }
+    done
+    for text in \
+        'Not done: blocked on the keystore step. No secret is decoded, used or exposed; the keystore itself never executes in this fork.' \
+        'Not done: blocked on the keystore. No secret is decoded and the owner need do nothing.' \
+        'Not done: blocked on the keystore. No secret is decoded and the owner has nothing to do.' \
+        'Not done: blocked on the keystore decode step, which never runs; no secret is decoded and the owner need not act.' \
+        "Not done: blocked on the owner's keystore step. No secret is decoded." \
+        'Not done: blocked on access to the keystore step. No secret is decoded.' \
+        'Not done: blocked on Impact: none for an attacker, the keystore-decode step never executes in this fork, so no secret is decoded. Likelihood: zero. Options: delete it (recommended).'; do
+        ! grep -qiwE "$SEVERITY_SECRET_RE" <<<"$text" || { echo "owner-held: $text"; return 1; }
+    done
+}
+
 @test "matching ignores case" {
     [ "$(severity_tier 1 'Force-Pushed to main')" = 3 ]
 }
