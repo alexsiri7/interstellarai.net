@@ -65,7 +65,8 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
     'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' \
     'secret rotation' \
-    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
+    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
+  _severity_owner_held '(keystores?|signing keys?)'
   _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
@@ -137,8 +138,10 @@ SEVERITY_TIER3_WORDS=(
   'billing' 'payments?' 'invoices?' 'refunds?' 'stripe' 'paypal' 'pricing'
   'subscriptions?' 'in-app purchases?' 'credit cards?'
   '(delete|close|cancel|transfer) (the |an |a |my |user )?accounts?'
-  # secret rotation, owner-held secrets
-  "${SEVERITY_SECRET_WORDS[@]}" 'revok(e|es|ed|ing)'
+  # secret rotation, owner-held secrets; a bare keystore or signing key still
+  # raises the tier, though it counts as owner-held above only beside an owner
+  # action or an incident ("no secret is decoded" from the keystore, #458)
+  "${SEVERITY_SECRET_WORDS[@]}" 'revok(e|es|ed|ing)' 'keystore' 'signing key'
   # store publishing
   'play store' 'google play' 'app store' 'testflight' 'store listing' 'production track'
 )

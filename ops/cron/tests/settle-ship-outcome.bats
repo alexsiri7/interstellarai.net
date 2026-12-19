@@ -921,6 +921,39 @@ archon-ship finished on #9 without a PR"*"Close the issue"* ]]
     asked_proceed
 }
 
+# The verdict vlc-subtitle-sync#17 parked with on 2026-12-18: it names the
+# keystore only to say no secret is decoded, and its Impact label follows
+# "blocked on" directly. It was asked to set or rotate a secret (#458).
+@test "security: the real vlc-subtitle-sync#17 verdict, saying no secret is decoded or exposed, asks with its options, not for a secret (#458)" {
+    lachesis_on
+    fixture title-17 '[Security] SEC-12: GitLab CI keystore and cache issues'
+    fixture comments-17 '<!-- archon-settle-risk-reframe -->'
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on Impact: none for an attacker — the keystore-decode and cache steps the issue flags never execute in this fork, so no secret is decoded and no data is exposed. Likelihood: zero under current operation — the GitLab CI pipeline that would run those steps is not configured or invoked anywhere in this fork. Options: delete buildsystem/gitlab/.gitlab-ci.yml since this fork does not use GitLab CI (recommended); or report it to upstream VideoLAN as their GitLab CI config, per the issue's own suggested fix; or leave it and close as not applicable. Detail: it is an alert whose condition is false now, checked 2026-12-18 on HEAD 91797367c that this fork has no root .gitlab-ci.yml, nothing in the repo includes or invokes buildsystem/gitlab/.gitlab-ci.yml, and this fork's only CI is .github/workflows/ci.yml per README.md, exactly as the issue body itself already states. Full evidence in triage.md.. Issue #17 (SEC-12) flags buildsystem/gitlab/.gitlab-ci.yml for keystore-decode and cache handling, but its own body already states this fork has no GitLab CI exposure. Re-verified on current HEAD 91797367c (2026-12-18): no root .gitlab-ci.yml, nothing in the repo references the flagged file, and the fork's only CI is .github/workflows/ci.yml — the same conclusion a prior run reached on 2026-12-17's HEAD. This is "an alert whose condition is false now" under this project's triage policy, which routes such items to BLOCKED (not a direct NO_ACTION) so the factory's automated settle step can close it with the stated evidence. This run's blocked_reason is written with the Impact/Likelihood/Options framing the factory's settle step previously required and the prior run's comment lacked. Full evidence in triage.md.
+LOG
+    run "$SCRIPT" testproj 17 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 17
+    [ "$(gh_calls 'archon-settle-risk-reframe')" -eq 0 ]
+    local q
+    q=$(asked .question)
+    [[ "$q" == "#17 is a security finding. In plain words, from the run:
+
+Impact: none for an attacker"*"Options: delete buildsystem/gitlab/.gitlab-ci.yml"*"(recommended)"* ]]
+    [[ "$q" != *"only the owner can set"* ]]
+}
+
+@test "security: a verdict that really waits on an owner-held keystore still asks for the secret, with no default (#458)" {
+    lachesis_on
+    printf 'Not done: blocked on the Play upload keystore, which is missing from the build host; only the owner can provide it.\nReport: /x\n' > "$RUN_LOG"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(asked_default)" = "" ]
+    grep -q '^ask_question .*only the owner can set\. Set or rotate it' "$LACHESIS_ARGV"
+    [[ "$output" == *"tier 3, default none"* ]]
+}
+
 @test "security: a second question still lacking the parts asks the owner with the run's verdict, with no default (#426)" {
     lachesis_on
     security_unframed_verdict
