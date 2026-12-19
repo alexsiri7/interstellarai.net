@@ -52,6 +52,12 @@ if [ "$1 $2" = "issue view" ]; then
 fi
 # The unsafe-change policy file on the base branch: present when GH_POLICY is set.
 case "$1 $2" in "api repos/"*"/contents/"*) [ -n "${GH_POLICY:-}" ] && echo ".github/unsafe-change.yml" || exit 1 ;; esac
+# repos/<owner>/<repo>/issues/<n>/events: a linked issue's events (fixture: JSON).
+case "$1 $2 $3" in "api --paginate repos/"*"/issues/"*"/events")
+  [ -n "${GH_EVENTS_FAIL:-}" ] && exit 1
+  n="${3%/events}"; cat "$GH_COMMENTS_DIR/issue-events-${n##*/}" 2>/dev/null; exit 0 ;;
+esac
+[ "$1 $2" = "run rerun" ] && exit "${GH_RERUN_RC:-0}"
 if [ "$1 $2" = "api --paginate" ]; then
   # repos/alexsiri7/proj/{issues|pulls}/<n>/{comments|reviews}: one login per line
   key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
@@ -563,6 +569,114 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     ! gh_called '^pr edit'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [[ "$output" == *"not merging: no .github/unsafe-change.yml in this repo"* ]]
+    ! gh_called '^pr merge'
+}
+
+# stale_pr <startedAt...>: scoped_pr whose unsafe-change rollup holds one passed
+# run of Actions run 111 per start time, on an issue screened only.
+stale_pr() {
+    scoped_pr SUCCESS
+    local runs="" t
+    for t in "$@"; do
+        runs="$runs"'{"name":"unsafe-change","workflowName":"unsafe-change","conclusion":"SUCCESS","startedAt":"'"$t"'","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/111/job/1"},'
+    done
+    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","closingIssuesReferences":[{"number":44}],"statusCheckRollup":['"$runs"'{"name":"CI","conclusion":"SUCCESS"}]}'
+    echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+}
+label_event() { # label_event <labeled|unlabeled> <label> <created_at>
+    printf '{"event":"%s","label":{"name":"%s"},"created_at":"%s"}' "$1" "$2" "$3"
+}
+
+@test "scope: a pass from before the issue was screened, or before its approval was removed, is re-run, not merged" {
+    for ev in "labeled archon:auto-approved" "unlabeled archon:approved"; do
+        : > "$STUB_GH_ARGV"
+        rm -f "$HOME/.archon/state/pr-maintenance/proj-700.unsafe-change-rerun"
+        stale_pr 2026-12-01T10:00:00Z
+        # shellcheck disable=SC2086
+        echo "[$(label_event $ev 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        ! gh_called '^pr merge'
+        gh_called '^run rerun 111 --repo alexsiri7/proj$'
+        ! gh_called '^pr edit'
+        [[ "$output" == *"PR #700 — waiting for the unsafe-change check"* ]]
+    done
+}
+
+@test "scope: a re-run that started after the label change merges" {
+    stale_pr 2026-12-01T10:00:00Z 2026-12-01T12:00:00Z
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    ! gh_called '^run rerun'
+}
+
+@test "scope: a pass after the last screening label change needs no re-run" {
+    stale_pr 2026-12-01T10:00:00Z
+    # Other labels change all the time; only the two trust labels date the verdict.
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T09:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+    echo "[$(label_event labeled archon:in-progress 2026-12-01T13:00:00Z)]" >> "$GH_COMMENTS_DIR/issue-events-44"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    ! gh_called '^run rerun'
+}
+
+@test "scope: the latest label change across every screened issue the PR closes dates the pass" {
+    for late in 44 45; do
+        : > "$STUB_GH_ARGV"
+        rm -f "$HOME/.archon/state/pr-maintenance/proj-700.unsafe-change-rerun"
+        stale_pr 2026-12-01T10:00:00Z
+        GH_PR_VIEW=$(jq -c '.body = "Closes #44, closes #45" | .closingIssuesReferences = [{number: 44}, {number: 45}]' <<<"$GH_PR_VIEW")
+        echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-45"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T09:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T09:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-45"
+        echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-$late"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        ! gh_called '^pr merge'
+        gh_called '^run rerun 111 --repo alexsiri7/proj$'
+    done
+}
+
+@test "scope: a fresh unsafe-change run of another workflow does not hide a stale one" {
+    stale_pr 2026-12-01T10:00:00Z
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup += [{name: "unsafe-change", workflowName: "unsafe-change-fork", conclusion: "SUCCESS", startedAt: "2026-12-01T12:00:00Z", detailsUrl: "https://github.com/alexsiri7/proj/actions/runs/222/job/2"}]' <<<"$GH_PR_VIEW")
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge'
+    gh_called '^run rerun 111 --repo alexsiri7/proj$'
+    ! gh_called '^run rerun 222'
+}
+
+@test "scope: a stale pass that cannot be refreshed holds the PR (fail closed)" {
+    stale_pr 2026-12-01T10:00:00Z
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-44"
+
+    GH_RERUN_RC=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not re-run the stale unsafe-change check (run 111)"* ]]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    # A re-run GitHub accepted but never started: one tick of waiting, then held.
+    : > "$STUB_GH_ARGV"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr edit'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: unsafe-change re-run did not start"* ]]
+    [ "$(grep -c '^run rerun' "$STUB_GH_ARGV")" -eq 1 ]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    : > "$STUB_GH_ARGV"
+    GH_EVENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not read the label history of linked issue #44"* ]]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    # A pass that is not an Actions run cannot be re-run.
+    : > "$STUB_GH_ARGV"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[0] |= del(.detailsUrl)' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"and cannot be re-run"* ]]
+    ! gh_called '^run rerun'
     ! gh_called '^pr merge'
 }
 
