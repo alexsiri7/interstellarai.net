@@ -40,7 +40,8 @@ What you find here goes into the message's "Anomalies" part (section "Finish"): 
 - Archon runs that failed in the last 24 hours: `/mnt/ext-fast/<repo>/.archon-logs/cron-issue-*.log`.
 - Main CI red on any repository in `ops/cron/archon-projects.txt`.
 - Lachesis `read_fuel` for both Claude accounts.
-- The factory's ntfy alerts of the last 12 hours (ntfy.sh keeps anonymous messages 12h; the snapshot's "factory ntfy alerts of the last 12h" section, grouped by title). Each one already reached the owner's phone, so the point is what nobody acted on. An alert that repeats or gets worse (a `Disk warning` whose percentage climbs, a `main CI still red`, a `cron silent`), or a problem it names that is still there when you check live, is a real problem: find its cause live (the log it points to, `df`, `du`, the run or issue it links) and give the cause and what would fix it in one Anomalies line. When no open issue tracks it, file one on `alexsiri7/interstellarai.net` (host problems) or on the repository it names. One-off notices that say something finished (`Shipped`, `Sweep done ... clean`, `landed in prod`) need nothing.
+- The factory's ntfy alerts of the last 12 hours (ntfy.sh keeps anonymous messages 12h; the snapshot's section of that name, grouped by title). Each one already reached the owner's phone, so the point is what nobody acted on. An alert that repeats or gets worse (a `Disk warning` whose percentage climbs, a `main CI still red`, a `cron silent`), or a problem it names that is still there when you check live, is a real problem: find its cause live (the log it points to, `df`, `du`, the run or issue it links) and give the cause and what would fix it in one Anomalies line. When no open issue tracks it, file one on `alexsiri7/interstellarai.net` (host problems) or on the repository it names. One-off notices that say something finished (`Shipped`, `Sweep done ... clean`, `landed in prod`) need nothing.
+- Security findings the factory accepted as documented risks without asking the owner in the last 24 hours (the snapshot's section of that name). None is an anomaly or waits for the owner, but each one goes in the message's `Accepted without asking:` line (section "Finish") so the owner can reverse it.
 - The requirements-gap issues the nightly requirements audit closed in the last 24 hours (the snapshot's "requirements-gap issues the requirements audit closed in the last 24h" section). The audit settled each one itself and gave its evidence in the closing comment. They need nothing: they are not waiting items and not anomalies (a `could not ...` line there is an anomaly only when it repeats). Finish lists them so the owner can reopen any.
 
 ### The only host fixes you may make without asking
@@ -86,22 +87,24 @@ Anything else you find wrong on the host (a full disk, a stopped service, a wedg
 
 When everything above is done:
 
-1. Write the message for the owner to `message.md` in the run directory. It answers only three things, in this order, and this shape wins over the briefing's own message (its health and fuel lines, landed line, focus lines and list of defaults):
+1. Write the message for the owner to `message.md` in the run directory. It answers only these things, in this order, and this shape wins over the briefing's own message (its health and fuel lines, landed line, focus lines and list of defaults):
    ```
    Factory: <one line: "factory healthy: last run <N> min ago", then did it work since yesterday's pass? Name what shipped, or say plainly that nothing did>
    Waiting for you: <N> (<what they are, in a few words>). Ready to answer them?
    - <one line per item, at most three, most urgent first, each with its full link>
    Anomalies:
    - <one line per anomaly>
+   Accepted without asking: <one line per finding, its title and full link>
    Fixed: <one line naming every fix you made>
    Closed by the requirements audit: <N>, listed in the session; reopen any you disagree with.
    ```
    - **Factory** opens with whether the factory is running, from the host snapshot's `heartbeat:` lines for `issue-pickup`, `pr-maintenance` and `pipeline-health`: `<N>` is the freshest of their last ticks. When any of the three never ticked, or last ticked longer ago than its own `alert after` limit (the age at which the factory already sent a "cron silent" alert for it), write `factory silent: <cron> last ticked <N> min ago` (or `never ticked`) instead, and name it under Anomalies too. Use the briefing's own health line only when the snapshot has no heartbeat lines.
    - **Waiting for you** counts only what the owner alone can do: questions with no default, decisions, security problems waiting on him, PRs held for his merge, host problems he must fix. Questions that settle by default in the next days are not counted. Give them one line with how many there are and the date, and only when one of them takes a default he would likely want to stop. With nothing waiting, write `Waiting for you: nothing.` and leave out the item lines.
    - **Anomalies** are what is wrong or unusual: factory fuel over pace or not reported, overflow near its cap, a critical security problem, a red main CI that is not transient, a cron that stopped, runs failing in a pattern (say what the pattern costs), a Lachesis fault you filed. Leave out what is normal and what passed. With none, write `Anomalies: none.`
+   - **Accepted without asking** lists every security finding in the snapshot's accepted-findings section, so the owner can reverse it in the issue. Leave the line out when the snapshot lists none. An acceptance alone does not make `needs_owner=yes`.
    - Leave out the `Fixed:` line when you fixed and filed nothing. Name a sprint review you sent there too.
    - Leave out the `Closed by the requirements audit:` line when the snapshot lists none.
-   - With nothing waiting, no anomaly and a factory that worked, the whole message is one line: `All quiet: factory healthy: last run <N> min ago, <N> landed, nothing waiting, no anomalies.`, followed only by the `Closed by the requirements audit:` line when there is one.
+   - With nothing waiting, no anomaly, no finding accepted without asking and a factory that worked, the whole message is one line: `All quiet: factory healthy: last run <N> min ago, <N> landed, nothing waiting, no anomalies.`, followed only by the `Closed by the requirements audit:` line when there is one.
    - Name things by what they are, not by their number. An issue, PR, question, run or process id is a pointer to information, not information: write the issue's or PR's title, or what a run was doing, in words ("the kith run building weather and day/night", not "kith #10", "pid 1497821" or "question 225"). Ids go only in the links, and in `actions.log`.
    Plain text, links in full, at most about 15 lines. It goes to his phone as an ntfy, so keep it under 1500 characters.
 2. Write `status` in the run directory: one line, `needs_owner=yes` when the message holds an item only the owner can do (a question, a decision, a security problem waiting on him, a host problem he must fix), otherwise `needs_owner=no`.
