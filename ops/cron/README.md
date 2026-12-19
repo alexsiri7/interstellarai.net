@@ -250,9 +250,9 @@ To see what screening would decide, without writing to GitHub: `ops/cron/screen-
 
 How a PR's issues are found:
 
-- **Factory PRs** (author on `TRUSTED_FACTORY_AUTHORS`): the issue is the `#N` in the launch message (`fix #N`) of the archon run whose worktree is the PR's head branch. archon writes that record in its local DB when the run starts. The run's GitHub identity cannot write it. The PR's own closing links add issues to judge, but never remove one.
+- **Factory PRs** (author on `TRUSTED_FACTORY_AUTHORS`): the issue is the `#N` in the launch message (`fix #N`) of the archon run that opened the PR: a run of the same project whose worktree is the PR's head branch and which was running when the PR was opened. archon writes that record in its local DB when the run starts. The run's GitHub identity cannot write it. It does choose the branch name, so the name alone does not pick the run: the PR's creation time, which GitHub sets, must fall within the run's lifetime, and a branch name reused after its run ended matches no run. The PR's own closing links add issues to judge, but never remove one.
 - Whether a factory PR's issue is screened-only is read from the issue's label events, not its current labels. The factory's GitHub App holds `issues: write`, so a run could relabel its own issue, but every event keeps its actor. An issue is screened-only when it was ever labelled `archon:auto-approved` and the newest `archon:approved` event is not the owner (`TRUST_OWNER`) adding it.
-- No archon run holds the factory PR's branch, or the run listing or an issue's events cannot be read: the PR is held (`needs-owner-review`). A run that names no issue (an audit, a sweep) has no source issue, and its PR is judged by its links only.
+- No archon run of the project opened the factory PR from its branch, or the run listing or an issue's events cannot be read: the PR is held (`needs-owner-review`). A run that names no issue (an audit, a sweep) has no source issue, and its PR is judged by its links only.
 - **Everyone else's PRs** (the owner's, Dependabot's): the issues the PR closes (`closingIssuesReferences`, or `closes`/`fixes`/`resolves #N` in its body), judged by current labels, as before.
 
 The check lives in each product repo as a `pull_request_target` workflow, so it runs base-branch code and policy and never checks out the PR. It is deliberately lenient (owner decision 2026-09-26): a denylist, the same for every issue type, so the owner does not have to check everything. The PR fails only if it:
@@ -271,7 +271,7 @@ Everything else passes: app code, tests, fixtures, docs, templates, CSS, ordinar
 - count an issue as approved only when the newest `archon:approved` event on it is the owner's `labeled`, and as screened when it ever carried `archon:auto-approved`;
 - run on `labeled` and `unlabeled` too, so the check re-runs once a PR is vetted, and hold `issues: read` to read events on a private repo.
 
-Limits: in `ARCHON_RUN_AS=asiri` mode the run acts on GitHub as the owner, so this gate cannot hold against it. Until a project's `check.py` reads the label, the check required of a screened factory PR with no link still reports "not applicable", which counts as `SUCCESS` (alexsiri7/zoomies#17 is the first to follow).
+Limits: in `ARCHON_RUN_AS=asiri` mode the run acts on GitHub as the owner, so this gate cannot hold against it. The record binds a PR to the run that opened it, not to its commits: the factory's App can push to any branch, so commits pushed onto an open factory PR are judged by the issue that PR was opened for. Until a project's `check.py` reads the label, the check required of a screened factory PR with no link still reports "not applicable", which counts as `SUCCESS` (alexsiri7/zoomies#17 is the first to follow).
 
 `archon-pr-maintenance` no longer merges or enables auto-merge (Archon fork, `upstream-sync-0.10`, and `~/.archon/workflows`). The cron is the one place that merges.
 

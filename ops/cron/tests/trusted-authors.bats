@@ -610,10 +610,14 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
 factory_pr() { # factory_pr <check-state or none> <body> [mergeState]
     scoped_pr "$1" "${3:-}"
     GH_PR_LIST=$(jq -c '.[0].author.login = "app/alex-siri-ltd-factory" | .[0].headRefName = "archon/task-archon-ship-block-1"' <<<"$GH_PR_LIST")
-    GH_PR_VIEW=$(jq -c --arg b "$2" '.body = $b | .closingIssuesReferences = []' <<<"$GH_PR_VIEW")
+    GH_PR_VIEW=$(jq -c --arg b "$2" '.body = $b | .closingIssuesReferences = [] | .createdAt = "2026-01-01T00:00:00Z"' <<<"$GH_PR_VIEW")
 }
-launched_for() { # launched_for <issue>: the archon run on factory_pr's branch was started for it
-    export ARCHON_ALL_RUNS='{"runs": [{"working_path": "/w/worktrees/archon/task-archon-ship-block-1", "user_message": "fix #'"$1"'"}, {"working_path": "/w/worktrees/archon/task-archon-ship-block-12", "user_message": "fix #9"}]}'
+factory_run() { # factory_run <message> [codebase] [completed_at]: one archon run on factory_pr's branch
+    printf '{"codebase_name": "%s", "working_path": "/w/proj/worktrees/archon/task-archon-ship-block-1", "started_at": "2025-12-31T00:00:00.000Z", "completed_at": "%s", "user_message": "%s"}' \
+        "${2:-alexsiri7/proj}" "${3:-2026-01-02T00:00:00.000Z}" "$1"
+}
+launched_for() { # launched_for <issue>: the archon run that opened factory_pr was started for it
+    export ARCHON_ALL_RUNS='{"runs": ['"$(factory_run "fix #$1")"', {"codebase_name": "alexsiri7/proj", "working_path": "/w/proj/worktrees/archon/task-archon-ship-block-12", "started_at": "2025-12-31T00:00:00.000Z", "completed_at": null, "user_message": "fix #9"}]}'
 }
 issue_events() { # issue_events <issue> <event label actor>...
     local n="$1"; shift
@@ -656,6 +660,39 @@ issue_events() { # issue_events <issue> <event label actor>...
     export ARCHON_ALL_RUNS='not json'
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [[ "$output" == *"not merging: could not read archon's run records for factory PR #700"* ]]
+    ! gh_called '^pr merge'
+}
+
+@test "scope: a factory PR on another run's branch name is held, not judged by that run's issue" {
+    issue_events 44 'labeled archon:auto-approved alexsiri7' 'labeled archon:approved alexsiri7'
+    # The run on the branch ended before the PR opened: the name was reused.
+    for run in "$(factory_run 'fix #44' alexsiri7/proj 2025-12-31T12:00:00.000Z)" \
+               "$(factory_run 'fix #44' alexsiri7/other)"; do
+        : > "$STUB_GH_ARGV"
+        factory_pr none 'Add scraper'
+        export ARCHON_ALL_RUNS='{"runs": ['"$run"']}'
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        [[ "$output" == *"not merging: could not establish the source issue of factory PR #700"* ]]
+        ! gh_called '^pr merge'
+        ! gh_called 'add-label archon:source-vetted'
+    done
+}
+
+@test "scope: a factory PR whose run names no issue is judged by its links, and merges" {
+    factory_pr none 'Add scraper'
+    export ARCHON_ALL_RUNS='{"runs": ['"$(factory_run 'Audit requirements-to-code traceability')"']}'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    ! gh_called 'add-label needs-owner-review'
+}
+
+@test "scope: a draft factory PR from an owner-approved issue is marked vetted" {
+    factory_pr none 'Add scraper' BLOCKED
+    GH_PR_LIST=$(jq -c '.[0].isDraft = true' <<<"$GH_PR_LIST")
+    launched_for 44
+    issue_events 44 'labeled archon:auto-approved alexsiri7' 'labeled archon:approved alexsiri7'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --add-label archon:source-vetted$'
     ! gh_called '^pr merge'
 }
 
