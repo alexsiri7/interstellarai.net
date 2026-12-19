@@ -558,12 +558,9 @@ unsafe_change_fresh() {
     for t in $times; do [[ "$t" > "$since" ]] && since="$t"; done
   done
   [ -n "$since" ] || { echo ok; return; }
-  # The newest run of each check of that name speaks for it (lib/check-runs.sh):
-  # a re-run leaves the stale run in the rollup.
-  if ! stale=$(printf '%s' "$view" | jq -r --arg c "$UNSAFE_CHANGE_CHECK" --arg since "$since" '
-        [.statusCheckRollup[]? | select((.name // .context) == $c)]
-        | group_by([.workflowName // "", .name // .context // ""])
-        | map(max_by([(.conclusion // .state // "") == "", .startedAt // ""]))[]
+  if ! stale=$(printf '%s' "$view" | jq -r --arg c "$UNSAFE_CHANGE_CHECK" --arg since "$since" "$_NEWEST_CHECK_RUNS_JQ"'
+        newest_check_runs[]
+        | select((.name // .context) == $c)
         | select((.startedAt // "") <= $since)
         | "\(((.detailsUrl // .targetUrl // "") | capture("/actions/runs/(?<id>[0-9]+)/").id) // "-") \(.startedAt // "-")"' 2>/dev/null); then
     echo "hold could not parse the checks of PR #$pr"; return
