@@ -10,6 +10,7 @@
 #   trust_issue_ok "<author login>"                 # issue author trusted?
 #   trust_pr_level "<author login>" "<isCrossRepository>"   # full|merge|none
 #   trust_is_dependabot "<author login>"            # dependabot's PR?
+#   trust_is_factory_author "<author login>"        # a factory run's PR?
 #   trust_filter_issues <project> <<<"$issues_json" # trusted issues only
 #   trust_filter_prs <project> full|merge <<<"$prs_json"
 #   trust_comments_ok <project> issue|pr <number>   # no untrusted commenter?
@@ -26,6 +27,9 @@
 #   TRUSTED_COMMENT_BOTS       comments only, and only when GitHub reports the
 #                              commenter's user type as "Bot" (deploy-preview
 #                              and CI apps that comment on every PR).
+#   TRUSTED_FACTORY_AUTHORS    PRs by these are factory PRs. Their source issue
+#                              comes from archon's run record, not the PR text
+#                              (pr-maintenance's pr_scope_decision).
 # An empty list trusts nobody. Logins compare case-insensitively; gh's `--json
 # author` form `app/<slug>` is the same identity as REST's `<slug>[bot]`.
 #
@@ -45,6 +49,7 @@ _ARCHON_TRUST_SH=1
 : "${TRUSTED_AUTHORS=alexsiri7 alexsiri7-factory alex-siri-ltd-factory[bot]}"
 : "${TRUSTED_ISSUE_BOTS=sentry[bot] github-actions[bot]}"
 : "${TRUSTED_MERGE_ONLY_AUTHORS=dependabot[bot] github-actions[bot]}"
+: "${TRUSTED_FACTORY_AUTHORS=alexsiri7-factory alex-siri-ltd-factory[bot]}"
 : "${TRUSTED_COMMENT_BOTS=cloudflare-workers-and-pages[bot] vercel[bot] railway-app[bot] dependabot[bot] github-actions[bot] netlify[bot] sentry-io[bot]}"
 TRUST_FILE="${ARCHON_CRON_TRUST_FILE:-$HOME/.config/archon-cron/trust.env}"
 if [ -r "$TRUST_FILE" ]; then
@@ -84,6 +89,8 @@ _TRUST_CANON_LOGIN_JQ='
 trust_is_dependabot() {
   [ "$(trust_canon_login "$1")" = "dependabot[bot]" ]
 }
+
+trust_is_factory_author() { _trust_in_list "${1:-}" "$TRUSTED_FACTORY_AUTHORS"; }
 
 # _trust_in_list <login> <space-separated list...> — exact membership; an
 # empty login never matches. Split with read -a, not word splitting, so a
@@ -191,6 +198,10 @@ TRUST_APPROVED_LABEL="${TRUST_APPROVED_LABEL:-archon:approved}"
 # issue only a legacy hold from before screening stopped holding.
 TRUST_SCREENED_LABEL="${TRUST_SCREENED_LABEL:-archon:auto-approved}"
 TRUST_HELD_LABEL="${TRUST_HELD_LABEL:-needs-owner-review}"
+# archon:source-vetted: put on a factory PR by the owner's pr-maintenance once
+# its launch record shows no screened-only source issue; a project's check.py
+# trusts it only when the owner added it.
+TRUST_SOURCE_VETTED_LABEL="${TRUST_SOURCE_VETTED_LABEL:-archon:source-vetted}"
 # shellcheck disable=SC2016  # jq program, not shell
 _TRUST_SOURCE_JQ='
   def bridge_source:

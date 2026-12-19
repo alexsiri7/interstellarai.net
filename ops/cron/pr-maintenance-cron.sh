@@ -43,6 +43,7 @@ source "$SCRIPT_DIR/lib/check-runs.sh"
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 archon_runs_snapshot
 archon_failed_runs_snapshot
+archon_all_runs_snapshot
 # shellcheck source=lib/merged-reviews.sh
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/trust.sh
@@ -535,15 +536,52 @@ list_prs() {
 UNSAFE_CHANGE_CHECK="${UNSAFE_CHANGE_CHECK:-unsafe-change}"
 UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
-# pr_scope_decision <number> <view-json> — prints ok, wait or hold <why>.
-# ok: the PR closes no screened-only issue, or its unsafe-change check passed.
-# wait: the check is still running. hold: the check failed, or the repo has no
-# unsafe-change policy, or anything here could not be read or parsed. Every
-# step fails closed: this decision is what keeps a PR built from a screened
-# public issue from merging something on the denylist. JSON goes to jq through
-# printf pipes, never here-strings, which need a temp file on a full disk.
+# factory_source_issues <headRefName> — the issues a factory PR was built for:
+# every "#N" in the launch message of the archon runs whose worktree is its
+# branch. That message is the launcher's argument ("fix #N"), in archon's own
+# DB, so the run's GitHub identity cannot write it the way it writes the PR
+# body. Prints nothing when the runs name no issue (an audit, a sweep).
+# Exit 1 when no run holds the branch, 2 when the run listing failed.
+factory_source_issues() {
+  local msgs
+  msgs=$(archon_branch_launch_messages "$1") || return
+  printf '%s\n' "$msgs" | grep -oE '#[0-9]+' | tr -d '#' | sort -un || true
+}
+
+# issue_screened_only <number> — prints true when only automated screening
+# vetted the issue, false otherwise; exit 1 when its events cannot be read.
+# Judged from label events, not current labels: the factory's GitHub App holds
+# issues: write, so a run could add archon:approved to its own issue or take
+# archon:auto-approved off, but every event keeps its actor. Screened-only:
+# ever labelled $TRUST_SCREENED_LABEL, and the newest $TRUST_APPROVED_LABEL
+# event is not the owner adding it. Events come oldest first.
+issue_screened_only() {
+  local events
+  events=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/events" \
+    --jq '.[] | select(.event == "labeled" or .event == "unlabeled") | [.event, .label.name, .actor.login] | @tsv' 2>/dev/null) || return 1
+  printf '%s\n' "$events" | awk -F'\t' -v s="$TRUST_SCREENED_LABEL" -v a="$TRUST_APPROVED_LABEL" -v o="$(trust_canon_login "$TRUST_OWNER")" '
+    $2 == s && $1 == "labeled" { screened = 1 }
+    $2 == a { approved = ($1 == "labeled" && tolower($3) == o) }
+    END { print (screened && !approved) ? "true" : "false" }'
+}
+
+# pr_scope_decision <number> <view-json> [<author> <headRefName>] — prints ok,
+# wait or hold <why>.
+# ok: the PR comes from no screened-only issue, or its unsafe-change check
+# passed. wait: the check is still running. hold: the check failed, or the repo
+# has no unsafe-change policy, or anything here could not be read or parsed.
+# Every step fails closed: this decision is what keeps a PR built from a
+# screened public issue from merging something on the denylist. JSON goes to jq
+# through printf pipes, never here-strings, which need a temp file on a full
+# disk.
+# The issues judged are those the PR closes, plus, for a factory PR (author on
+# TRUSTED_FACTORY_AUTHORS), the issues its archon run was launched for
+# (factory_source_issues), judged by their label events (issue_screened_only):
+# the run writes the PR's body and holds issues: write, so neither its links
+# nor its issue's current labels can decide alone. A factory PR whose run
+# cannot be found is held. Anyone else's PR is judged as before.
 pr_scope_decision() {
-  local pr="$1" view="$2" refs body issues n flag screened="" state
+  local pr="$1" view="$2" author="${3:-}" head="${4:-}" refs body issues src n flag screened="" state rc=0
   if ! refs=$(printf '%s' "$view" | jq -er '[.closingIssuesReferences[]?.number] | map(tostring) | join(" ")' 2>/dev/null); then
     echo "hold could not parse PR #$pr"; return
   fi
@@ -553,18 +591,36 @@ pr_scope_decision() {
   issues=$(printf '%s\n%s\n' "$refs" \
              "$(printf '%s' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$' | tr '\n' ' ')" \
            | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true)
-  for n in $issues; do
-    if ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
-         | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" \
-             '[.labels[].name] | (index($s) != null and index($o) == null)' 2>/dev/null); then
-      echo "hold could not read linked issue #$n"; return
-    fi
-    case "$flag" in   # jq -e would fail on a literal false; validate here
-      true) screened="$screened #$n" ;;
-      false) ;;
-      *) echo "hold could not read linked issue #$n"; return ;;
+  if trust_is_factory_author "$author"; then
+    src=$(factory_source_issues "$head") || rc=$?
+    case "$rc" in
+      1) echo "hold could not establish the source issue of factory PR #$pr (no archon run holds $head)"; return ;;
+      0) ;;
+      *) echo "hold could not read archon's run records for factory PR #$pr"; return ;;
     esac
-  done
+    issues=$(printf '%s\n%s\n' "$issues" "$src" | grep -E '^[0-9]+$' | sort -un || true)
+    for n in $issues; do
+      flag=$(issue_screened_only "$n") || { echo "hold could not read linked issue #$n"; return; }
+      case "$flag" in
+        true) screened="$screened #$n" ;;
+        false) ;;
+        *) echo "hold could not read linked issue #$n"; return ;;
+      esac
+    done
+  else
+    for n in $issues; do
+      if ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
+           | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" \
+               '[.labels[].name] | (index($s) != null and index($o) == null)' 2>/dev/null); then
+        echo "hold could not read linked issue #$n"; return
+      fi
+      case "$flag" in   # jq -e would fail on a literal false; validate here
+        true) screened="$screened #$n" ;;
+        false) ;;
+        *) echo "hold could not read linked issue #$n"; return ;;
+      esac
+    done
+  fi
   [ -n "$screened" ] || { echo ok; return; }
   # Every rollup entry of that name must pass: another workflow can publish a
   # job called unsafe-change too.
@@ -578,13 +634,13 @@ pr_scope_decision() {
   fi
   case "$state" in
     SUCCESS) echo ok ;;
-    FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (closes screened issue${screened})" ;;
+    FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
       if gh api "repos/alexsiri7/$PROJECT/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
         echo wait
       else
-        echo "hold no $UNSAFE_CHANGE_POLICY in this repo (closes screened issue${screened})"
+        echo "hold no $UNSAFE_CHANGE_POLICY in this repo (screened issue${screened})"
       fi ;;
   esac
 }
@@ -691,6 +747,8 @@ for PROJECT in "${PROJECTS[@]}"; do
   ensure_hold_label "$PROJECT"
   gh label create "$TRUST_HELD_LABEL" --repo "alexsiri7/$PROJECT" \
     --color "d93f0b" --description "Held by the factory for the owner" 2>/dev/null || true
+  gh label create "$TRUST_SOURCE_VETTED_LABEL" --repo "alexsiri7/$PROJECT" \
+    --color "0e8a16" --description "Factory PR whose source issue the owner's pr-maintenance found not screened-only" 2>/dev/null || true
 
   # --- Resume runs parked on CI attention whose PR is now green ---
   # A ship run that saw late red it did not introduce pauses at the CI
@@ -834,6 +892,28 @@ for PROJECT in "${PROJECTS[@]}"; do
     done <<< "$DRAFT_PRS"
   fi
 
+  # --- Publish which factory PRs come from no screened-only issue ---
+  # A project's unsafe-change check.py cannot read archon's run records, so
+  # pr_scope_decision's source issue is published for it as a label the owner
+  # adds (README "Trust model"). Drafts too: a draft whose check fails for want
+  # of the label never turns CLEAN, so Phase 0 would never promote it.
+  UNVETTED=$(list_prs full "((.labels // []) | map(.name) | index(\"$TRUST_SOURCE_VETTED_LABEL\")) == null")
+  while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
+    [ -n "$PR" ] || continue
+    trust_is_factory_author "$AUTHOR" || continue
+    SRC=$(factory_source_issues "$HEAD") || continue
+    VETTED=1
+    for N in $SRC; do
+      [ "$(issue_screened_only "$N")" = false ] || { VETTED=0; break; }
+    done
+    [ "$VETTED" = 1 ] || continue
+    if gh pr edit "$PR" --add-label "$TRUST_SOURCE_VETTED_LABEL" >/dev/null 2>&1; then
+      log "$PROJECT: PR #$PR — its archon run's source issue is not screened-only; labelled $TRUST_SOURCE_VETTED_LABEL"
+    else
+      log "$PROJECT: PR #$PR — could not add $TRUST_SOURCE_VETTED_LABEL, retrying next tick"
+    fi
+  done <<< "$UNVETTED"
+
   # --- Phase 0: Promote CLEAN draft PRs to ready-for-review ---
   # Archon workflows create PRs as drafts by default. When CI is green the
   # draft has nothing left to gate on, but the Phase 1 merge filter skips
@@ -875,7 +955,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       # reviewed at all (#267 R1).
       pr_on_hold "$PR" "$HOLD" && continue
       if SCOPE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
-        SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON")
+        SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD")
         case "$SCOPE" in
           ok|wait) ;;
           *)
@@ -934,7 +1014,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     if [ "$HELD_APPROVED" = 1 ]; then
       PIN=(--match-head-commit "$SHA")
     else
-      SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON")
+      SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD")
     fi
     case "$SCOPE" in
       ok) ;;

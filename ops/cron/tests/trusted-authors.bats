@@ -28,12 +28,13 @@ setup() {
     echo "proj" > "$ARCHON_PROJECTS_FILE"
     # ntfy topic comes from secrets.env; nothing else of it may be sourced.
     printf 'NTFY_TOPIC=test-topic\nPROD_DB_URL=postgres://secret\n' > "$HOME/.config/archon-cron/secrets.env"
-    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS
+    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUSTED_FACTORY_AUTHORS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS
 
     export STUB_GH_ARGV="$T/gh-argv" STUB_ARCHON_ARGV="$T/archon-argv" STUB_CURL_ARGV="$T/curl-argv"
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"; : > "$STUB_CURL_ARGV"
     export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export GH_COMMENTS_DIR="$T/comments"
+    export ARCHON_ALL_RUNS='{"runs": []}'
     mkdir -p "$GH_COMMENTS_DIR"
 
     cat > "$STUB_BIN/gh" <<'STUB'
@@ -53,8 +54,10 @@ fi
 # The unsafe-change policy file on the base branch: present when GH_POLICY is set.
 case "$1 $2" in "api repos/"*"/contents/"*) [ -n "${GH_POLICY:-}" ] && echo ".github/unsafe-change.yml" || exit 1 ;; esac
 if [ "$1 $2" = "api --paginate" ]; then
-  # repos/alexsiri7/proj/{issues|pulls}/<n>/{comments|reviews}: one login per line
-  key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
+  # repos/alexsiri7/proj/{issues|pulls}/<n>/{comments|reviews}: one login per line;
+  # repos/alexsiri7/proj/issues/<n>/events: "<event>\t<label>\t<actor>" lines.
+  case "$3" in */events) [ -n "${GH_EVENTS_FAIL:-}" ] && exit 1 ;; esac
+  key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews|events)$#\1-\2-\3#' <<<"$3")
   cat "$GH_COMMENTS_DIR/$key" 2>/dev/null || true
 fi
 exit 0
@@ -62,7 +65,13 @@ STUB
     cat > "$STUB_BIN/archon" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARCHON_ARGV"
-[ "$1 $2" = "workflow runs" ] && printf '{"runs": []}'
+# Every run (no --status, no --open): $ARCHON_ALL_RUNS; the other listings: none.
+if [ "$1 $2" = "workflow runs" ]; then
+  case " $* " in
+    *" --status "*|*" --open "*) printf '{"runs": []}' ;;
+    *) printf '%s' "$ARCHON_ALL_RUNS" ;;
+  esac
+fi
 exit 0
 STUB
     cat > "$STUB_BIN/curl" <<'STUB'
@@ -125,6 +134,16 @@ load_trust() {
     # A missing isCrossRepository fails closed.
     [ "$(trust_pr_level alexsiri7 '')" = none ]
     [ "$(trust_pr_level alexsiri7 null)" = none ]
+}
+
+@test "lib: factory PRs are the factory identities' only, under either spelling of the App" {
+    load_trust
+    trust_is_factory_author alexsiri7-factory
+    trust_is_factory_author app/alex-siri-ltd-factory
+    trust_is_factory_author 'alex-siri-ltd-factory[bot]'
+    ! trust_is_factory_author alexsiri7
+    ! trust_is_factory_author app/dependabot
+    ! trust_is_factory_author ''
 }
 
 @test "lib: a missing author or isCrossRepository in a listing fails closed" {
@@ -582,6 +601,96 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     run "$CRON_DIR/pr-maintenance-cron.sh"
     ! gh_called '^pr merge'
     ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+}
+
+# A factory PR (author on TRUSTED_FACTORY_AUTHORS) is judged by the issue its
+# archon run was launched for, whatever its body links, and by who labelled
+# that issue (its label events), not by its current labels.
+
+factory_pr() { # factory_pr <check-state or none> <body> [mergeState]
+    scoped_pr "$1" "${3:-}"
+    GH_PR_LIST=$(jq -c '.[0].author.login = "app/alex-siri-ltd-factory" | .[0].headRefName = "archon/task-archon-ship-block-1"' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c --arg b "$2" '.body = $b | .closingIssuesReferences = []' <<<"$GH_PR_VIEW")
+}
+launched_for() { # launched_for <issue>: the archon run on factory_pr's branch was started for it
+    export ARCHON_ALL_RUNS='{"runs": [{"working_path": "/w/worktrees/archon/task-archon-ship-block-1", "user_message": "fix #'"$1"'"}, {"working_path": "/w/worktrees/archon/task-archon-ship-block-12", "user_message": "fix #9"}]}'
+}
+issue_events() { # issue_events <issue> <event label actor>...
+    local n="$1"; shift
+    printf '%s\n' "$@" | tr ' ' '\t' > "$GH_COMMENTS_DIR/issues-$n-events"
+}
+
+@test "scope: a factory PR from a screened issue needs unsafe-change though its body links nothing" {
+    factory_pr FAILURE 'Add scraper'
+    launched_for 44
+    issue_events 44 'labeled archon:auto-approved alexsiri7'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — not merging: unsafe-change check failed (screened issue #44)"* ]]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+    ! gh_called 'add-label archon:source-vetted'
+    : > "$STUB_GH_ARGV"
+    factory_pr SUCCESS 'Add scraper'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+}
+
+@test "scope: a factory PR from a screened issue with only Refs #N in its body waits for unsafe-change" {
+    factory_pr none 'Refs #44'
+    launched_for 44
+    issue_events 44 'labeled archon:auto-approved alexsiri7'
+    GH_POLICY=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — waiting for the unsafe-change check"* ]]
+    ! gh_called '^pr merge'
+}
+
+@test "scope: a factory PR whose source issue cannot be established is held" {
+    factory_pr none 'Closes #45'
+    echo '["bug"]' > "$GH_COMMENTS_DIR/issue-labels-45"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not establish the source issue of factory PR #700"* ]]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+    ! gh_called 'add-label archon:source-vetted'
+    : > "$STUB_GH_ARGV"
+    export ARCHON_ALL_RUNS='not json'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not read archon's run records for factory PR #700"* ]]
+    ! gh_called '^pr merge'
+}
+
+@test "scope: a factory PR from an owner-approved issue merges as before, and is marked vetted" {
+    factory_pr none 'Add scraper'
+    launched_for 44
+    issue_events 44 'labeled archon:auto-approved alexsiri7' 'labeled archon:approved alexsiri7'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    gh_called '^pr edit 700 --add-label archon:source-vetted$'
+}
+
+@test "scope: archon:approved added by the factory's own identity does not count" {
+    factory_pr FAILURE 'Add scraper'
+    launched_for 44
+    issue_events 44 'labeled archon:auto-approved alexsiri7' 'labeled archon:approved alex-siri-ltd-factory[bot]'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+    ! gh_called 'add-label archon:source-vetted'
+    # Nor does taking the owner's approval back off and on again as the App.
+    : > "$STUB_GH_ARGV"
+    issue_events 44 'labeled archon:auto-approved alexsiri7' 'labeled archon:approved alexsiri7' \
+        'unlabeled archon:approved alex-siri-ltd-factory[bot]' 'labeled archon:approved alex-siri-ltd-factory[bot]'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge'
+}
+
+@test "scope: a factory PR whose source issue's events cannot be read is held" {
+    factory_pr none 'Add scraper'
+    launched_for 44
+    GH_EVENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not read linked issue #44"* ]]
+    ! gh_called '^pr merge'
+    ! gh_called 'add-label archon:source-vetted'
 }
 
 # ── fail-closed edges (a full disk, a broken tool) ───────────────────────────

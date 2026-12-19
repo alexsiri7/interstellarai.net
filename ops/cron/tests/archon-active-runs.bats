@@ -508,3 +508,19 @@ FAILED_SHIP_RUN='{"runs": [{"id": "run-329", "workflow_name": "archon-ship", "st
     ! archon_failed_runs_known
     ! archon_branch_failed_run archon/task-archon-ship-17
 }
+
+@test "all-runs snapshot: a branch's launch messages, none, or an unreadable listing" {
+    ARCHON_ALL_RUNS_SNAPSHOT="$T/snapshot.all"
+    export STUB_PAYLOAD='{"runs": [
+      {"status": "completed", "working_path": "/w/worktrees/archon/task-archon-ship-1", "user_message": "fix #44"},
+      {"status": "running", "working_path": "/w/worktrees/archon/task-archon-ship-12", "user_message": "fix #9"}]}'
+    archon_all_runs_snapshot
+    [[ " $(cat "$STUB_ARGV") " != *" --status "* ]]
+    [ "$(archon_branch_launch_messages archon/task-archon-ship-1)" = "fix #44" ]
+    run archon_branch_launch_messages archon/task-archon-ship-2
+    [ "$status" -eq 1 ]
+    export STUB_PAYLOAD='not json'
+    archon_all_runs_snapshot 2>/dev/null
+    run archon_branch_launch_messages archon/task-archon-ship-1
+    [ "$status" -eq 2 ]
+}
