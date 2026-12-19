@@ -1556,11 +1556,13 @@ owner_secret=0
 # issue that could not be read carries no labels or title (view_ok=0 above),
 # so security_finding is false for it and it falls through to the ordinary
 # fallback below — the pre-existing "any gh failure parks" promise still
-# holds for it.
-risk_gate="" risk_missing="" risk_text="$verdict_block" risk_report="" risk_report_path=""
+# holds for it. The parts are read past the verdict's fixed prefix
+# (verdict_reason): "blocked on Impact:" would otherwise hide the Impact part
+# (vlc-subtitle-sync#17, #458).
+risk_gate="" risk_missing="" risk_text=$(verdict_reason "$verdict_block") risk_report="" risk_report_path=""
 if lachesis_pickup_enabled && [ "$health_filed" = 0 ] \
     && security_finding "$issue_labels" "$title"; then
-  risk_missing=$(risk_framing_missing "$verdict_block")
+  risk_missing=$(risk_framing_missing "$risk_text")
   if [ -n "$risk_missing" ] && risk_report_path=$(run_report) \
       && risk_report=$(report_handoff "$risk_report_path") && [ -n "$risk_report" ] \
       && [ -z "$(risk_framing_missing "$risk_report")" ]; then

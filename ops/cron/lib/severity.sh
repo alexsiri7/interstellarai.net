@@ -41,6 +41,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # fix the flaky test"), so each is admitted only at a clause end or before a
 # pronoun/"access": a bare object noun after them ("the flaky test", "the merge
 # rights") does not count as the secret (#305 R9).
+# A keystore or signing key the run is blocked on counts when the verdict says
+# the owner holds or must supply it, even past one clause break ("blocked on the
+# release keystore file. Only the owner holds it.", "(owner-held)", "must be
+# added by the owner"), or names it the owner's ("the owner's release keystore"),
+# or the run lacks access to it. Merely naming the owner does not count: "blocked
+# on the keystore. No secret is decoded and the owner need do nothing" waits on
+# no secret (#458). The bare "owner holds/owns/controls/keeps" phrasing needs an
+# object or adverb before the clause end or pronoun ("owner holds it.", "owner
+# keeps offline;"), or none at all only when the verdict truly ends there with
+# nothing more to read ("...which the owner holds" at end of input); the verb
+# followed immediately by a clause break with more verdict after it does not
+# count, so a disclaiming verdict that goes on to merely mention the owner
+# ("the fork the owner controls.", "No owner-held secret is involved") does not
+# count either (#458 R3).
 _SEVERITY_OWNER_ACT='(set|setting|add|adding|rotate|rotating|repair|repairing|replace|replacing|renew|renewing|regenerate|regenerating|reissue|reissuing|reset|resetting|provision|provisioning|configure|configuring|update|updating|grant|granting|obtain|obtaining|provide|providing|create|creating)'
 # The modal before the owner action, including the passive "has to be
 # rotated"/"needs to be set" (issue #305's own wording) alongside the bare
@@ -56,6 +70,15 @@ _severity_owner_held() {
   printf '%s\n' "$act( $w){0,6} ($1)" "$bad( $w){0,2} ($1)" \
     "($1),?( $w){0,6} ($bad|$modal (be )?$act(e?d)?|$_SEVERITY_OWNER_ONLY)"
 }
+_severity_owner_keystore() {
+  local w=$_SEVERITY_WORD key='(keystores?|signing keys?)' who='(owner|maintainer)'
+  local end='($|[.;:!?)]| (it|them|access))'
+  local bare_verb_end="(\$| ${w}[.;:!?)]| (it|them|access))"
+  local held="$_SEVERITY_OWNER_ONLY|only on (the )?$who.?s|${who}[- ]held$end|$who (holds?|owns?|controls?|keeps?)$bare_verb_end|$who $_SEVERITY_OWNER_MODAL (be )?($_SEVERITY_OWNER_ACT|upload|supply)|be (${_SEVERITY_OWNER_ACT}(e?d)?|uploaded|supplied) by (the )?$who"
+  printf '%s\n' "blocked on( $w){0,4} ${key}( $w){0,3}[,.;:]?( $w){0,10} \\(?($held)" \
+    "blocked on (the )?$who.?s( $w){0,3} ${key}([,.;:!?)]|\$)" \
+    "blocked on access to( $w){0,3} ${key}([,.;:!?)]|\$)"
+}
 # Where an owner-held secret lives, reused by lib/settle-ship-outcome.sh (#305
 # R2) to find the variable name next to it when the sentence that names the
 # owner action does not also name the variable.
@@ -65,7 +88,9 @@ mapfile -t SEVERITY_SECRET_WORDS < <(
   printf '%s\n' \
     'rotat(e|es|ed|ing|ion) (of )?(the |a |an |all )?([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' \
     'secret rotation' \
-    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)' 'keystore' 'signing key'
+    'leaked ([a-z_-]+ )?(secrets?|keys?|tokens?|credentials?|passwords?)'
+  _severity_owner_held '(keystores?|signing keys?)'
+  _severity_owner_keystore
   _severity_owner_held "$SEVERITY_SECRET_LOCATION_RE"
   _severity_owner_held 'secrets? (access|store|manager)'
   _severity_owner_held 'third[- ]party (accounts?|credentials?|api keys?|keys?|tokens?|secrets?)'
@@ -137,8 +162,10 @@ SEVERITY_TIER3_WORDS=(
   'billing' 'payments?' 'invoices?' 'refunds?' 'stripe' 'paypal' 'pricing'
   'subscriptions?' 'in-app purchases?' 'credit cards?'
   '(delete|close|cancel|transfer) (the |an |a |my |user )?accounts?'
-  # secret rotation, owner-held secrets
-  "${SEVERITY_SECRET_WORDS[@]}" 'revok(e|es|ed|ing)'
+  # secret rotation, owner-held secrets; a bare keystore or signing key still
+  # raises the tier, though it counts as owner-held above only beside an owner
+  # action or an incident ("no secret is decoded" from the keystore, #458)
+  "${SEVERITY_SECRET_WORDS[@]}" 'revok(e|es|ed|ing)' 'keystore' 'signing key'
   # store publishing
   'play store' 'google play' 'app store' 'testflight' 'store listing' 'production track'
 )
