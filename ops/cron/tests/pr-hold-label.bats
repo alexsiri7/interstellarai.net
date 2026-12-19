@@ -11,6 +11,7 @@
 # gh stub answers `pr list` with $GH_PR_LIST (applying the script's own --jq
 # filter), `pr view --json state` with MERGED for the numbers in
 # $GH_MERGED_PRS and OPEN otherwise, any other `pr view` with $GH_PR_VIEW,
+# `pr diff` with the file list $GH_PR_DIFF,
 # fails `pr merge --auto` when
 # $GH_MERGE_AUTO_FAILS is set, and records every invocation. The archon stub
 # lists $ARCHON_RUNNING_RUNS as the running runs, fails the paused listing when
@@ -81,6 +82,7 @@ if [ "$1 $2" = "pr view" ]; then
     *) printf '%s' "$GH_PR_VIEW" ;;
   esac
 fi
+[ "$1 $2" = "pr diff" ] && printf '%s\n' "${GH_PR_DIFF:-}"
 # Linked issues (pr-maintenance's scope gate): owner issues, no labels.
 [ "$1 $2" = "issue view" ] && printf '{"labels":[]}'
 exit 0
@@ -317,6 +319,40 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     [[ "$output" == *"proj: PR #301 is a CLEAN archon-ship PR"* ]]
     [[ "$output" == *"1 ship-merging, 1 fired"* ]]
     review_fired 300
+}
+
+# Under ARCHON_RUN_AS=archon the cron's `archon` is lib/archon-shim/archon,
+# which execs `sudo -n -u archon <wrapper> <argv>`; this sudo hands that argv
+# to the archon stub. ARCHON_QUOTA_OVERRIDE keeps the shim's quota routing out.
+archon_mode() {
+    printf '#!/usr/bin/env bash\nshift 4\nexec "%s/archon" "$@"\n' "$STUB_BIN" > "$STUB_BIN/sudo"
+    chmod +x "$STUB_BIN/sudo"
+    export ARCHON_RUN_AS=archon ARCHON_QUOTA_OVERRIDE=1 ARCHON_RUNAS_PROTECTED_REPOS=proj
+}
+
+@test "review: a CLEAN archon-ship PR pr-maintenance will not merge is reviewed once at each head (#464)" {
+    archon_mode
+    export GH_PR_DIFF="ops/cron/pr-review-cron.sh"
+    # 301 was already reviewed at its current head; 300's head (a rebase) was not.
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo abc301 > "$HOME/.archon/state/pr-review/proj-301-reviewed.sha"
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1), $(pr 301 false CLEAN '[]' archon/task-archon-ship-2)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 ship-merging, 1 fired"* ]]
+    review_fired 300
+    run ! grep -q 'review PR #301' "$STUB_ARCHON_ARGV"
+    gh_called '^pr diff 300 --repo alexsiri7/proj --name-only$'
+}
+
+@test "review: under archon, a CLEAN archon-ship PR pr-maintenance will merge is still skipped (#71)" {
+    archon_mode
+    export GH_PR_DIFF="src/pages/index.astro"
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 ship-merging, 0 fired"* ]]
+    run ! grep -q 'workflow run archon-review' "$STUB_ARCHON_ARGV"
 }
 
 @test "review: archon-ship PRs not yet CLEAN, and CLEAN PRs on other heads, are still reviewed" {

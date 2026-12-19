@@ -150,7 +150,9 @@ process_project() {
   # Fourth column: "true" for a CLEAN archon-ship PR. The ship run reviewed it
   # itself before flipping it ready, and pr-maintenance merges it on its next
   # tick: a review fired now only races that merge. A head pushed after a
-  # review correction (corrected_since) is reviewed like any other.
+  # review correction (corrected_since) is reviewed like any other, and so is
+  # one pr-maintenance will not merge (runas_merge_blocked): it waits for the
+  # owner, and a head no ship run reviewed (a rebase) would otherwise never be.
   # Fifth column: the PR's head branch, which the review's worktree is cut
   # from. Git branch names cannot contain spaces.
   local rows
@@ -175,9 +177,14 @@ process_project() {
     fi
 
     if [ "${ship_clean:-false}" = "true" ] && ! corrected_since "$project" "$pr_num" "$sha"; then
-      ship_merging=$((ship_merging + 1))
-      log "$project: PR #$pr_num is a CLEAN archon-ship PR, reviewed by its run and about to merge — skipping"
-      continue
+      local merge_hold
+      if merge_hold=$(runas_merge_blocked "$project" "$pr_num"); then
+        log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold) — reviewing it at this head"
+      else
+        ship_merging=$((ship_merging + 1))
+        log "$project: PR #$pr_num is a CLEAN archon-ship PR, reviewed by its run and about to merge — skipping"
+        continue
+      fi
     fi
 
     local pidfile="$STATE_DIR/${project}-${pr_num}.pid"
