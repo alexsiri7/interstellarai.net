@@ -144,7 +144,7 @@ process_project() {
   prs_json=$(trust_filter_prs "$project" full <<<"$all_json")
   n_trusted=$(echo "$prs_json" | jq '[.[] | select(.isDraft == false)] | length' 2>/dev/null || echo 0)
 
-  local reviewed=0 skipped_running=0 fired=0 in_flight=0 held=0 untrusted_comments=0 ship_merging=0
+  local reviewed=0 skipped_running=0 fired=0 in_flight=0 held=0 untrusted_comments=0 ship_merging=0 merge_status_unknown=0
 
   # Third column: "true" when the PR carries the `hold` label (see
   # pr-maintenance-cron.sh) or needs-owner-review (the trust gate parked it)
@@ -184,6 +184,21 @@ process_project() {
     if [ "${ship_clean:-false}" = "true" ] && ! corrected_since "$project" "$pr_num" "$sha"; then
       local merge_hold report
       if merge_hold=$(runas_merge_blocked "$project" "$pr_num"); then
+        # runas_merge_blocked fails closed on a read error ("cannot list the
+        # files..."), which is right for its original caller (may I merge?)
+        # but wrong evidence for this one (will pr-maintenance *not* merge it,
+        # so should I review it now?): pr-maintenance-cron.sh's own Phase 1
+        # read of the same files can succeed on its next tick and merge this
+        # PR unattended while a review fired on this transient failure is
+        # still running (#464 R2). Treat it as "don't know" and wait rather
+        # than firing.
+        case "$merge_hold" in
+          "cannot list the files"*)
+            merge_status_unknown=$((merge_status_unknown + 1))
+            log "$project: PR #$pr_num is a CLEAN archon-ship PR — could not tell whether pr-maintenance will merge it ($merge_hold); not reviewing it blind this tick"
+            continue
+            ;;
+        esac
         if report=$(latest_review_report "$project" "$pr_num") && [ "${report%%$'\t'*}" = "$sha" ]; then
           reviewed=$((reviewed + 1))
           log "$project: PR #$pr_num is a CLEAN archon-ship PR pr-maintenance will not merge ($merge_hold), already reported on at this head — skipping"
@@ -261,7 +276,7 @@ process_project() {
     fi
   done <<< "$rows"
 
-  log "$project: $n_open open, $n_nondraft non-draft, $((n_nondraft - n_trusted)) not-for-archon (untrusted or merge-only author), $untrusted_comments untrusted-comments, $reviewed reviewed-at-this-SHA, $in_flight in-flight, $skipped_running skipped-running, $held on-hold, $ship_merging ship-merging, $fired fired"
+  log "$project: $n_open open, $n_nondraft non-draft, $((n_nondraft - n_trusted)) not-for-archon (untrusted or merge-only author), $untrusted_comments untrusted-comments, $reviewed reviewed-at-this-SHA, $in_flight in-flight, $skipped_running skipped-running, $held on-hold, $ship_merging ship-merging, $fired fired, $merge_status_unknown merge-status-unknown"
 }
 
 # close_merged_reviews runs first: a PR merged by any route since the last tick

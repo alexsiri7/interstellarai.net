@@ -8,6 +8,7 @@
 #   source "$SCRIPT_DIR/lib/trust.sh"
 #   source "$SCRIPT_DIR/lib/review-report.sh"
 #   report_verdict <body>                       # ready, not-ready or unknown
+#   report_reviewed_sha <body>                  # the "Reviewed commit:" line's sha, or ""
 #   latest_review_report <project> <pr>         # "<sha>\t<verdict>\t<url>"
 #   latest_review_report_body <project> <pr> [<head>]  # decoded body
 
@@ -32,6 +33,15 @@ report_verdict() {
   else echo unknown; fi
 }
 
+# report_reviewed_sha <body> — the report's "Reviewed commit:" line, with any
+# markdown/backtick noise after the sha trimmed off. "" when the body names
+# none. Always exits 0 (a caller under pipefail must not trip on a report with
+# no such line).
+report_reviewed_sha() {
+  printf '%s\n' "$1" | grep -iE -m1 '^reviewed commit:' \
+    | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true
+}
+
 # latest_review_report <project> <pr> — print "<reviewed sha>\t<verdict>\t<url>"
 # for the PR's newest trusted review report (by updated_at: the run rewrites
 # one comment each round); the verdict is report_verdict's. Exit 1 when there
@@ -45,8 +55,7 @@ latest_review_report() {
     [ -n "$b64" ] || continue
     trust_comment_author_ok "$login" "$type" || continue
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
-    reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-      | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+    reviewed=$(report_reviewed_sha "$body")
     # "-" for a report naming no commit: read's tab IFS would drop an empty field.
     printf '%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url"
     return 0
@@ -72,8 +81,7 @@ latest_review_report_body() {
     trust_comment_author_ok "$login" "$type" || continue
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
     if [ -n "${3:-}" ]; then
-      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+      reviewed=$(report_reviewed_sha "$body")
       [ "$reviewed" = "$3" ] || return 1
     fi
     printf '%s\n' "$body"

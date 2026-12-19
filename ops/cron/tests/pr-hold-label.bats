@@ -12,7 +12,8 @@
 # filter), `pr view --json state` with MERGED for the numbers in
 # $GH_MERGED_PRS and OPEN otherwise, any other `pr view` with $GH_PR_VIEW,
 # `pr diff` with the file list $GH_PR_DIFF, `api .../issues/<n>/comments` with
-# $GH_COMMENTS_<n> (default none),
+# $GH_COMMENTS_<n> (default none), failing the --name-only listing when
+# $GH_PR_DIFF_FAILS is set,
 # fails `pr merge --auto` when
 # $GH_MERGE_AUTO_FAILS is set, and records every invocation. The archon stub
 # lists $ARCHON_RUNNING_RUNS as the running runs, fails the paused listing when
@@ -45,6 +46,9 @@ setup() {
 
     # Set to make `gh pr merge --auto` fail, so the non---auto fallback runs.
     export GH_MERGE_AUTO_FAILS=""
+
+    # Set to make `gh pr diff --name-only` fail (runas_merge_blocked's read).
+    export GH_PR_DIFF_FAILS=""
 
     # Space-separated PR numbers `gh pr view <n> --json state` reads as MERGED.
     export GH_MERGED_PRS=""
@@ -83,7 +87,12 @@ if [ "$1 $2" = "pr view" ]; then
     *) printf '%s' "$GH_PR_VIEW" ;;
   esac
 fi
-[ "$1 $2" = "pr diff" ] && printf '%s\n' "${GH_PR_DIFF:-}"
+if [ "$1 $2" = "pr diff" ]; then
+  if [ -n "$GH_PR_DIFF_FAILS" ] && [[ " $* " == *" --name-only "* ]]; then
+    exit 1
+  fi
+  printf '%s\n' "${GH_PR_DIFF:-}"
+fi
 if [ "$1" = api ]; then
   case "$*" in
     *"/issues/"*"/comments"*)
@@ -353,6 +362,17 @@ archon_mode() {
     review_fired 300
     run ! grep -q 'review PR #301' "$STUB_ARCHON_ARGV"
     gh_called '^pr diff 300 --repo alexsiri7/proj --name-only$'
+}
+
+@test "review: a CLEAN archon-ship PR whose file list cannot be read is not reviewed blind, so as not to race a merge pr-maintenance will do on its own next, successful read (#464 R2)" {
+    archon_mode
+    export GH_PR_DIFF_FAILS=1
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]' archon/task-archon-ship-1)]"
+    run "$CRON_DIR/pr-review-cron.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR #300 is a CLEAN archon-ship PR — could not tell whether pr-maintenance will merge it (cannot list the files"*"); not reviewing it blind this tick"* ]]
+    [[ "$output" == *"0 ship-merging, 0 fired, 1 merge-status-unknown"* ]]
+    run ! grep -q 'review PR #300' "$STUB_ARCHON_ARGV"
 }
 
 @test "review: a CLEAN archon-ship PR pr-maintenance will not merge is not re-reviewed at a head its report names (#464)" {

@@ -185,6 +185,18 @@ ops_review_host_checks() {
     | .[] | [.kind, .arg, .claim] | map(tostring | gsub("[\u001f\n\r]"; " ")) | join("\u001f")')
 }
 
+# live_review_blocks <pr> <sha> — a fresh archon_review_live_at check, for
+# right before an action (posting a block report, merging) that must not race
+# archon-review's own verdict at the same head. The top-of-loop check (:343)
+# is taken once per PR, before up to two run_review calls that can each run
+# for $OPS_REVIEW_TIMEOUT; pr-review-cron.sh fires every 5 minutes, so a
+# review can go live in that gap. Re-snapshotting here, right before the
+# action, closes it (#464 R1).
+live_review_blocks() {
+  archon_runs_snapshot
+  archon_review_live_at "$REPO" "$PROJECT" "$1" "$2"
+}
+
 # decide <pr> <issue> <decision> <text> — the log line and the Lachesis note.
 decide() {
   local args
@@ -430,6 +442,9 @@ for row in "${ROWS[@]}"; do
     [ -s "$TMP/unverified" ] && UNVERIFIED=" (not verified on the host: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$TMP/unverified"))"
     case "$VERDICT" in
       block)
+        if live_review_blocks "$NUM" "$HEAD_SHA"; then
+          skip "archon-review is live at ${HEAD_SHA:0:10} — waiting for it to finish"; continue
+        fi
         if gh pr comment "$NUM" --repo "$OPS_REPO" --body "$(block_report "$HEAD_SHA" "$VERDICT_JSON")" >/dev/null 2>&1; then
           echo "$HEAD_SHA block" > "$STATE/reviewed-$NUM"
           decide "$NUM" "$NOTE_ON" blocked "review report posted: $SUMMARY"
@@ -449,6 +464,10 @@ for row in "${ROWS[@]}"; do
     esac
     echo "$HEAD_SHA merge" > "$STATE/reviewed-$NUM"
     [ -z "$UNVERIFIED" ] || decide "$NUM" "$NOTE_ON" passed "the second review passed it — $SUMMARY$UNVERIFIED"
+  fi
+
+  if live_review_blocks "$NUM" "$HEAD_SHA"; then
+    skip "archon-review is live at ${HEAD_SHA:0:10} — waiting for it to finish"; continue
   fi
 
   SUBJECT=$(ci_skip_clean_line "$(field '.title // ""')")

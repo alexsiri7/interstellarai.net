@@ -448,6 +448,69 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 1 ]
 }
 
+# archon_live_on_call <n> — a custom archon stub whose "workflow runs
+# --status running" answers no running run on every call except the <n>th
+# across the whole test (a persistent counter file), when it answers one
+# matching archon-review for PR #500 on this script's own checkout. Lets a
+# test put archon-review live for exactly one of ops-pr-review.sh's several
+# archon_runs_snapshot calls in a run (the top-of-loop check, then each
+# pre-action recheck) without any real timing (#464 R1).
+archon_live_on_call() {
+    cat > "$STUB_BIN/archon" <<STUB
+#!/usr/bin/env bash
+printf 'archon %s\n' "\$*" >> "$T/argv"
+if [ "\$1 \$2" = "workflow runs" ]; then
+  case " \$* " in
+    *" --status running "*)
+      c=\$(( \$(cat "$T/archon-running-calls" 2>/dev/null || echo 0) + 1 )); echo "\$c" > "$T/archon-running-calls"
+      if [ "\$c" -eq $1 ]; then
+        printf '{"runs": [{"id": "r1", "workflow_name": "archon-review", "status": "running", "user_message": "review PR #500", "metadata": {"workflow_source": {"origin": "$T/live"}}}], "total": 1}'
+      else
+        printf '{"runs": [], "total": 0}'
+      fi ;;
+    *" --status paused "*) printf '{"runs": [], "total": 0}' ;;
+    *) printf '{"runs": [], "total": 0}' ;;
+  esac
+fi
+exit 0
+STUB
+    chmod +x "$STUB_BIN/archon"
+}
+
+@test "a live archon-review that starts after the top-of-loop check still holds the block report (#464 R1)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge "breaks it"   # a blocking finding makes this a block verdict
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo "$SHA1" > "$HOME/.archon/state/pr-review/interstellarai.net-500-reviewed.sha"
+    archon_live_on_call 2   # live only for the recheck right before the block report
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [[ "$output" == *"archon-review is live at ${SHA1:0:10} — waiting for it to finish"* ]]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+    archon_live_on_call 1000   # not live again: the deferred block now posts
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls 'gh pr comment')" -eq 1 ]
+}
+
+@test "a live archon-review that starts after the top-of-loop check still holds the merge (#464 R1)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    mkdir -p "$HOME/.archon/state/pr-review"
+    echo "$SHA1" > "$HOME/.archon/state/pr-review/interstellarai.net-500-reviewed.sha"
+    archon_live_on_call 2   # live only for the recheck right before the merge
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [[ "$output" == *"archon-review is live at ${SHA1:0:10} — waiting for it to finish"* ]]
+    [ "$(cat "$OPS_REVIEW_STATE/reviewed-500")" = "$SHA1 merge" ]
+    archon_live_on_call 1000   # not live again: the deferred merge now runs, no second review
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+}
+
 @test "a refused approval stops further merges until it passes" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     mark 501 "$SHA2"; pr 501 "$SHA2"
