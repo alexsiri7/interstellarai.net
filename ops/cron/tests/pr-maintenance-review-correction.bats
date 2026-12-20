@@ -39,6 +39,7 @@ setup() {
     export ARCHON_PAUSED_RUNS='{"runs": [], "total": 0}'
     export ARCHON_CANCELLED_RUNS='{"runs": [], "total": 0}'
     export ARCHON_FAILED_RUNS='{"runs": [], "total": 0}'
+    export ARCHON_COMPLETED_RUNS='{"runs": [], "total": 0}'
 
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -61,6 +62,7 @@ if [ "$1 $2" = "workflow runs" ]; then
     *" --status paused "*) printf '%s' "$ARCHON_PAUSED_RUNS" ;;
     *" --status cancelled "*) printf '%s' "$ARCHON_CANCELLED_RUNS" ;;
     *" --status failed "*) printf '%s' "$ARCHON_FAILED_RUNS" ;;
+    *" --status completed "*) printf '%s' "$ARCHON_COMPLETED_RUNS" ;;
     *) printf '{"runs": [], "total": 0}' ;;
   esac
 fi
@@ -314,6 +316,8 @@ ended_run() { # ended_run <id> <status> <number> [<started_at>] — one archon-a
     export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
     correct 600 aaaaaaa1
     tick
+    sleep 1
+    ARCHON_COMPLETED_RUNS=$(ended_run run-ok completed 600)
     tick
     tick
     [ "$(launches)" -eq 1 ]
