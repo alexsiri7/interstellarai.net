@@ -226,6 +226,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 1 ]
     [ "$(calls 'gh pr merge')" -eq 0 ]
     [ "$(calls 'gh pr comment')" -eq 1 ]
+    [ "$(head -n 1 "$T/comments")" = "# Ops review (ops-pr-review.sh, owner's account)" ]
     grep -qF '<!-- archon-review-report -->' "$T/comments"
     grep -qF "Reviewed commit: \`$SHA1\`" "$T/comments"
     grep -qx 'Verdict: not ready' "$T/comments"
