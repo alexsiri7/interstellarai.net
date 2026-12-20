@@ -72,7 +72,9 @@ HOLD_LABEL="hold"
 # One marker per project and PR holding the "<headRefOid> <mergeStateStatus>"
 # Phase 2 last launched archon-pr-maintenance for, one
 # (<project>-<PR>.corrected) holding the head SHA it last launched a review
-# correction for, one (<project>-<PR>.rebase-requested) holding the head SHA
+# correction for (its mtime dates that launch), one
+# (<project>-<PR>.correction-retries: "<sha> <n>") counting the relaunches of
+# that correction at that head, one (<project>-<PR>.rebase-requested) holding the head SHA
 # Phase 1b last asked dependabot to rebase, one (<project>-<PR>.review-retries) counting the
 # review-stage retries of the failed run that left the PR and one
 # (<project>-<PR>.review-infra-retries) its review-infra retries, one
@@ -92,6 +94,9 @@ REVIEW_RETRY_MAX="${REVIEW_RETRY_MAX:-2}"
 # lib/archon-active-runs.sh's review-infra), counted apart so a recurring
 # infrastructure bug never spends the review retries (#331).
 REVIEW_INFRA_RETRY_MAX="${REVIEW_INFRA_RETRY_MAX:-2}"
+# How many times a review correction whose run was cancelled or failed is
+# launched again at a head that did not move.
+CORRECTION_RETRY_MAX="${CORRECTION_RETRY_MAX:-2}"
 # A failed run's PR parked at one head this long, and not reviewed ready at it,
 # is closed and its issue released for a fresh run. The grace leaves a run
 # that just failed to the operator to resume first.
@@ -146,11 +151,46 @@ maintenance_launched_for() {
 # correction_launched_for <number> <headRefOid> — true (with a log line) when
 # Phase 2 already launched a review correction for this PR at this head. Kept
 # apart from the .launched marker, which a merge-state change re-arms: a
-# correction is due once per head, whatever the base does meanwhile.
+# correction is due once per head, whatever the base does meanwhile. A
+# correction whose run since that launch ended cancelled or failed did no work
+# (any push moves the head), so it is due again, CORRECTION_RETRY_MAX times per
+# head (#472). One that completed is never relaunched: it may have answered the
+# report in a comment instead of pushing.
 correction_launched_for() {
-  local marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.corrected"
+  local marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.corrected" since hit n
   [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
+  ended_runs_once
+  since=$(stat -c %Y "$marker" 2>/dev/null) || since=$(date +%s)
+  if archon_ended_runs_known \
+    && hit=$(archon_ended_run_since archon-assist "$(correction_prompt_prefix "$1")" "$since"); then
+    n=$(correction_retries "$1" "$2")
+    if [ "$n" -lt "$CORRECTION_RETRY_MAX" ]; then
+      log "$PROJECT: PR #$1's review correction at ${2:0:7} ended ${hit#* } (run ${hit%% *}) without a new head — launching it again ($((n + 1))/$CORRECTION_RETRY_MAX)"
+      return 1
+    fi
+    log "$PROJECT: PR #$1's review correction at ${2:0:7} ended ${hit#* } (run ${hit%% *}) without a new head, out of correction retries ($n/$CORRECTION_RETRY_MAX) — waiting for a new head"
+    return 0
+  fi
+  archon_ended_runs_known || log "$PROJECT: PR #$1 — could not list ended archon runs this tick, not retrying its review correction"
   log "$PROJECT: PR #$1 already had a review correction launched at ${2:0:7} — waiting for a new head and its review"
+}
+
+# correction_retries <number> <headRefOid> — how many times this PR's review
+# correction was relaunched at this head.
+correction_retries() {
+  local sha n
+  read -r sha n < "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.correction-retries" 2>/dev/null || { echo 0; return; }
+  [ "$sha" = "$2" ] || { echo 0; return; }
+  [[ "$n" =~ ^[0-9]+$ ]] || n="$CORRECTION_RETRY_MAX"   # unreadable: spent
+  echo "$n"
+}
+
+# ended_runs_once — take the ended-run listing on the first tick's PR that
+# needs it: most ticks have no correction waiting at its head.
+ended_runs_once() {
+  [ "$ENDED_RUNS_TAKEN" = 1 ] && return
+  archon_ended_runs_snapshot
+  ENDED_RUNS_TAKEN=1
 }
 
 # under_live_review <number> <headRefOid> — true (with a log line) when
@@ -177,9 +217,15 @@ under_live_review() {
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 
+# correction_prompt_prefix <number> — how this PR's correction prompt starts,
+# which finds its runs: the " on " keeps PR #43 from matching #432's.
+correction_prompt_prefix() {
+  printf '%s' "PR #$1 on alexsiri7/$PROJECT is green, but its latest archon review report says"
+}
+
 # correction_prompt <number> — the archon-assist prompt for a review correction.
 correction_prompt() {
-  printf '%s' "PR #$1 on alexsiri7/$PROJECT is green, but its latest archon review report says ready: false, action: correct. \
+  printf '%s' "$(correction_prompt_prefix "$1") ready: false, action: correct. \
 Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
@@ -679,6 +725,7 @@ pr_checks_green() {
   case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
+ENDED_RUNS_TAKEN=0
 for PROJECT in "${PROJECTS[@]}"; do
   REPO_DIR="$BASE_DIR/$PROJECT"
 
@@ -1133,6 +1180,11 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
+  if [ "$ACTIONABLE_MARKER" = corrected ] \
+    && [ "$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.corrected" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
+    echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
+      > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"
+  fi
   echo "$ACTIONABLE_KEY" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.${ACTIONABLE_MARKER}"
   archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[1]}" &
 

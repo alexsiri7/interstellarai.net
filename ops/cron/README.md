@@ -648,9 +648,13 @@ archon-review-report -->`) on its current head says `ready: false`, `action: cor
 gets an `archon-assist` correction run instead, at most once per head SHA
 (`~/.archon/state/pr-maintenance/<project>-<PR>.corrected`); the run pushes without
 merging, `pr-review-cron.sh` reviews the new head, and a report on an earlier head
-starts nothing. Every squash merge carries an explicit subject and body built from the
-PR's own title and body with CI-skip tokens removed (`lib/ci-skip.sh`), so a snapshot
-commit on the branch cannot skip CI on `main`; a PR whose title/body cannot be read is
+starts nothing. A correction whose run, started since that marker's mtime, ended
+`cancelled` or `failed` while the head did not move is launched again, up to
+`CORRECTION_RETRY_MAX` (2) times per head (`<project>-<PR>.correction-retries`); one
+that completed without pushing is not relaunched. Every squash merge carries an
+explicit subject and body built from the PR's own title and body with CI-skip tokens
+removed (`lib/ci-skip.sh`), so a snapshot commit on the branch cannot skip CI on
+`main`; a PR whose title/body cannot be read is
 left for the next tick rather than merged bare. A PR on an `archon/task-*` branch that a
 failed archon run left behind (its worktree is that branch, and no run has adopted it:
 `archon workflow runs --open`) is never promoted or merged, however green — it skipped
