@@ -763,13 +763,16 @@ for d in .archon .config .config/archon-user .claude .local .local/bin .local/op
     as_archon install -d -m 0750 "$AH/$d"
 done
 as_archon chmod 0700 "$AH/.config/archon-user"
-cfg=""
-[ -r "$OWNER_HOME/.archon/config.yaml" ] && cfg=$(as_owner sed -e "s#$OWNER_HOME/.local/bin/claude#$AH/.local/bin/claude#g" \
-                                                    -e "s#/mnt/ext-fast/.archon/worktrees#$AH/.archon/worktrees#g" \
-                                                    -e "s#$OWNER_HOME#$AH#g" "$OWNER_HOME/.archon/config.yaml")
-[ -n "$cfg" ] || cfg="{assistants: {claude: {claudeBinaryPath: $AH/.local/bin/claude}}}"
-cfg="${cfg%$'\n'}"$'\n'
-write_ah_file "$AH/.archon/config.yaml" 0640 "$cfg"
+# archon_config — the owner's ~/.archon/config.yaml, read as $OWNER, with its
+# paths moved to archon's home; a default when $OWNER has none or cannot read it.
+archon_config() {
+    local cfg=""
+    [ -r "$OWNER_HOME/.archon/config.yaml" ] && cfg=$(as_owner sed -e "s#$OWNER_HOME/.local/bin/claude#$AH/.local/bin/claude#g" \
+                                                        -e "s#/mnt/ext-fast/.archon/worktrees#$AH/.archon/worktrees#g" \
+                                                        -e "s#$OWNER_HOME#$AH#g" "$OWNER_HOME/.archon/config.yaml")
+    printf '%s' "${cfg:-"{assistants: {claude: {claudeBinaryPath: $AH/.local/bin/claude}}}"}"
+}
+write_ah_file "$AH/.archon/config.yaml" 0640 "$(archon_config)"$'\n'
 write_ah_file "$AH/.archon/.env" 0600 "CLAUDE_USE_GLOBAL_AUTH=true
 DEFAULT_AI_ASSISTANT=claude
 CLAUDE_BIN_PATH=$AH/.local/bin/claude
@@ -903,7 +906,7 @@ copy_bin() {  # copy_bin <src> <dst>
     [ -e "$src" ] || { done_ "skip $(basename "$dst"): $src missing"; return 0; }
     src=$(readlink -f "$src")
     [ -f "$src" ] || { fail toolchain "$1 resolves to $src, not a regular file — not copied"; return 0; }
-    if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then done_ "$(basename "$dst") already current"; return 0; fi
+    if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s <(as_owner cat "$src") "$dst"; then done_ "$(basename "$dst") already current"; return 0; fi
     if [ "$DRY" -eq 1 ]; then printf '    DRY-RUN: would copy %s to %s (0755, written as %s)\n' "$src" "$dst" "$ARCHON_USER"; return 0; fi
     # A read that fails as $OWNER still just ends archon's input: the size check
     # keeps a short copy from replacing $dst.

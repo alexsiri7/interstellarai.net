@@ -540,7 +540,7 @@ restore_link() {
     [[ "$output" != *secret* ]]
 }
 
-# install.sh's step-5 copy_owner_workflows and step-6 copy_bin/sync_tree with
+# install.sh's step-5 archon_config/copy_owner_workflows and step-6 copy_bin/sync_tree with
 # their helpers, loaded on their own (they only run as root). The stubbed
 # runuser refuses owner-stub any path that resolves outside $T/owner, as the
 # kernel refuses the owner a root-only file; $T/secret stands for one (#491).
@@ -568,7 +568,8 @@ STUB
 owner_home_fns() {
     PATH="$T/bin:$PATH" bash -c '
         DRY=0 OWNER=${STUB_OWNER:-owner-stub} OWNER_UID=999999 ARCHON_USER=archon-stub FAILED=()
-        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p" "$1")"
+        OWNER_HOME=$T/owner AH=$T/ah
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^archon_config() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p" "$1")"
         shift; "$@"
         echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$@"
 }
@@ -592,6 +593,14 @@ owner_home_fns() {
     [[ "$output" == *"FAILED=toolchain"* ]]
     [ "$(cat "$T/ah/gh")" = 'old gh' ]
     [ -z "$(find "$T/ah" -name 'gh.*')" ]
+}
+
+@test "step 6: copy_bin does not compare a root-only file the owner's symlink points at as root (#491)" {
+    owner_home_stubs
+    cp "$T/secret" "$T/ah/gh"
+    ln -s "$T/secret" "$T/owner/gh"
+    run owner_home_fns copy_bin "$T/owner/gh" "$T/ah/gh"
+    [[ "$output" == *"FAILED=toolchain"* ]]
 }
 
 @test "step 6: copy_bin refuses a source that is not a regular file (#491)" {
@@ -629,4 +638,21 @@ owner_home_fns() {
     [[ "$output" == *"FAILED=home"* ]]
     cmp -s "$T/owner/wf/mine.yaml" "$T/wf/mine.yaml"
     [ ! -e "$T/wf/leak.yaml" ]
+}
+
+@test "step 5: archon's config is the owner's config.yaml with its paths moved to archon's home" {
+    owner_home_stubs
+    mkdir -p "$T/owner/.archon"
+    printf 'claudeBinaryPath: %s\n' "$T/owner/.local/bin/claude" > "$T/owner/.archon/config.yaml"
+    run owner_home_fns archon_config
+    [[ "$output" == *"claudeBinaryPath: $T/ah/.local/bin/claude"* ]]
+}
+
+@test "step 5: archon's config is the default, not a root-only file the owner's config.yaml links to (#491)" {
+    owner_home_stubs
+    mkdir -p "$T/owner/.archon"
+    ln -s "$T/secret" "$T/owner/.archon/config.yaml"
+    run owner_home_fns archon_config
+    [[ "$output" != *"root only"* ]]
+    [[ "$output" == *"claudeBinaryPath: $T/ah/.local/bin/claude"* ]]
 }
