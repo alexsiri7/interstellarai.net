@@ -385,6 +385,7 @@ if [ "$MODE" = gh-token ]; then
     # lock instead, so the file is theirs, as gh_factory_try_switch (which opens
     # it unprivileged) needs, and holds it until this script exits and closes
     # its pipe.
+    # shellcheck disable=SC2016  # expanded by the inner sh, as $OWNER
     coproc gh_token_holder { runuser -u "$OWNER" -- sh -c 'mkdir -p "$(dirname "$1")" && exec 9>>"$1" && flock -w 60 9 && echo locked && read -r _' sh "$gh_token_lock"; }
     read -r gh_token_locked <&"${gh_token_holder[0]}" || gh_token_locked=""
     if [ "$gh_token_locked" != locked ]; then
