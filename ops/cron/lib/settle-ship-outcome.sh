@@ -426,11 +426,27 @@ ref_hold_state() {
   esac
 }
 
-# comments_carry <ERE> — true when a comment on the issue matches, or when its
-# comments cannot be read.
+# trusted_comments — the issue's comments by a TRUSTED_AUTHORS account, one
+# @json body per line; fails when they cannot be read. Every settle marker is
+# posted under the owner's or the factory's login, and anyone can comment one
+# (SEC-25, #493), so a marker counts only from these.
+trusted_comments() {
+  local rows login body
+  rows=$(gh api --paginate "repos/$repo/issues/$issue/comments" \
+    --jq '.[] | "\(.user.login // "")\u001f\(.body | @json)"' 2>/dev/null) || return
+  # shellcheck source=lib/trust.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+  while IFS=$'\x1f' read -r login body; do
+    _trust_in_list "$login" "$TRUSTED_AUTHORS" && printf '%s\n' "$body"
+  done <<<"$rows"
+  return 0
+}
+
+# comments_carry <ERE> — true when a trusted comment on the issue matches, or
+# when its comments cannot be read.
 comments_carry() {
   local bodies
-  bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body' 2>/dev/null) || return 0
+  bodies=$(trusted_comments) || return 0
   grep -qE "$1" <<<"$bodies"
 }
 
@@ -461,7 +477,7 @@ release_if_stale() {
     esac
   done
   [ "${#stale[@]}" -gt 0 ] || return
-  prior=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body' 2>/dev/null) || return
+  prior=$(trusted_comments) || return
   for ref in "${stale[@]}"; do
     grep -qE "<!-- archon-settle-stale-refs:( [0-9]+)* $ref( [0-9]+)* -->" <<<"$prior" && again+=("#$ref")
   done
@@ -1109,7 +1125,7 @@ settle_split() {
   local keeps="${BASH_REMATCH[1]}" waits="${BASH_REMATCH[2]}" blocker="${BASH_REMATCH[3]}"
   local bodies state id state_id new_title url new dep_note="" today
   [ "$blocker" != "$issue" ] || return 0
-  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+  if ! bodies=$(trusted_comments); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already taken; not split"
     return 0
   fi
@@ -1931,11 +1947,11 @@ settle_release() {
 # act comment is already on the issue: the act was taken and only its release
 # failed, so the marker must not turn it into a question. A close is no
 # resume: a close that landed leaves no open issue to settle. Exits 1 when the comments cannot be read:
-# asking then could ask about an act already taken. Leaves the comments, one
-# @json body per line, in issue_comments for the #357 gate below.
+# asking then could ask about an act already taken. Leaves the trusted
+# comments (trusted_comments) in issue_comments for the #357 gate below.
 settle_resume_act() {
   local action
-  if ! issue_comments=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+  if ! issue_comments=$(trusted_comments); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a tier-1 action already taken"
     exit 1
   fi
