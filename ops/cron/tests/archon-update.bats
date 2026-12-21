@@ -657,7 +657,14 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     publish_release 0.11.0
     export STUB_TEST_FAIL="widget renders"
     export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
-    export STUB_GENERATE_FAIL="generate:bundled failed: @archon/cli test: (fail) widget renders detected during regeneration"
+    # After step_tail's own normalization (leading whitespace and trailing
+    # timing stripped), this later step's raw line is an EXACT match for the
+    # excused name "@archon/cli test: (fail) widget renders" that the test
+    # step above excused — the one case an unanchored substring check could
+    # still wrongly drop even after the reset is in place. A different
+    # timing than the excused failure's own ([5000.00ms]) proves this is the
+    # later step's own line, not a leftover copy of the earlier one.
+    export STUB_GENERATE_FAIL="@archon/cli test: (fail) widget renders [9999.00ms]"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [ "$(status_field last_run_failed)" = "generate-bundled" ]

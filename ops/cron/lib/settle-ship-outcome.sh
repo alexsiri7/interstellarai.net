@@ -1393,14 +1393,16 @@ Split from #$issue by the factory (#421).
     done <<<"$listing"
 
     for n in "${nums[@]}"; do
-      # An already linked piece answers 422 — not a real failure, so it is
-      # not recorded in unlinked[]. Anything else (a failed id lookup, or a
-      # POST that fails for any other reason) is: route_split_held's
-      # aggregate open-sub-issue count alone cannot tell a partial link
-      # failure from a fully linked split.
+      # An already-linked piece answers 422 with "already a sub-issue" — not
+      # a real failure, so it is not recorded in unlinked[]. A 422 for any
+      # other reason (a different parent, a circular reference, the
+      # 100-sub-issue cap) is a genuine link failure, same as a failed id
+      # lookup or any other POST failure: route_split_held's aggregate
+      # open-sub-issue count alone cannot tell a partial link failure from a
+      # fully linked split.
       if id=$(gh api "repos/$repo/issues/$n" --jq .id 2>/dev/null) && [[ "$id" =~ ^[0-9]+$ ]]; then
         link_err=$(gh api --method POST "repos/$repo/issues/$issue/sub_issues" -F sub_issue_id="$id" 2>&1 >/dev/null) && continue
-        [[ "$link_err" == *"(HTTP 422)"* ]] && continue
+        [[ "$link_err" == *"(HTTP 422)"* && "$link_err" == *"already a sub-issue"* ]] && continue
       fi
       unlinked+=("$n")
     done

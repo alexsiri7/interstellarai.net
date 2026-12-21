@@ -4498,6 +4498,21 @@ route_split_log() {
     assert_released 7
 }
 
+@test "route split: a 422 for a reason other than 'already a sub-issue' is still named 'Could not link', not silently treated as linked" {
+    lachesis_on
+    route_split_log
+    export GH_SUB_ISSUES_LINK_RC=1 GH_SUB_ISSUES_LINK_ERR='gh: Validation Failed (HTTP 422): Issue would create a circular reference'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    grep -qx -- "api --method POST repos/alexsiri7/testproj/issues/7/sub_issues -F sub_issue_id=1099" "$GH_ARGV"
+    grep -q -- "files its current pieces itself. Could not link #99 as a sub-issue; its body names #7. Run log:" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+    assert_released 7
+}
+
 @test "route split: a failed comments read does not pay for the model again" {
     route_split_log
     export GH_COMMENTS_RC=1
@@ -4922,6 +4937,20 @@ EOF
     [ "$(gh_calls '--add-label archon:queued')" -eq 0 ]
     [ "$(grep -c '^add_note' "$LACHESIS_ARGV" 2>/dev/null || echo 0)" -eq 0 ]
     grep -q -- "issue edit 7 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:skipped" "$GH_ARGV"
+}
+
+@test "route split, epic: a release that fails exits 1 with the split comment already posted and no success note" {
+    lachesis_on
+    route_split_log
+    export GH_EDIT_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 1 ]
+    grep -q -- "issue comment 7 --repo alexsiri7/testproj --body \*\*Split (factory, .*:\*\* Plan." "$GH_ARGV"
+    [[ "$output" == *"split into #99, but could not release it"* ]]
+    [[ "$output" != *"released, held by its sub-issues"* ]]
+    ! grep -q 'it runs again once they close' "$LACHESIS_ARGV"
 }
 
 @test "route split, epic: the Lachesis decision note on a successful release names the issue, kind and pieces" {
