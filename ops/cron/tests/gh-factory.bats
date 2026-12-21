@@ -117,8 +117,8 @@ STUB
     [ "$GH_FACTORY_PROFILE_LOGIN" = alexsiri7 ]
     grep -q '^mint --owner alexsiri7$' "$ARGV"
     grep -q '^gh api rate_limit HOME=' "$ARGV"
-    ! grep -q 'api user' "$ARGV"
-    ! grep -q 'ghs_apptoken' "$ARGV"
+    ! grep -q 'api user' "$ARGV" || false
+    ! grep -q 'ghs_apptoken' "$ARGV" || false
     grep -q '^curl .*https://github.com/alexsiri7$' "$ARGV"
 }
 
@@ -180,7 +180,7 @@ STUB
     app_mode 0
     gh_factory_probe
     [ "$GH_FACTORY_LOGIN" = alexsiri7-factory ]
-    ! grep -q '^mint' "$ARGV"
+    ! grep -q '^mint' "$ARGV" || false
     rm "$T/ah/.config/factory-gh-app/app.env"
     : > "$ARGV"
     gh_factory_probe
@@ -200,7 +200,7 @@ STUB
 
 @test "asiri mode probes the owner's gh directly; archon and drain go through sudo -u archon with archon's HOME" {
     gh_factory_probe
-    ! grep -q '^sudo' "$ARGV"
+    ! grep -q '^sudo' "$ARGV" || false
     for mode in archon drain; do
         : > "$ARGV"
         ARCHON_RUN_AS=$mode gh_factory_probe
@@ -292,13 +292,13 @@ STUB
     [[ "$output" != *"no launches"* ]]
     [ "$(wc -l < "$T/ntfy-curl")" -eq 1 ]
     grep -q 'from alexsiri7-factory .* to alexsiri7, now ok: .* hosts.yml was last changed 2026-11-07T' "$T/ntfy-curl"
-    ! grep -q 'tok-owner' "$ARGV"            # the token never reaches an argv
+    ! grep -q 'tok-owner' "$ARGV" || false   # the token never reaches an argv
 
     : > "$ARGV"
     run gh_factory_may_launch issue-pickup   # the owner is active now: nothing to do
     [ "$status" -eq 0 ]
     [[ "$output" == *"active account alexsiri7, as archon, ok"* ]]
-    ! grep -q '^gh auth' "$ARGV"
+    ! grep -q '^gh auth' "$ARGV" || false
     [ "$(wc -l < "$T/ntfy-curl")" -eq 1 ]
 }
 
@@ -319,7 +319,7 @@ STUB
         [ "$status" -eq 1 ]
         [[ "$output" == *"no working alexsiri7 token"*"no launches this tick"* ]]
         grep -q '^gh auth token -u alexsiri7' "$ARGV"
-        ! grep -q '^gh auth switch' "$ARGV"
+        ! grep -q '^gh auth switch' "$ARGV" || false
         [ ! -e "$T/ntfy-curl" ]
     done
 }
@@ -357,7 +357,7 @@ STUB
     : > "$ARGV"; : > "$T/ntfy-curl"
     run gh_factory_may_launch issue-pickup   # already the owner: no new switch, but the pending ntfy still goes out
     [ "$status" -eq 0 ]
-    ! grep -q '^gh auth' "$ARGV"
+    ! grep -q '^gh auth' "$ARGV" || false
     [ "$(wc -l < "$T/ntfy-curl")" -eq 1 ]
     grep -q 'Switched the factory GitHub account from alexsiri7-factory' "$T/ntfy-curl"
     [ ! -f "$T/state/gh-factory-switch-announce" ]
@@ -373,7 +373,7 @@ STUB
     run gh_factory_try_switch issue-pickup
     wait
     [ "$status" -eq 0 ]
-    ! grep -q '^gh auth' "$ARGV"
+    ! grep -q '^gh auth' "$ARGV" || false
     [ ! -e "$T/ntfy-curl" ]
 }
 
@@ -414,7 +414,7 @@ STUB
     [ "$status" -eq 1 ]
     ARCHON_RUN_AS=asiri run gh_factory_may_launch issue-pickup    # the owner's own gh
     [ "$status" -eq 1 ]
-    ! grep -q '^gh auth' "$ARGV"
+    ! grep -q '^gh auth' "$ARGV" || false
     [ ! -e "$T/active" ]
     [ ! -e "$T/ntfy-curl" ]
 }
@@ -540,7 +540,7 @@ load_check() {
     run check_gh_factory
     [ "$(wc -l < "$NTFY_SENT")" -eq 1 ]        # second consecutive tick: alerts
     grep -q "Check: sudo -n -u archon env HOME=$T/ah $T/bin/mint --owner \"alexsiri7\"; https://github.com/alexsiri7 (404 = flagged" "$NTFY_SENT"
-    ! grep -q 'gh api rate_limit' "$NTFY_SENT"
+    ! grep -q 'gh api rate_limit' "$NTFY_SENT" || false
     ! grep -q 'https://github.com/alex-siri-ltd-factory\[bot\]' "$NTFY_SENT"
 }
 
