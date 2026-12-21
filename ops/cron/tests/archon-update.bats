@@ -670,6 +670,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
     export STUB_TEST_HIDDEN_FAIL="renders widget with extra children"
     run "$SCRIPT"
+    echo "DEBUG GH_ARGV:" >&3; cat "$GH_ARGV" >&3 2>&3
     [ "$status" -eq 1 ]
     [ "$(status_field last_run_failed)" = "test" ]
     grep -q 'Failing under the merge and not on pristine v0.11.0' "$GH_ARGV"
