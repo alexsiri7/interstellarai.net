@@ -380,14 +380,15 @@ if [ "$MODE" = gh-token ]; then
     # (#272, ops/cron/lib/gh-factory.sh) last put in place. Take the same
     # lock that switch uses, restore the prior active account afterward.
     gh_token_lock="${GH_FACTORY_SWITCH_LOCK:-$OWNER_HOME/.archon/state/gh-factory-switch.lock}"
-    mkdir -p "$(dirname "$gh_token_lock")"
-    exec {gh_token_fd}>"$gh_token_lock"
-    # The owner's own cron scripts (ops/cron/lib/gh-factory.sh's
-    # gh_factory_try_switch) open this same path unprivileged; root creating
-    # it first (this step) must not leave it unwritable to them.
-    [ -n "$SANDBOX" ] || chown "$OWNER:$OWNER" "$gh_token_lock"
-    if ! flock -w 60 "$gh_token_fd"; then
-        echo "    another gh-factory account switch holds $gh_token_lock — try again shortly" >&2
+    # Root never opens this path: it is in $OWNER's home, where a symlink would
+    # send root's open or chown anywhere (#490). $OWNER's own process takes the
+    # lock instead, so the file is theirs, as gh_factory_try_switch (which opens
+    # it unprivileged) needs, and holds it until this script exits and closes
+    # its pipe.
+    coproc gh_token_holder { runuser -u "$OWNER" -- sh -c 'mkdir -p "$(dirname "$1")" && exec 9>>"$1" && flock -w 60 9 && echo locked && read -r _' sh "$gh_token_lock"; }
+    read -r gh_token_locked <&"${gh_token_holder[0]}" || gh_token_locked=""
+    if [ "$gh_token_locked" != locked ]; then
+        echo "    could not take $gh_token_lock (another gh-factory account switch holds it, or $OWNER cannot open it) — try again shortly" >&2
         exit 1
     fi
     prev_login=$(as_archon_gh api user --jq .login 2>/dev/null) || prev_login=""
@@ -405,11 +406,9 @@ if [ "$MODE" = gh-token ]; then
             done_ "restored the active account to $prev_login (gh auth login had switched it to ${new_login:-?})"
         else
             echo "    could not restore the active account to $prev_login after gh auth login switched it to ${new_login:-?} — run: runuser -u $ARCHON_USER -- env HOME=$AH PATH=$AH/.local/bin:/usr/bin:/bin $ghbin auth switch -u $prev_login" >&2
-            exec {gh_token_fd}>&-
             exit 1
         fi
     fi
-    exec {gh_token_fd}>&-
     exit "$probe_rc"
 fi
 
