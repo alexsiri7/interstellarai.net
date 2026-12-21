@@ -539,3 +539,94 @@ restore_link() {
     [ "$(readlink "$T/home/archon")" = "$T/engine/packages/cli/src/cli.ts" ]
     [[ "$output" != *secret* ]]
 }
+
+# install.sh's step-5 copy_owner_workflows and step-6 copy_bin/sync_tree with
+# their helpers, loaded on their own (they only run as root). The stubbed
+# runuser refuses owner-stub any path that resolves outside $T/owner, as the
+# kernel refuses the owner a root-only file; $T/secret stands for one (#491).
+owner_home_stubs() {
+    mkdir -p "$T/owner" "$T/ah"
+    printf 'root only\n' > "$T/secret"
+    cat > "$T/bin/runuser" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" = -u ] || exit 1
+user=$2; shift 2
+[ "$1" = -- ] && shift
+if [ "$user" = owner-stub ]; then
+    own=$(realpath -m "$T/owner")
+    for a in "$@"; do
+        case "$a" in /*) ;; *) continue ;; esac
+        case "$(realpath -m "$a")" in "$own"/*) ;; *) echo "$a: Permission denied" >&2; exit 1 ;; esac
+    done
+fi
+exec "$@"
+STUB
+    printf '#!/bin/sh\nexit 0\n' > "$T/bin/chown"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$T/rsync-argv"\n' > "$T/bin/rsync"
+    chmod +x "$T/bin/runuser" "$T/bin/chown" "$T/bin/rsync"
+}
+owner_home_fns() {
+    PATH="$T/bin:$PATH" bash -c '
+        DRY=0 OWNER=${STUB_OWNER:-owner-stub} OWNER_UID=999999 ARCHON_USER=archon-stub FAILED=()
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p" "$1")"
+        shift; "$@"
+        echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$@"
+}
+
+@test "step 6: copy_bin copies the owner's binary, also through the owner's own symlink" {
+    owner_home_stubs
+    mkdir -p "$T/owner/versions"
+    printf 'claude 1.0\n' > "$T/owner/versions/1.0"
+    ln -s "$T/owner/versions/1.0" "$T/owner/claude"
+    run owner_home_fns copy_bin "$T/owner/claude" "$T/ah/claude"
+    [[ "$output" == *"FAILED=" ]]
+    [ "$(cat "$T/ah/claude")" = 'claude 1.0' ]
+    [ -x "$T/ah/claude" ]
+}
+
+@test "step 6: copy_bin does not copy a root-only file the owner's symlink points at, nor clobber the old copy (#491)" {
+    owner_home_stubs
+    printf 'old gh\n' > "$T/ah/gh"
+    ln -s "$T/secret" "$T/owner/gh"
+    run owner_home_fns copy_bin "$T/owner/gh" "$T/ah/gh"
+    [[ "$output" == *"FAILED=toolchain"* ]]
+    [ "$(cat "$T/ah/gh")" = 'old gh' ]
+    [ -z "$(find "$T/ah" -name 'gh.*')" ]
+}
+
+@test "step 6: copy_bin refuses a source that is not a regular file (#491)" {
+    owner_home_stubs
+    ln -s /dev/zero "$T/owner/bun"
+    run owner_home_fns copy_bin "$T/owner/bun" "$T/ah/bun"
+    [[ "$output" == *"FAILED=toolchain"* ]]
+    [ ! -e "$T/ah/bun" ]
+}
+
+@test "step 6: sync_tree syncs a tree the owner owns, also through the owner's own symlink" {
+    owner_home_stubs
+    mkdir -p "$T/owner/java/21"
+    ln -s "$T/owner/java/21" "$T/owner/java/current"
+    STUB_OWNER=$(id -un) run owner_home_fns sync_tree "$T/owner/java/current" "$T/ah/jdk"
+    [[ "$output" == *"FAILED=" ]]
+    grep -qF "$T/owner/java/21/ env:$T/ah/jdk/" "$T/rsync-argv"
+}
+
+@test "step 6: sync_tree refuses a symlink to a tree the owner does not own (#491)" {
+    owner_home_stubs
+    [ "$(stat -c %U /etc)" != "$(id -un)" ] || skip "running as the owner of /etc"
+    ln -s /etc "$T/owner/rustup"
+    STUB_OWNER=$(id -un) run owner_home_fns sync_tree "$T/owner/rustup" "$T/ah/rustup"
+    [[ "$output" == *"FAILED=toolchain"* ]]
+    [ ! -e "$T/rsync-argv" ]
+}
+
+@test "step 5: the owner's workflows are copied, but not a root-only file one of them links to (#491)" {
+    owner_home_stubs
+    mkdir -p "$T/owner/wf" "$T/wf"
+    printf 'name: mine\n\n' > "$T/owner/wf/mine.yaml"
+    ln -s "$T/secret" "$T/owner/wf/leak.yaml"
+    run owner_home_fns copy_owner_workflows "$T/owner/wf" "$T/wf"
+    [[ "$output" == *"FAILED=home"* ]]
+    cmp -s "$T/owner/wf/mine.yaml" "$T/wf/mine.yaml"
+    [ ! -e "$T/wf/leak.yaml" ]
+}

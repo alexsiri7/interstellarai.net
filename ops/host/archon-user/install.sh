@@ -53,7 +53,8 @@
 #
 # Everything this writes inside archon's home (steps 5 and 6) is written BY
 # archon (runuser), so a symlink archon plants there can only lead where archon
-# could write anyway; root only reads the sources.
+# could write anyway. Likewise what steps 2, 5 and 6 read or chmod in asiri's
+# home is done as asiri; the trees step 6 rsyncs must be asiri's.
 #
 # Owner opt-ins live in /etc/archon-user/config (root 0644, KEY=VALUE, read as
 # data by the wrapper; archon can read it, not write it):
@@ -187,6 +188,11 @@ run() {
     "$@"
 }
 as_archon() { run runuser -u "$ARCHON_USER" -- "$@"; }
+# as_owner <cmd...> — run it as $OWNER, for anything root would otherwise read or
+# chmod in $OWNER's home: a symlink there then only leads where $OWNER could go
+# anyway, not wherever root can (#491). Not wrapped in run: callers that change
+# something put run in front.
+as_owner() { if [ "$(id -u)" = "$OWNER_UID" ]; then "$@"; else runuser -u "$OWNER" -- "$@"; fi; }
 # write_file <path> <mode> <owner:group> <content> — atomic; no-op when identical.
 write_file() {
     local path="$1" mode="$2" own="$3" content="$4"
@@ -646,18 +652,18 @@ fi
 
 # ------------------------------------------------------------ 2. owner perms -
 say "2. owner secrets: home 0750, secret dirs 0700, secret files 0600"
-run chmod 0750 "$OWNER_HOME"
+run as_owner chmod 0750 "$OWNER_HOME"
 for d in .config .config/archon-cron .config/archon-cron/state .config/personal-ops .config/gh .config/opencode \
          .config/rclone .config/gcloud .config/.wrangler .wrangler .railway .ssh .gnupg .aws .docker .kube \
          .claude .claude-secondary .archon backups .local/share/keyrings .sdkman/tmp; do
-    [ -d "$OWNER_HOME/$d" ] && [ ! -L "$OWNER_HOME/$d" ] && run chmod 0700 "$OWNER_HOME/$d"
+    [ -d "$OWNER_HOME/$d" ] && [ ! -L "$OWNER_HOME/$d" ] && run as_owner chmod 0700 "$OWNER_HOME/$d"
 done
 for f in .railway/config.json .config/.wrangler/config/default.toml .claude.json .claude/settings.json \
          .archon/credential-key .archon/.env .bash_history .pgpass .netrc .git-credentials; do
-    [ -f "$OWNER_HOME/$f" ] && [ ! -L "$OWNER_HOME/$f" ] && run chmod 0600 "$OWNER_HOME/$f"
+    [ -f "$OWNER_HOME/$f" ] && [ ! -L "$OWNER_HOME/$f" ] && run as_owner chmod 0600 "$OWNER_HOME/$f"
 done
 for f in "$OWNER_HOME"/.claude.json.tmp.* "$OWNER_HOME"/.claude.json.backup*; do
-    [ -f "$f" ] && run chmod 0600 "$f"
+    [ -f "$f" ] && [ ! -L "$f" ] && run as_owner chmod 0600 "$f"
 done
 done_ "done (the whole home is 0750 and group $OWNER has only $OWNER in it; these are belt and braces)"
 
@@ -758,7 +764,7 @@ for d in .archon .config .config/archon-user .claude .local .local/bin .local/op
 done
 as_archon chmod 0700 "$AH/.config/archon-user"
 cfg=""
-[ -r "$OWNER_HOME/.archon/config.yaml" ] && cfg=$(sed -e "s#$OWNER_HOME/.local/bin/claude#$AH/.local/bin/claude#g" \
+[ -r "$OWNER_HOME/.archon/config.yaml" ] && cfg=$(as_owner sed -e "s#$OWNER_HOME/.local/bin/claude#$AH/.local/bin/claude#g" \
                                                     -e "s#/mnt/ext-fast/.archon/worktrees#$AH/.archon/worktrees#g" \
                                                     -e "s#$OWNER_HOME#$AH#g" "$OWNER_HOME/.archon/config.yaml")
 [ -n "$cfg" ] || cfg="{assistants: {claude: {claudeBinaryPath: $AH/.local/bin/claude}}}"
@@ -797,6 +803,21 @@ install_shipped_workflows() {
         elif [ -f "$dst" ] && cmp -s "$w" "$dst"; then done_ "$dst already done"
         elif run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst"; then done_ "installed workflow $(basename "$w")"
         else fail home "could not install workflow $(basename "$w") to $dst"; fi
+    done
+}
+
+# copy_owner_workflows <owner's workflows dir> <workflows dir> — each of the
+# owner's *.yaml that <workflows dir> does not have yet, read as $OWNER.
+copy_owner_workflows() {
+    local w dst body
+    for w in "$1"/*.yaml; do
+        [ -f "$w" ] || continue
+        dst="$2/$(basename "$w")"
+        if [ -e "$dst" ] || [ -L "$dst" ]; then done_ "$dst exists — kept (edit it there; the owner's copy is no longer read)"
+        elif [ "$DRY" -eq 1 ]; then done_ "DRY-RUN: would copy $w (read as $OWNER) to $dst"
+        elif ! body=$(as_owner cat "$w" && echo .); then fail home "could not read $w as $OWNER — not copied"
+        elif write_file "$dst" 0644 "$OWNER:$ARCHON_USER" "${body%.}"; then done_ "copied workflow $(basename "$w")"
+        else fail home "could not copy workflow $(basename "$w") to $dst"; fi
     done
 }
 
@@ -844,18 +865,12 @@ else
     if [ -d "$wf" ]; then done_ "$wf already there"
     else run install -d -m 0755 -o "$OWNER" -g "$ARCHON_USER" "$wf"; fi
     install_shipped_workflows "$SCRIPT_DIR/workflows" "$wf"
-    for w in "$OWNER_HOME"/.archon/workflows/*.yaml; do
-        [ -f "$w" ] || continue
-        dst="$wf/$(basename "$w")"
-        if [ -e "$dst" ] || [ -L "$dst" ]; then done_ "$dst exists — kept (edit it there; the owner's copy is no longer read)"
-        else run install -m 0644 -o "$OWNER" -g "$ARCHON_USER" "$w" "$dst" && done_ "copied workflow $(basename "$w")"; fi
-    done
+    copy_owner_workflows "$OWNER_HOME/.archon/workflows" "$wf"
     architect_drift_check "$wf/archon-architect.yaml" \
         "$REPO_DIR/ops/cron/tests/fixtures/archon-architect.yaml" "$REPO_DIR"
 fi
-owner_git() { if [ "$(id -u)" = "$OWNER_UID" ]; then git config --global "$1"; else runuser -u "$OWNER" -- git config --global "$1"; fi; }
-gname=$(owner_git user.name 2>/dev/null || echo "Archon factory")
-gmail=$(owner_git user.email 2>/dev/null || echo "archon@localhost")
+gname=$(as_owner git config --global user.name 2>/dev/null || echo "Archon factory")
+gmail=$(as_owner git config --global user.email 2>/dev/null || echo "archon@localhost")
 write_ah_file "$AH/.gitconfig" 0640 "[user]
 	name = $gname
 	email = $gmail
@@ -880,17 +895,22 @@ else write_ah_file "$AH/.claude/settings.json" 0640 '{
 
 # ------------------------------------------------------------ 6. toolchains -
 say "6. toolchains for $ARCHON_USER (copied from $OWNER's installs; re-run to resync)"
-# Root reads the owner's copies; archon writes its own (see write_ah_file).
+# The owner's copies are read as the owner (copy_bin) or must be the owner's
+# (sync_tree): a symlink in $OWNER's home must not make root copy what only root
+# can read into archon's home (#491). Archon writes its own (see write_ah_file).
 copy_bin() {  # copy_bin <src> <dst>
     local src="$1" dst="$2"
     [ -e "$src" ] || { done_ "skip $(basename "$dst"): $src missing"; return 0; }
     src=$(readlink -f "$src")
+    [ -f "$src" ] || { fail toolchain "$1 resolves to $src, not a regular file — not copied"; return 0; }
     if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then done_ "$(basename "$dst") already current"; return 0; fi
     if [ "$DRY" -eq 1 ]; then printf '    DRY-RUN: would copy %s to %s (0755, written as %s)\n' "$src" "$dst" "$ARCHON_USER"; return 0; fi
+    # A read that fails as $OWNER still just ends archon's input: the size check
+    # keeps a short copy from replacing $dst.
     # shellcheck disable=SC2016  # expanded by the inner sh, as archon
-    if runuser -u "$ARCHON_USER" -- sh -c 't=$(mktemp "$1.XXXXXX") || exit 1
-            if cat > "$t" && chmod 0755 "$t" && mv -f "$t" "$1"; then exit 0; fi
-            rm -f "$t"; exit 1' sh "$dst" < "$src"; then
+    if as_owner cat "$src" | runuser -u "$ARCHON_USER" -- sh -c 't=$(mktemp "$1.XXXXXX") || exit 1
+            if cat > "$t" && [ "$(wc -c < "$t")" -eq "$2" ] && chmod 0755 "$t" && mv -f "$t" "$1"; then exit 0; fi
+            rm -f "$t"; exit 1' sh "$dst" "$(stat -c %s "$src")"; then
         done_ "$(basename "$dst") <- $src"
     else
         fail toolchain "could not copy $src to $dst (as $ARCHON_USER)"
@@ -900,6 +920,9 @@ sync_tree() {  # sync_tree <src-dir> <dst-dir> [rsync excludes...]
     local src="$1" dst="$2"; shift 2
     [ -d "$src" ] || { done_ "skip $dst: $src missing"; return 0; }
     src=$(readlink -f "$src")
+    # rsync's sending side is root: it cannot run as $OWNER while its
+    # receiving side runs as archon. A swap after this check remains.
+    [ "$(stat -c %U "$src")" = "$OWNER" ] || { fail toolchain "$1 resolves to $src, which $OWNER does not own — not copied"; return 0; }
     as_archon install -d -m 0750 "$(dirname "$dst")"
     # The receiving rsync runs as archon: -e makes it a "remote" one, started
     # by runuser, and the host part `env` is the command runuser execs.
