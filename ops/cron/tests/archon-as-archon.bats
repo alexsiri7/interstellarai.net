@@ -759,10 +759,12 @@ make_tmp_sandbox() {
     make_tmp_sandbox
     mkdir -p "$S/venv-server"; touch -d '13 hours ago' "$S/venv-server"
     (cd "$S/venv-server" && exec sleep 30) & pid=$!
+    for _ in $(seq 50); do [ "$(readlink "/proc/$pid/cwd")" = "$S/venv-server" ] && break; sleep 0.1; done
+    [ "$(readlink "/proc/$pid/cwd")" = "$S/venv-server" ]
     python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$S/agent.sock"
     touch -h -d '13 hours ago' "$S/agent.sock"
     run "$W" worktree-trim --tmp-only
-    kill "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
     [ "$status" -eq 0 ]
     [ -d "$S/venv-server" ] && [ -S "$S/agent.sock" ]
     [ ! -e "$S/cargotest-builddir" ]
