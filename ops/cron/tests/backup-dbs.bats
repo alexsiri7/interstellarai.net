@@ -125,7 +125,7 @@ STUB
     [[ "$output" == *"SKIP: annie"* ]]
     [ "$(archives | wc -l)" -eq 1 ]
     grep -q -- '--schema=reli' "$STUB_ARGV"
-    ! grep -q -- '--schema=public' "$STUB_ARGV"
+    ! grep -q -- '--schema=public' "$STUB_ARGV" || false
     grep -q '^last_run_status=ok$' "$T/state/db-backup-status"
     grep -q '^last_ok=[1-9]' "$T/state/db-backup-status"
     [ ! -f "$T/ntfy-called" ]
@@ -137,7 +137,7 @@ STUB
     grep -q '^PGPASSWORD=p@ss$' "$STUB_ENV"
     grep -q '^PGUSER=alice$' "$STUB_ENV"
     grep -q '^PGHOST=db.example.com$' "$STUB_ENV"
-    ! grep -q 'alice\|p@ss\|p%40ss\|postgresql://' "$STUB_ARGV"
+    ! grep -q 'alice\|p@ss\|p%40ss\|postgresql://' "$STUB_ARGV" || false
     [[ "$output" != *"p@ss"* ]]
     [[ "$output" != *"postgresql://"* ]]
 }
