@@ -43,7 +43,11 @@ echo "$*" >> "$HOME/curl-calls"
 case "$*" in
     *game/export*)
         out=""; prev=""
-        for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+        for a in "$@"; do
+            [ "$prev" = "-o" ] && out="$a"
+            [ "$prev" = "-H" ] && [[ "$a" == @* ]] && cat "${a#@}" >> "$HOME/export-headers"
+            prev="$a"
+        done
         cat "$BUNDLE_JSON" > "$out"
         printf '%s' "${EXPORT_CODE:-200}"
         exit 0 ;;
@@ -107,6 +111,7 @@ teardown() { rm -rf "$TEST_TMP"; }
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     grep -q 'default_transaction_read_only=on' "$HOME/psql-calls"
+    ! grep -q 'postgres://' "$HOME/psql-calls"
     grep -q "^$STORY_SYNC_BASE_DIR/game workflow run archon-story-sync $TEST_TMP/story-sync-game-.*/annie$" "$HOME/archon-calls"
     [ -s "$HOME/.archon/story-sync-state/game.sha" ]
     ! ls -d "$TEST_TMP"/story-sync-game-* 2>/dev/null
@@ -274,7 +279,8 @@ annotations_json() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ ! -f "$HOME/archon-calls" ]
-    grep -q 'Bearer annie_pat_export' "$HOME/curl-calls"
+    grep -q 'Bearer annie_pat_export' "$HOME/export-headers"
+    ! grep -q 'Bearer' "$HOME/curl-calls"
     grep -q '/api/projects/proj1/game/export' "$HOME/curl-calls"
     git -C "$ORIGIN" show story/annie-sync:web/content/acts.json | grep -q '"acts"'
     git -C "$ORIGIN" show story/annie-sync:web/models.json | grep -q '"models"'
