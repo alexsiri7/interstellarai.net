@@ -19,6 +19,7 @@ import {
   utcDay,
   type QuotaState,
 } from "./quota";
+import { isJson } from "./request";
 
 interface Env {
   FEEDBACK_TOKEN: string;
@@ -59,10 +60,6 @@ export class FeedbackQuota extends DurableObject {
     if (admitted) await this.ctx.storage.put("quota", state);
     return { admitted, retryAfter: secondsUntilNextUtcDay(now) };
   }
-}
-
-function isJson(contentType: string | null): boolean {
-  return contentType?.split(";")[0].trim().toLowerCase() === "application/json";
 }
 
 async function getRepoId(token: string, repo: string): Promise<string> {
@@ -119,7 +116,6 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     if (req.method !== "POST")
       return json({ error: "method not allowed" }, 405);
-    // A browser can send a text/plain POST cross-site without a preflight.
     if (!isJson(req.headers.get("Content-Type")))
       return json({ error: "content type must be application/json" }, 415);
     const ip = req.headers.get("CF-Connecting-IP");
