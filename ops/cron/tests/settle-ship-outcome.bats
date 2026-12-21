@@ -3103,6 +3103,25 @@ assert_landed_here() {
     [ "$(gh_calls '#98')" -eq 0 ]
 }
 
+# A forged or bridge marker listed ahead of the factory's own split part does
+# not hide it, nor does a model-written title that starts like a bridge's.
+@test "split reuses its own part past forged markers, whatever its title starts with (#492)" {
+    lachesis_on
+    split_verdict
+    ref 246 open-issue
+    fixture issue-list '[{"number":97,"author":{"login":"mallory","is_bot":false},"title":"Totally the split","labels":[],"body":"<!-- archon-split-from: 9 -->"},
+                         {"number":98,"author":{"login":"alexsiri7","is_bot":false},"title":"Bug: crash","labels":[{"name":"feedback"}],"body":"Split from #9 by the factory (#270): x\n<!-- archon-split-from: 9 -->"},
+                         {"number":99,"author":{"login":"app/alex-siri-ltd-factory","is_bot":true},"title":"Bug: Route gate-blocked PRs","labels":[],"body":"Split from #9 by the factory (#270): Bug: Route gate-blocked PRs\n\n<!-- archon-split-from: 9 -->"}]'
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    sed -n 's/^add_dependency //p' "$LACHESIS_ARGV" \
+        | jq -e '. == {repo: "alexsiri7/testproj", issue_number: 99, blocked_by_issue_number: 246}'
+    grep -qx -- "<!-- archon-settle-split: 99 -->" "$GH_ARGV"
+}
+
 # The split's blocker closed by settle time: no split, and the closed #212 it
 # names must not close it as matching that precedent either.
 @test "a split verdict naming a closed precedent is never closed as matching it" {

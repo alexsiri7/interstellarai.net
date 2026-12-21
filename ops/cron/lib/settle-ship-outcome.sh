@@ -967,7 +967,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
 # split_child_of <issue list json> — the first listed issue carrying this
 # issue's archon-split-from marker that the factory itself filed: a trusted
 # author's, and no bridge's (a bridge files a stranger's text under a trusted
-# login). Anyone can open an issue with the marker in its body.
+# login). Anyone can open an issue with the marker in its body. The split's
+# title is model text that may start like a bridge's ("Bug: …"), so an issue
+# whose body opens with the split's own preamble is judged without its title;
+# no bridge's body opens with that preamble.
 split_child_of() {
   local num author _cross source _rest
   # shellcheck source=lib/trust.sh
@@ -975,7 +978,9 @@ split_child_of() {
   while IFS=$'\x1f' read -r num author _cross source _rest; do
     _trust_in_list "$author" "$TRUSTED_AUTHORS" && [ -z "$source" ] && { echo "$num"; return; }
   done < <(_trust_rows "$(jq -c --arg m "<!-- archon-split-from: $issue -->" \
-             '[.[] | select((.body // "") | contains($m))]' <<<"$1" 2>/dev/null)")
+             --arg pre "Split from #$issue by the factory (#270): " \
+             '[.[] | select((.body // "") | contains($m))
+                   | if (.body | startswith($pre)) then .title = "" else . end]' <<<"$1" 2>/dev/null)")
 }
 
 # settle_split — files the waiting part as a new issue blocked on its blocker,
