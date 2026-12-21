@@ -252,12 +252,13 @@ serve_healthy() {  # serve_healthy <tries>
 owner_systemctl() { run systemctl --user -M "$OWNER@" "$@"; }
 # restore_link: point $LINK back where cutover found it, as recorded in
 # $LINK_PREV (the engine's cli.ts when nothing was). Both live in $OWNER's
-# home: root reads $LINK_PREV only as the file cutover wrote, never through a
-# symlink, and its content is a link target, never an option to ln.
+# home: root opens $LINK_PREV with O_NOFOLLOW (an [ -L ] check before reading
+# could be raced), and its content is a link target, never an option to ln.
 restore_link() {
-    local prev=""
-    if [ -L "$LINK_PREV" ]; then done_ "$LINK_PREV is a symlink — ignored"
-    else prev=$(cat "$LINK_PREV" 2>/dev/null || true); fi
+    local prev
+    if ! prev=$(dd if="$LINK_PREV" iflag=nofollow status=none 2>/dev/null) && [ -L "$LINK_PREV" ]; then
+        done_ "$LINK_PREV is a symlink — ignored"; prev=""
+    fi
     prev=${prev:-$ENGINE/packages/cli/src/cli.ts}
     if [ "$(readlink "$LINK" 2>/dev/null)" = "$SHIM" ]; then
         run ln -sfn -- "$prev" "$LINK" && run chown -h "$OWNER:$OWNER" "$LINK" && done_ "$LINK -> $prev"
