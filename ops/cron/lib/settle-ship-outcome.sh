@@ -468,7 +468,7 @@ defers=0
 health_filed=1
 title="" body="" issue_labels="" view_ok=0
 security_label=0
-if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels 2>/dev/null) \
+if view=$(gh issue view "$issue" --repo "$repo" --json title,body,labels,author 2>/dev/null) \
     && body=$(jq -r '.body // ""' <<<"$view" 2>/dev/null); then
   view_ok=1
   title=$(jq -r '.title // ""' <<<"$view")
@@ -1144,6 +1144,7 @@ qualify_bare_refs() {
 settle_tracked_elsewhere() {
   local target security state list num="" how n url problem fix repo_lc
   local title="$title"
+  local src_source="" restated=0 bridge_label=""
   local -a named_nums open_nums=() labels=()
   repo_lc="${repo,,}"
   target=$(fix_elsewhere_target) || return 0
@@ -1206,12 +1207,48 @@ settle_tracked_elsewhere() {
   fi
 
   if [ -z "$num" ]; then
+    # SEC-05: $body/$title are a bridge's raw, attacker-written text when
+    # the source is Sentry, feedback, Annie, etc., or an issue screening has
+    # already restated as untrusted — either way, never copy that verbatim
+    # into a new, trusted, archon:queued issue in $target: that launders it
+    # past the target's own screening. File the sanitized restatement
+    # instead, and carry the bridge label so the target screens it again.
+    # shellcheck source=lib/trust.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+    # shellcheck source=lib/screen.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
+    declare -F _screen_render_block >/dev/null || return 0
+    src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null) || return 0
+    jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
+      'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+
     labels=(--label archon:queued)
     if [ "$security" = true ]; then
       gh label create security --repo "$target" --color B60205 --description "Security finding" >/dev/null 2>&1 || true
       labels+=(--label security)
     fi
-    problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
+    if [ -n "$src_source" ] || [ "$restated" = 1 ]; then
+      if ! state=$(jq -ce 'select(.v == 1 and (.summary | length > 0))' \
+                     "$(_screen_state_file "$project" "$issue")" 2>/dev/null); then
+        echo "$(date -Is) [issue-pickup] $project: #$issue — bridge-sourced (or restated) with no restatement on record; not filed in $target, asking the owner"
+        return 0
+      fi
+      problem=$(_screen_render_block "$state")
+      title="Fix for $repo#$issue (from ${src_source:-the restatement})"
+      case "$src_source" in
+        sentry*) bridge_label=sentry ;;
+        feedback) bridge_label=feedback ;;
+        musenmingle-health) bridge_label=scraper-broken ;;
+        annie-annotation) problem="<!-- annie-annotation: restated -->
+${problem}" ;;
+      esac
+      if [ -n "$bridge_label" ]; then
+        gh label create "$bridge_label" --repo "$target" --color ededed --description "Carried over from $repo (SEC-05)" >/dev/null 2>&1 || true
+        labels+=(--label "$bridge_label")
+      fi
+    else
+      problem=$(jq -rn --arg b "$body" '$b | gsub("<!--[\\s\\S]*?-->"; "")')
+    fi
     fix=$verdict_block
     title=$(qualify_bare_refs "$title")
     problem=$(qualify_bare_refs "$problem")
