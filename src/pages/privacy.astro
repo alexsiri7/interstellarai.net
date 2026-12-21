@@ -4,18 +4,19 @@ import Layout from "../layouts/Layout.astro";
 
 <Layout
   title="Privacy · InterStellar AI"
-  description="Privacy policy for InterStellar AI's internal tools and the OAuth apps they use, including how Google user data is accessed, stored and never shared."
+  description="Privacy policy for InterStellar AI's internal tools and the OAuth apps they use, including how Google user data is accessed, stored and never shared, and the in-app feedback service."
 >
   <section class="pf-hero">
     <div class="wrap-prose">
       <h1>Privacy</h1>
-      <p class="lede">What the internal tools behind interstellarai.net do with the data they can reach. Last updated 6 December 2026.</p>
+      <p class="lede">What the internal tools behind interstellarai.net do with the data they can reach. Last updated 21 December 2026.</p>
     </div>
   </section>
   <section class="adr-body">
     <div class="wrap-prose">
       <h2>Scope</h2>
       <p>This policy covers the private, single-user tools that run on InterStellar AI's own machines, such as the backup job that mirrors the owner's Google Drive to local storage, and the OAuth apps registered for them (for example <code>interstellar-rclone</code>). These apps are not offered to the public: the only person who signs in to them is the owner, using their own account.</p>
+      <p>It also covers the feedback service that the Cosmic Match and Un-Reminder apps use to file player feedback; see <a href="#feedback-service">Feedback service</a>.</p>
 
       <h2>Google user data</h2>
       <ul>
@@ -27,11 +28,21 @@ import Layout from "../layouts/Layout.astro";
       </ul>
       <p>The use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
+      <h2 id="feedback-service">Feedback service</h2>
+      <ul>
+        <li><strong>What is received:</strong> the feedback type and message, a screenshot if the app attaches one, and the app version, OS and device name the app sends.</li>
+        <li><strong>Where it goes:</strong> it is filed as an issue on the app's public GitHub repository (<a href="https://github.com/alexsiri7/cosmic-match">github.com/alexsiri7/cosmic-match</a> or <a href="https://github.com/alexsiri7/un-reminder">github.com/alexsiri7/un-reminder</a>). Anyone can read it and search engines may index it. GitHub stores it under its own privacy statement. The service runs on Cloudflare Workers.</li>
+        <li><strong>What the service itself keeps:</strong> to cap submissions per day, it counts them per network address (your IPv4 address, or the first half of your IPv6 address). These counts are kept in Cloudflare storage and deleted at the end of the UTC day. The address is never published. The service keeps no copy of the message or screenshot.</li>
+        <li><strong>How long:</strong> a published issue stays until it is deleted.</li>
+        <li><strong>Removal:</strong> on request the issue is deleted. A screenshot is served from a separate GitHub address that can stay reachable after the issue is deleted, until GitHub removes it on request; the developer asks GitHub to remove it as part of a deletion request.</li>
+        <li><strong>Each app's own policy:</strong> <a href="https://alexsiri7.github.io/cosmic-match/privacy.html">Cosmic Match</a> and <a href="https://alexsiri7.github.io/un-reminder/privacy.html">Un-Reminder</a> describe what each app sends and the contact for deletion requests.</li>
+      </ul>
+
       <h2>This website</h2>
-      <p>interstellarai.net is a static site. It sets no cookies, runs no analytics or tracking scripts, and collects no personal data.</p>
+      <p>interstellarai.net is a static site. It sets no cookies, runs no analytics or tracking scripts, and collects no personal data. The feedback service above runs separately, on Cloudflare Workers.</p>
 
       <h2>Contact</h2>
-      <p>Questions about this policy: open an issue at <a href="https://github.com/alexsiri7/interstellarai.net/issues">github.com/alexsiri7/interstellarai.net</a>, or use the support email shown on the app's Google consent screen.</p>
+      <p>Questions about this policy: open an issue at <a href="https://github.com/alexsiri7/interstellarai.net/issues">github.com/alexsiri7/interstellarai.net</a>, or use the support email shown on the app's Google consent screen. Requests to delete or access feedback can use the contact given in the app's privacy policy, or an issue here; issues here are public.</p>
     </div>
   </section>
 </Layout>
