@@ -139,8 +139,8 @@ ops_review_new_hosts() {
 # fact, or whose output lost values to redaction, to <unverified-file>, named
 # as the review named it (`stat -- ~/x`, not the home path). Appends every
 # line it observed to <withheld-file>, for ops_review_withhold, so none
-# reaches a comment, and fails when it could not. Neither the hostname nor
-# the account name is printed.
+# reaches a comment, and fails when it could not. Its header names neither
+# the host nor the account.
 # The JSON never reaches a shell: an argument must match its kind's pattern
 # and is passed as one word.
 ops_review_host_checks() {
@@ -445,23 +445,26 @@ for row in "${ROWS[@]}"; do
     VERDICT=$(final_verdict "$VERDICT_JSON")
     if [ "$VERDICT" = escalate ] && FACTS=$(printf '%s' "$VERDICT_JSON" | jq -e '.host_checks // [] | length | select(. > 0)'); then
       log "PR #$NUM: the escalation names $FACTS host facts; checking them and reviewing again"
-      if ! ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" "$TMP/withheld" > "$TMP/hostfacts" \
-         || ! CHECKED_JSON=$(ops_review_withhold "$TMP/withheld" <<<"$VERDICT_JSON"); then
+      if ! ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" "$TMP/withheld" > "$TMP/hostfacts"; then
         skip "could not record what the host checks printed"; continue
       fi
+      CHECKED_JSON=$VERDICT_JSON
       review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" "$TMP/hostfacts" > "$TMP/prompt"
-      if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
+      if ! SECOND_JSON=$(run_review "$TMP/prompt"); then
         skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
       fi
-      if ! VERDICT_JSON=$(ops_review_withhold "$TMP/withheld" <<<"$VERDICT_JSON"); then
+      # A fact first named on the second review has had no check. It is found
+      # before withholding, which maps distinct facts to one text, and named
+      # after.
+      if ! VERDICT_JSON=$(ops_review_withhold "$TMP/withheld" <<<"$SECOND_JSON") \
+         || ! NEW_FACTS=$(jq -c --argjson c "$CHECKED_JSON" '{summary: "", findings: [],
+              host_checks: [.host_checks // [] | .[] | select({kind, arg} | IN($c.host_checks[] | {kind, arg}) | not)] | unique_by({kind, arg})}' <<<"$SECOND_JSON" \
+              | ops_review_withhold "$TMP/withheld" \
+              | jq -r '.host_checks[] | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")'); then
         skip "could not withhold host detail from the review"; continue
       fi
       VERDICT=$(final_verdict "$VERDICT_JSON")
-      # A fact first named on the second review has had no check. Both sides
-      # are withheld alike, so a checked fact that names $HOME still matches.
-      [ "$VERDICT" != escalate ] || printf '%s' "$VERDICT_JSON" | jq -r --argjson c "$CHECKED_JSON" '
-        [.host_checks // [] | .[] | {kind, arg}] - [$c.host_checks[] | {kind, arg}] | unique[]
-        | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")' >> "$TMP/unverified"
+      [ "$VERDICT" != escalate ] || [ -z "$NEW_FACTS" ] || printf '%s\n' "$NEW_FACTS" >> "$TMP/unverified"
     fi
     SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""'); SUMMARY=${SUMMARY//$'\n'/ }
     UNVERIFIED=""

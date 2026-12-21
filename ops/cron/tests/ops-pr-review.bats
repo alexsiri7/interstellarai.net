@@ -390,14 +390,22 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
 }
 
-@test "a first review the host detail cannot be withheld from gets no second review" {
+@test "a fact only the second review names is unverified even when it withholds to the same text as a checked one" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
-    jq -nc --argjson h "$SUDOERS_CONCERN" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
-             findings: [], host_checks: $h}}' > "$T/claude-out-1"
+    printf '#!/usr/bin/env bash\necho "$2"\n' > "$STUB_BIN/stat"
+    out_n 1 escalate '[{"kind": "path", "arg": "/etc/archon/one.conf", "claim": "the file exists"}]'
+    out_n 2 escalate "$(jq -nc --arg h "$HOME" '[{kind: "path", arg: "/etc/archon/one.conf", claim: "the file exists"},
+                                                {kind: "path", arg: $h, claim: "the home is private"}]')"
     review
-    [ "$(calls claude)" -eq 1 ]
-    [ "$(calls 'gh pr comment')" -eq 0 ]
-    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+    grep -qF '(not verified on the host: path (host detail withheld))' "$T/comments"
+    run ! grep -qF "$HOME" "$T/comments"
+}
+
+@test "a home path shorter than the withholding floor is still withheld" {
+    source <(awk '/^ops_review_withhold\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON/ops-pr-review.sh")
+    : > "$T/withheld"
+    HOME=/h5 run ops_review_withhold "$T/withheld" <<<'{"summary": "/h5/x exists", "findings": []}'
+    [ "$(jq -r .summary <<<"$output")" = "(host detail withheld)/x exists" ]
 }
 
 @test "host checks whose output could not be recorded for withholding get no second review" {
