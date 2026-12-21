@@ -1417,7 +1417,7 @@ Split from #$issue by the factory (#421).
   fi
 
   if [ ${#nums[@]} -eq 0 ] || ! route_split_held; then
-    echo "$(date -Is) [issue-pickup] $project: #$issue — no open piece holds #$issue; asking the owner"
+    echo "$(date -Is) [issue-pickup] $project: #$issue —${link_note} no open piece holds #$issue; asking the owner"
     return 0
   fi
   numlist=$(printf '#%s, ' "${nums[@]}") numlist=${numlist%, }
