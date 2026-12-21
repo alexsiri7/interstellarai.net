@@ -41,12 +41,12 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
     grep -qx 'Cmnd_Alias ARCHON_OPS   = /usr/local/sbin/archon-user-install, /usr/local/sbin/archon-host-install, /usr/local/sbin/archon-ops-promote' <<<"$rules"
     grep -qx 'Defaults!ARCHON_AS !use_pty' <<<"$rules"
     # no ALL as root or any user, no SETENV, no runas list beyond archon/root
-    ! grep -E '\((ALL|[^)]*,)' <<<"$rules"
-    ! grep -E '\(root\).*:[[:space:]]*ALL' <<<"$rules"
-    ! grep -E '(^|[^O])SETENV' <<<"$rules"
-    ! grep -E 'env_keep|!env_reset|setenv' <<<"$rules"
+    ! grep -E '\((ALL|[^)]*,)' <<<"$rules" || false
+    ! grep -E '\(root\).*:[[:space:]]*ALL' <<<"$rules" || false
+    ! grep -E '(^|[^O])SETENV' <<<"$rules" || false
+    ! grep -E 'env_keep|!env_reset|setenv' <<<"$rules" || false
     # nothing root may run lives where asiri or archon can write
-    ! grep -E '/mnt/|/home/|/tmp/|~' <<<"$rules"
+    ! grep -E '/mnt/|/home/|/tmp/|~' <<<"$rules" || false
     [ "$(grep -c '^asiri ' <<<"$rules")" -eq 3 ]
 }
 
@@ -161,7 +161,7 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
     [ "$(grep -c ALLOW_ALL_REPOS_TOKEN "$T/etc-archon-user/config")" -eq 1 ]
     ARCHON_USER_INSTALL_SANDBOX="$T" run "$D/install.sh" --no-allow-all-repos-token
     [ "$status" -eq 0 ]
-    ! grep -q '^ALLOW_ALL_REPOS_TOKEN' "$T/etc-archon-user/config"
+    ! grep -q '^ALLOW_ALL_REPOS_TOKEN' "$T/etc-archon-user/config" || false
     [ ! -e "$T/sudoers.d/archon-user" ]    # the opt-in modes never touch sudoers
 }
 
@@ -201,9 +201,9 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
 
 @test "no root write into archon's home goes through a path archon controls (steps 5, 6, claude token)" {
     # every install -d / ln / chmod there runs as archon; files go through write_ah_file
-    ! grep -nE '^[[:space:]]*run (install -d|ln -sfn|chmod|chown)[^#]*"\$AH/' "$D/install.sh"
-    ! grep -nE 'write_file "\$AH/|write_file "\$dir/claude.env' "$D/install.sh"
-    ! grep -n 'rsync -a ' "$D/install.sh"
+    ! grep -nE '^[[:space:]]*run (install -d|ln -sfn|chmod|chown)[^#]*"\$AH/' "$D/install.sh" || false
+    ! grep -nE 'write_file "\$AH/|write_file "\$dir/claude.env' "$D/install.sh" || false
+    ! grep -n 'rsync -a ' "$D/install.sh" || false
     grep -q 'runuser -u $ARCHON_USER --" "$src/" "env:$dst/"' "$D/install.sh"
 }
 
