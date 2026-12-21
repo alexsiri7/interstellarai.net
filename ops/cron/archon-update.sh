@@ -997,6 +997,16 @@ if ! run_step test-scripts "$WORKTREE" bun test --timeout 30000 ./scripts/ \
     fail_run test-scripts "scripts/ tests failed" "$(test_fail_detail)"
 fi
 drop_pristine
+# EXCUSED_NAMED_FAILURES is scoped to the test/test-scripts steps above —
+# both have now either passed or excused every named failure (any
+# non-excused failure already exited via fail_run, above). Clearing it here,
+# not inside drop_pristine itself, matters: drop_pristine also runs ahead of
+# fail_run's own test_fail_detail() in the two branches above, and clearing
+# it there would blank the step's own excused-failure filtering before
+# test_fail_detail ever reads it. A later step's own step_tail
+# (generate-bundled, push, the forge-check rollback) must never filter its
+# raw log through these two steps' excused names.
+EXCUSED_NAMED_FAILURES=""
 if grep -q '"generate:bundled"' "$WORKTREE/package.json" 2>/dev/null; then
     if ! run_step generate-bundled "$WORKTREE" bun run generate:bundled; then
         fail_run generate-bundled "bun run generate:bundled failed" "$(step_tail)"

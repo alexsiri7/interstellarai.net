@@ -1244,6 +1244,24 @@ route_split_pack_drift() {
     fi
   done
 
+  local maxitems_line pack_maxitems local_maxitems
+  maxitems_line=$(printf '%s\n' "$issues_block" | grep -oE 'maxItems: [0-9]+' | head -n1)
+  pack_maxitems=$(printf '%s' "$maxitems_line" | grep -oE '[0-9]+')
+  local_maxitems=$(jq -r '.properties.issues.maxItems' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$maxitems_line" ] || [ "$pack_maxitems" != "$local_maxitems" ]; then
+    echo "the issues.maxItems bound"
+    return 0
+  fi
+
+  local comment_line pack_comment local_comment
+  comment_line=$(printf '%s\n' "$section" | grep -oE "comment: \\{ type: string, pattern: '[^']*' \\}" | head -n1)
+  pack_comment=$(printf '%s' "$comment_line" | grep -oE "'[^']*'" | sed "s/^'//;s/'\$//")
+  local_comment=$(jq -r '.properties.comment.pattern' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$comment_line" ] || [ "$pack_comment" != "$local_comment" ]; then
+    echo "the comment pattern"
+    return 0
+  fi
+
   return 1
 }
 

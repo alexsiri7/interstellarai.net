@@ -4540,6 +4540,21 @@ route_split_log() {
     done
 }
 
+@test "route split: a failed piece filing creates no sub-issue link or comment and asks the owner" {
+    lachesis_on
+    route_split_log
+    export GH_CREATE_RC=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 1 ]
+    [ "$(gh_calls 'sub_issues')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-route-split')" -eq 0 ]
+    assert_parked 7
+    grep -q '^ask_question' "$LACHESIS_ARGV"
+}
+
 @test "route split: no open piece holding the issue parks it instead of releasing it" {
     route_split_log
     fixture sub-7 $'1\t0'
@@ -4709,6 +4724,7 @@ nodes:
             required: [key, title, body]
         existing:
           type: array
+        comment: { type: string, pattern: '\S' }
   - id: publish
     script: publish
 EOF
@@ -4768,6 +4784,36 @@ EOF
     [ "$(gh_calls 'issue create')" -eq 0 ]
     [ ! -e "$T/claude-argv" ]
     [[ "$output" == *"the issues.title pattern in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
+    assert_parked 7
+}
+
+@test "route split: a live engine whose slice schema's issues.maxItems bound has changed is not silently trusted — asks the owner" {
+    route_split_log
+    live_pack_fixture
+    sed -i 's/maxItems: 12/maxItems: 20/' \
+        "$ARCHON_LIVE_DIR/.archon/workflows/sdlc/split/archon-split.yaml"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [[ "$output" == *"the issues.maxItems bound in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
+    assert_parked 7
+}
+
+@test "route split: a live engine whose slice schema's comment pattern has changed is not silently trusted — asks the owner" {
+    route_split_log
+    live_pack_fixture
+    sed -i "/comment: { type: string, pattern:/s/pattern: '[^']*' }/pattern: 'X' }/" \
+        "$ARCHON_LIVE_DIR/.archon/workflows/sdlc/split/archon-split.yaml"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 0 ]
+    [ ! -e "$T/claude-argv" ]
+    [[ "$output" == *"the comment pattern in the live engine checkout no longer matches this script's copy; asking the owner"* ]]
     assert_parked 7
 }
 

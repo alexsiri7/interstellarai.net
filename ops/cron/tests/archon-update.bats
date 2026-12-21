@@ -73,6 +73,7 @@ setup() {
     export STUB_VALIDATE_NEW_ERROR=""    # workflow that errors only under the new CLI
     export STUB_VALIDATE_NEW_DROP=""     # workflow the new CLI no longer lists
     export STUB_GENERATE_CHANGE=0        # 1: generate:bundled rewrites the generated file
+    export STUB_GENERATE_FAIL=""         # non-empty: generate:bundled exits 1, printing this text
     export STUB_BUN_LOCK_CHANGE=0        # 1: bun install (unfrozen) rewrites bun.lock
     export STUB_HEALTH_FAIL_VERSION=""   # live VERSION for which the health URL answers 500
     export STUB_FORGE_FAIL_VERSION=""    # live VERSION for which archon-forge-check fails
@@ -247,6 +248,7 @@ case "$*" in
         echo "Ran 147 tests across 3 files."
         exit "$rc" ;;
     "run generate:bundled")
+        if [ -n "$STUB_GENERATE_FAIL" ]; then echo "$STUB_GENERATE_FAIL"; exit 1; fi
         [ "$STUB_GENERATE_CHANGE" = 1 ] && echo "// regenerated for $(cat VERSION)" >> packages/workflows/src/defaults/bundled-defaults.generated.ts
         echo "Wrote bundled-defaults.generated.ts"; exit 0 ;;
     */packages/cli/src/cli.ts" validate workflows --cwd "*)
@@ -649,6 +651,17 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
     [ ! -d "$T/wt/archon-update-v0.11.0-pristine" ]
     ! git -C "$T/live" worktree list | grep -q pristine
+}
+
+@test "a later step's own failure log is not filtered through an earlier, unrelated step's excused test names" {
+    publish_release 0.11.0
+    export STUB_TEST_FAIL="widget renders"
+    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
+    export STUB_GENERATE_FAIL="generate:bundled failed: @archon/cli test: (fail) widget renders detected during regeneration"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "generate-bundled" ]
+    grep -qF "$STUB_GENERATE_FAIL" "$GH_ARGV"
 }
 
 @test "a test failing only under the merge still fails, and the issue names only it" {
