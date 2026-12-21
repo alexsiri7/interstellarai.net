@@ -12,4 +12,4 @@ In-app feedback from mobile/web projects (Cosmic Match, Un-Reminder) needs a sec
 
 ## What
 
-Cloudflare Worker at `feedback.alexsiri7.workers.dev` (in `workers/feedback/`). Receives feedback payloads (description + optional screenshot), creates GitHub issues via GitHub API. Auth via shared secret header. Abuse is bounded by daily per-repo and per-client-network admission caps (`src/quota.ts`); the worker sends no CORS headers.
+Cloudflare Worker at `feedback.alexsiri7.workers.dev` (in `workers/feedback/`). Receives feedback payloads (description + optional screenshot), creates GitHub issues via GitHub API. There is no client auth; abuse is bounded by daily per-repo and per-client-network admission caps (`src/quota.ts`); the worker sends no CORS headers.
