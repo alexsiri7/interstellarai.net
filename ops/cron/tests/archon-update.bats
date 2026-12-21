@@ -516,12 +516,12 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(cat "$T/state/archon-update-issue-v0.11.0")" = "https://github.com/alexsiri7/Archon/issues/101" ]
     # nothing left behind, live untouched, nothing ran in the worktree
     [ ! -d "$T/wt/archon-update-v0.11.0" ]
-    ! git -C "$T/live" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0
+    ! git -C "$T/live" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0 || false
     [ "$(live_sha)" = "$before" ]
     [ "$(live_branch)" = "upstream-sync-0.10" ]
     [ ! -f "$BUN_ARGV" ]
     [ ! -f "$SYSTEMCTL_ARGV" ]
-    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0
+    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0 || false
 
     # second run, same tag: ntfy again, no second issue
     rm -f "$NTFY_LOG"
@@ -552,7 +552,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     rm -f "$GH_ARGV"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    ! grep -q '^issue create' "$GH_ARGV"
+    ! grep -q '^issue create' "$GH_ARGV" || false
     grep -qxF 'issue close https://github.com/alexsiri7/Archon/issues/250 --repo alexsiri7/Archon --reason not planned --comment superseded by #101: the next sync goes from v0.10.1 straight to v0.14.0' "$GH_ARGV"
     [ "$(grep -c '^issue close' "$GH_ARGV")" -eq 1 ]
     [ ! -f "$T/state/archon-update-issue-v0.12.9" ]
@@ -595,8 +595,8 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     grep -q "^Archon update FAILED: type-check | bun run type-check failed. Worktree kept for inspection: $wt (branch upstream-sync-0.11.0)" "$NTFY_LOG"
     [ "$(issues_filed)" -eq 1 ]
     grep -q -- '--title Upstream v0.11.0 bun run type-check failed' "$GH_ARGV"
-    ! grep -q 'test' "$BUN_ARGV"                        # stopped at the failing step
-    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0
+    ! grep -q 'test' "$BUN_ARGV" || false               # stopped at the failing step
+    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0 || false
     [ "$(live_sha)" = "$before" ]
     [ "$(live_branch)" = "upstream-sync-0.10" ]
     [ ! -f "$SYSTEMCTL_ARGV" ]
@@ -619,7 +619,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(status_field last_run_failed)" = "test" ]
     grep -q 'workflowRunCommand > applies the config' "$GH_ARGV"
     [ "$(live_branch)" = "upstream-sync-0.10" ]
-    ! grep -q 'generate:bundled' "$BUN_ARGV"
+    ! grep -q 'generate:bundled' "$BUN_ARGV" || false
 
     export STUB_TEST_FAIL=""
     export STUB_VALIDATE_NEW_ERROR="archon-ship"
@@ -632,7 +632,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     grep -q '^Archon update FAILED: validate | workflow validation regressed under v0.11.0' "$NTFY_LOG"
     grep -q 'archon-ship' "$GH_ARGV"
     [ "$(live_branch)" = "upstream-sync-0.10" ]
-    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0
+    ! git -C "$T/origin.git" show-ref --verify --quiet refs/heads/upstream-sync-0.11.0 || false
     [ ! -f "$SYSTEMCTL_ARGV" ]
 }
 
@@ -741,7 +741,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$status" -eq 1 ]
     [ "$(status_field last_run_failed)" = "test" ]
     [ ! -d "$T/wt/archon-update-v0.11.0-pristine" ]
-    ! grep -q -- '-pristine ::' "$BUN_ARGV"
+    ! grep -q -- '-pristine ::' "$BUN_ARGV" || false
     [ "$(live_branch)" = "upstream-sync-0.10" ]
     grep -q 'error: boom at module load' "$GH_ARGV"
 }
@@ -815,7 +815,7 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(status_field last_run_failed)" = "test" ]
     grep -q 'Failing under the merge and not on pristine v0.11.0' "$GH_ARGV"
     grep -q 'a regression introduced only under the merge, in a later group' "$GH_ARGV"
-    ! grep -q 'trigger CLI durable execution > replays on both hosts' "$GH_ARGV"
+    ! grep -q 'trigger CLI durable execution > replays on both hosts' "$GH_ARGV" || false
     [ "$(live_branch)" = "upstream-sync-0.10" ]
     [ "$(grep -c '◀' "$T/logs/archon-update-v0.11.0-test.log")" -eq 5 ]
     [ "$(grep -c '◀' "$T/logs/archon-update-v0.11.0-test-pristine.log")" -eq 5 ]
@@ -916,7 +916,7 @@ LOG
     export STUB_TEST_GROUPS_PRISTINE=2
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    ! grep -q 'not every test group ran on both sides' "$GH_ARGV" 2>/dev/null
+    ! grep -q 'not every test group ran on both sides' "$GH_ARGV" 2>/dev/null || false
     grep -q 'every failure also fails on pristine v0.11.0' "$T/log" 2>/dev/null || printf '%s\n' "$output" | grep -q 'every failure also fails on pristine v0.11.0'
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
 }
@@ -1205,7 +1205,7 @@ STUB
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
     # v0.15+ reads "remote" as a URL: "origin" names no forge host (#399)
     grep -qF 'forge check --json --data {"remote":"https://github.com/alexsiri7/reli.git","operations":["pr.view","pr.create","pr.merge"]}' "$ARCHON_ARGV"
-    ! grep -q 'workflow run archon-forge-check' "$ARCHON_ARGV"
+    ! grep -q 'workflow run archon-forge-check' "$ARCHON_ARGV" || false
     [[ "$output" == *"and archon forge check in $T/projects/reli passed"* ]]
 }
 
@@ -1317,8 +1317,8 @@ STUB
 
 @test "a second tick while one runs exits at the lock" {
     publish_release 0.11.0
-    ( flock 9; sleep 3 ) 9>"$T/state/archon-update.lock" &
-    sleep 0.5
+    ( flock 9; touch "$T/locked"; sleep 3 ) 9>"$T/state/archon-update.lock" &
+    until [ -e "$T/locked" ]; do sleep 0.05; done
     run "$SCRIPT"
     wait
     [ "$status" -eq 0 ]
