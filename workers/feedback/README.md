@@ -34,8 +34,21 @@ first line with mentions neutralised and Markdown, HTML and closing keywords
 stripped, at most 80 characters. See `src/issue.ts`; `npm test` covers it.
 
 Response on success: `201 { success: true, issueUrl, issueNumber }`.
-Errors: `400` invalid body, `403` repo not allowlisted, `502` GitHub API
-failure, `503` worker missing secret.
+Errors: `400` invalid body or missing client address (`CF-Connecting-IP`),
+`403` repo not allowlisted, `405` any method but `POST` (including `OPTIONS`),
+`415` content type other than `application/json`, `429` with `Retry-After`
+when a daily cap is reached, `502` GitHub API failure, `503` worker missing
+secret.
+
+## Limits
+
+Each allowlisted repo admits at most 50 submissions per UTC day, and at most 10
+per client network (an IPv4 address, or an IPv6 /64). The counts live in the
+`FeedbackQuota` Durable Object, one instance per repo; the constants are in
+`src/quota.ts`. A refused request gets `429` with `Retry-After` set to the
+seconds until the next UTC midnight.
+
+The worker sends no CORS headers: its clients are native apps.
 
 ## Allowlist
 
