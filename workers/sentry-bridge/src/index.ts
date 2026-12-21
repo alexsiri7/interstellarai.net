@@ -18,6 +18,8 @@
 //   SENTRY_CLIENT_SECRET — HMAC-SHA256 key for signature verification.
 //   GITHUB_TOKEN         — PAT with Issues:write on the mapped repos.
 
+import { buildIssueBody, issueTitle, type SentryIssue } from "./issue";
+
 interface Env {
   SENTRY_CLIENT_SECRET: string;
   GITHUB_TOKEN: string;
@@ -40,20 +42,12 @@ const SENTRY_LABEL_NAME = "sentry";
 const SENTRY_LABEL_COLOR = "362d59"; // Sentry brand purple.
 const SENTRY_LABEL_DESC = "Auto-filed from a Sentry event via sentry-bridge.";
 
-const MAX_TITLE_CHARS = 150;
 const USER_AGENT = "sentry-bridge-worker";
 
 interface SentryIssuePayload {
   action?: string;
   data?: {
-    issue?: {
-      id?: string | number;
-      title?: string;
-      permalink?: string;
-      culprit?: string;
-      project?: { slug?: string };
-      metadata?: { value?: string; filename?: string; function?: string };
-    };
+    issue?: SentryIssue;
   };
 }
 
@@ -154,30 +148,6 @@ async function ensureSentryLabel(token: string, repo: string): Promise<void> {
   }).catch(() => {});
 }
 
-function buildIssueBody(issue: NonNullable<SentryIssuePayload["data"]>["issue"]): string {
-  const lines: string[] = [];
-  lines.push(`Automatically created from Sentry — do not edit the title (used for dedup).`);
-  lines.push("");
-  if (issue?.permalink) lines.push(`**Sentry link:** ${issue.permalink}`);
-  if (issue?.id !== undefined) lines.push(`**Sentry issue ID:** ${issue.id}`);
-  if (issue?.project?.slug) lines.push(`**Project:** ${issue.project.slug}`);
-  if (issue?.culprit) lines.push(`**Culprit:** \`${issue.culprit}\``);
-  const meta = issue?.metadata;
-  if (meta?.value) {
-    lines.push("");
-    lines.push("### Error");
-    lines.push("```");
-    lines.push(meta.value);
-    lines.push("```");
-  }
-  if (meta?.filename || meta?.function) {
-    const where = [meta.function, meta.filename].filter(Boolean).join(" @ ");
-    lines.push("");
-    lines.push(`**First frame:** \`${where}\``);
-  }
-  return lines.join("\n");
-}
-
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
@@ -238,8 +208,7 @@ export default {
     // Make sure the "sentry" label exists (best effort).
     await ensureSentryLabel(env.GITHUB_TOKEN, repo);
 
-    const rawTitle = sentryIssue.title?.trim() || "Sentry error";
-    const title = `[Sentry] ${rawTitle}`.slice(0, MAX_TITLE_CHARS);
+    const title = issueTitle(sentryIssue);
     const body = buildIssueBody(sentryIssue);
 
     // First attempt with all labels. If 422 (label doesn't exist and ensure

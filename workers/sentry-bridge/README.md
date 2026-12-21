@@ -12,6 +12,8 @@ Sentry issue.created
   → this worker (POST /sentry)
       - verify signature
       - map data.issue.project.slug → GitHub repo
+      - render event text inert (code fences/spans, plain title) and redact
+        email and IPv4 addresses
       - dedup by "Sentry issue ID: <id>" body marker
       - create issue with labels [bug, sentry, archon:queued]
   → archon pipeline auto-queues it after 5 minutes
@@ -22,6 +24,10 @@ The worker's dedup only sees its own issues. If a Sentry alert rule also has a
 filed twice, about a second apart; switch that action off in Sentry's alert
 rules. `ops/cron/issue-pickup-cron.sh` closes such duplicates regardless
 (`dedupe_sentry`, keyed on the `sentry.io/issues/<id>` link in the body).
+
+Event text (title, culprit, error value, frame) can be forged by anyone with
+the project's public DSN, so `src/issue.ts` renders it as code in the body and
+as plain text in the title. Its `npm test` suite covers that rendering.
 
 ## One-time Sentry setup (user action)
 
