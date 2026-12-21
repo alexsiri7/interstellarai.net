@@ -328,9 +328,11 @@ calls() { grep -c "^$1" "$T/argv" || true; }
              summary: "sudo -n -l shows (archon) NOSETENV: NOPASSWD: ALL", findings: []}}' > "$T/claude-out-2"
     export SUDO_OUT='User asiri may run the following commands on interstellar:\n    (archon) NOSETENV: NOPASSWD: ALL'
     printf '#!/usr/bin/env bash\necho stub-hostname\n' > "$STUB_BIN/uname"
-    chmod +x "$STUB_BIN/uname"
+    printf '#!/usr/bin/env bash\necho stub-account\n' > "$STUB_BIN/id"
+    chmod +x "$STUB_BIN/uname" "$STUB_BIN/id"
     review
     run ! grep -qF stub-hostname "$T/prompt-2"
+    run ! grep -qF stub-account "$T/prompt-2"
     grep -qF '(host detail withheld)' "$T/comments"
     run ! grep -q NOPASSWD "$T/comments"
     jq -e '.verdict | contains("(host detail withheld)") and (contains("NOPASSWD") | not)' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
@@ -361,6 +363,43 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     grep -qx "stat -- $HOME/.config/x" "$T/argv"
     grep -qF '(not verified on the host: stat -- ~/.config/x)' "$T/comments"
     ! grep -qF "$HOME" "$T/comments"
+}
+
+@test "a checked path fact under the home path stays settled, and a quoted line holding it goes whole" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "  File: %s/.config/x"\n' "$HOME" > "$STUB_BIN/stat"
+    out_n 1 escalate "$(jq -nc --arg h "$HOME" '[{kind: "path", arg: "\($h)/.config/x", claim: "the file exists"}]')"
+    jq -nc --arg h "$HOME" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "stat shows File: \($h)/.config/x", findings: [],
+             host_checks: [{kind: "path", arg: "\($h)/.config/x", claim: "the file exists"}]}}' > "$T/claude-out-2"
+    review
+    grep -qF 'stat shows (host detail withheld)' "$T/comments"
+    run ! grep -qF 'not verified on the host' "$T/comments"
+    run ! grep -qF '.config/x' "$T/comments"
+}
+
+@test "a second review the host detail cannot be withheld from posts nothing and is retried" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true, findings: []}}' > "$T/claude-out-2"
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/interstellarai.net-500" ]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+}
+
+@test "host checks whose output could not be recorded for withholding get no second review" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 escalate
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/tee"
+    chmod +x "$STUB_BIN/tee"
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
 }
 
 @test "an unverified host fact of one PR is not in another PR's hold reason" {

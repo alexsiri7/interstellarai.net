@@ -137,16 +137,16 @@ ops_review_new_hosts() {
 # token; a sudo listing carries none, and its NOPASSWD: tags would read as
 # one); appends the command of each check whose result does not settle its
 # fact, or whose output lost values to redaction, to <unverified-file>, named
-# as the review named it (`stat -- ~/x`, not the home path). Appends $HOME and
-# every line it observed to <withheld-file>, for ops_review_withhold, so none
-# reaches a comment. The hostname is never printed.
+# as the review named it (`stat -- ~/x`, not the home path). Appends every
+# line it observed to <withheld-file>, for ops_review_withhold, so none
+# reaches a comment, and fails when it could not. Neither the hostname nor
+# the account name is printed.
 # The JSON never reaches a shell: an argument must match its kind's pattern
 # and is passed as one word.
 ops_review_host_checks() {
   local kind arg claim label out redacted rc settled why n=0
   local -a argv
-  printf '%s\n' "$HOME" >> "$3"
-  printf 'Checked as %s on the live host:\n' "$(id -un)"
+  printf 'Checked on the live host, as the user this review runs as:\n'
   while IFS=$'\x1f' read -r kind arg claim; do
     n=$((n + 1)) argv=() settled=""
     # shellcheck disable=SC2016  # $1 is the inner bash's
@@ -178,7 +178,7 @@ ops_review_host_checks() {
       [ "$kind" = sudo ] || redacted=$(ship_breaker_redact <<<"$out")
       [ "$redacted" = "$out" ] || out=$redacted settled="" why="values in its output are redacted"
       printf '$ %s\nexit %s\n' "$label" "$rc"
-      printf '%s\n' "$out" | head -n 40 | tee -a "$3"
+      head -n 40 <<<"$out" | tee -a "$3" || return 1
       [ -n "$settled" ] || printf 'not verified on the host: %s\n' "$why"
     fi
     [ -n "$settled" ] || printf '%s\n' "$label" >> "$2"
@@ -189,14 +189,15 @@ ops_review_host_checks() {
 }
 
 # ops_review_withhold <withheld-file> — the verdict JSON on stdin, compact,
-# with each line of <withheld-file> (trimmed, 8 characters or more, longest
-# first) replaced by "(host detail withheld)" in every text the script posts:
-# the summary, the findings and the named host facts. The review is told not
-# to quote what the host checks printed; this holds when it does anyway.
-# Shorter strings are left: they would mangle unrelated words.
+# with $HOME and each line of <withheld-file> (trimmed, 8 characters or more)
+# replaced, longest first, by "(host detail withheld)" in every text the
+# script posts: the summary, the findings and the named host facts. The review
+# is told not to quote what the host checks printed; this holds when it does
+# anyway. Shorter lines are left: they would mangle unrelated words. Longest
+# first, so a line that holds $HOME goes whole, not just its $HOME.
 ops_review_withhold() {
-  jq -c --rawfile w "$1" '
-    ($w | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length >= 8)) | unique | sort_by(-length)) as $ws
+  jq -c --rawfile w "$1" --arg home "$HOME" '
+    ($w | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length >= 8)) | . + [$home] | unique | sort_by(-length)) as $ws
     | def withhold: reduce $ws[] as $s (.; split($s) | join("(host detail withheld)"));
     (.summary, .findings[]?.file, .findings[]?.title, .findings[]?.detail,
      .host_checks[]?.arg, .host_checks[]?.claim) |= withhold'
@@ -444,8 +445,10 @@ for row in "${ROWS[@]}"; do
     VERDICT=$(final_verdict "$VERDICT_JSON")
     if [ "$VERDICT" = escalate ] && FACTS=$(printf '%s' "$VERDICT_JSON" | jq -e '.host_checks // [] | length | select(. > 0)'); then
       log "PR #$NUM: the escalation names $FACTS host facts; checking them and reviewing again"
-      ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" "$TMP/withheld" > "$TMP/hostfacts"
-      CHECKED_JSON=$VERDICT_JSON
+      if ! ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" "$TMP/withheld" > "$TMP/hostfacts" \
+         || ! CHECKED_JSON=$(ops_review_withhold "$TMP/withheld" <<<"$VERDICT_JSON"); then
+        skip "could not record what the host checks printed"; continue
+      fi
       review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" "$TMP/hostfacts" > "$TMP/prompt"
       if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
         skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
@@ -454,7 +457,8 @@ for row in "${ROWS[@]}"; do
         skip "could not withhold host detail from the review"; continue
       fi
       VERDICT=$(final_verdict "$VERDICT_JSON")
-      # A fact first named on the second review has had no check.
+      # A fact first named on the second review has had no check. Both sides
+      # are withheld alike, so a checked fact that names $HOME still matches.
       [ "$VERDICT" != escalate ] || printf '%s' "$VERDICT_JSON" | jq -r --argjson c "$CHECKED_JSON" '
         [.host_checks // [] | .[] | {kind, arg}] - [$c.host_checks[] | {kind, arg}] | unique[]
         | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")' >> "$TMP/unverified"
