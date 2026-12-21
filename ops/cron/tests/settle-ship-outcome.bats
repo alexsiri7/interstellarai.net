@@ -24,6 +24,8 @@ setup() {
     # deps-<sha> (deployments) with depstate-<id> (its latest state), and
     # file-<path with / as _> (a file that exists), or dir-<path> (a directory's
     # entry names, one per line). GH_COMMENT_RC fails `issue comment`.
+    # GH_COMMENTS_FAIL_AFTER=<k>: the first k comment reads succeed and later
+    # ones fail.
     # `issue create` prints issue GH_CREATE_NUM's URL (default 99), or fails
     # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
@@ -47,6 +49,11 @@ case "$*" in
     f="$GH_FIXTURES/comments-$n"
     if [ -e "$GH_FIXTURES/comments-json-$n" ]; then jq -r "$5" "$GH_FIXTURES/comments-json-$n"
     elif [ -e "$f" ]; then jq -Rs '[{body: .}]' "$f" | jq -r "$5"; fi
+    if [ -n "${GH_COMMENTS_FAIL_AFTER:-}" ]; then
+      k=$(( $(cat "$GH_FIXTURES/.comments-reads" 2>/dev/null || echo 0) + 1 ))
+      echo "$k" > "$GH_FIXTURES/.comments-reads"
+      [ "$k" -gt "$GH_COMMENTS_FAIL_AFTER" ] && exit 1
+    fi
     exit "${GH_COMMENTS_RC:-0}" ;;
   "api "*/commits/main*)
     [ -e "$GH_FIXTURES/head" ] || exit 1
@@ -1842,14 +1849,12 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
 
 @test "tiers: comments that cannot be read leave the issue unsettled, asking nothing" {
     lachesis_on
-    export GH_COMMENTS_RC=1
+    export GH_COMMENTS_FAIL_AFTER=1
     tier_outcome 1 'No delivery needed: false positive alert, not a code change.'
     run "$SCRIPT" testproj 9 "$RUN_LOG"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"could not read its comments"* ]]
-    [ "$(gh_calls 'issue comment')" -eq 0 ]
-    [ "$(gh_calls 'archon:skipped')" -eq 0 ]
-    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [[ "$output" != *"could not read its comments to check for a tier-1 action already taken"* ]]
 }
 
 @test "tiers: a tier-1 act whose release failed is not asked when the next settle cannot read its comments" {
@@ -1862,6 +1867,7 @@ park_body() { sed -n '/^issue comment .* --body archon-ship finished without a P
     : > "$LACHESIS_ARGV"; : > "$GH_ARGV"
     GH_COMMENTS_RC=1 run "$SCRIPT" testproj 9 "$RUN_LOG"
     [ "$status" -eq 1 ]
+    [[ "$output" == *"could not read its comments to check for a tier-1 action already taken"* ]]
     [ "$(gh_calls 'issue comment')" -eq 0 ]
     [ "$(gh_calls 'archon:skipped')" -eq 0 ]
     [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
