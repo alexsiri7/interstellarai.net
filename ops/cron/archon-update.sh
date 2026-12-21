@@ -331,13 +331,14 @@ run_step() {
 # line instead of being dropped by an unanchored substring match.
 step_tail() {
     if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
+        echo "STEP_TAIL_DEBUG: STEP_LOG=[$STEP_LOG] exists=$([ -f "$STEP_LOG" ] && echo yes || echo no) size=$(wc -c < "$STEP_LOG" 2>/dev/null) excused=[$EXCUSED_NAMED_FAILURES]" >&2
         awk -v excused="$EXCUSED_NAMED_FAILURES" '
             BEGIN { n = split(excused, list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1 }
             { norm = $0
               sub(/^[[:space:]]+/, "", norm)
               sub(/ \[[0-9.]+m?s\]$/, "", norm)
               if (!(norm in seen)) print }
-        ' "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
+        ' "$STEP_LOG" | tail -n 30 | sed 's/^/    /'
     else
         tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
     fi
