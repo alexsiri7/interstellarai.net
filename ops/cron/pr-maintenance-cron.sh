@@ -537,8 +537,9 @@ UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
 # pr_scope_decision <number> <view-json> — prints ok, wait or hold <why>.
 # ok: the PR closes no screened-only issue, or its unsafe-change check passed.
-# wait: the check is still running. hold: the check failed, or the repo has no
-# unsafe-change policy, or anything here could not be read or parsed. Every
+# wait: the check is still running. hold: the check failed, the repo has no
+# unsafe-change policy, a factory branch names no source issue at all (SEC-08
+# interim — see below), or anything here could not be read or parsed. Every
 # step fails closed: this decision is what keeps a PR built from a screened
 # public issue from merging something on the denylist. JSON goes to jq through
 # printf pipes, never here-strings, which need a temp file on a full disk.
@@ -565,6 +566,19 @@ pr_scope_decision() {
       *) echo "hold could not read linked issue #$n"; return ;;
     esac
   done
+  if [ -z "$issues" ]; then
+    # SEC-08 (interim): the PR↔issue linkage above is written by the agent
+    # itself (closingIssuesReferences, or "Fixes #N" in its own body) — an
+    # injected agent can turn this backstop off by leaving it out. A factory
+    # branch naming no source issue could be a screened-issue PR that
+    # dropped the reference, so hold it rather than treat "no screened
+    # issue found" as "nothing to gate".
+    local head_ref
+    head_ref=$(printf '%s' "$view" | jq -r '.headRefName // ""' 2>/dev/null)
+    if [[ "$head_ref" == archon/* ]]; then
+      echo "hold factory PR #$pr names no source issue"; return
+    fi
+  fi
   [ -n "$screened" ] || { echo ok; return; }
   # Every rollup entry of that name must pass: another workflow can publish a
   # job called unsafe-change too.
@@ -874,7 +888,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       # needs the label that routes it to held-pr-review.sh, or it never gets
       # reviewed at all (#267 R1).
       pr_on_hold "$PR" "$HOLD" && continue
-      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
+      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,headRefName,closingIssuesReferences,statusCheckRollup 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
         SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON")
         case "$SCOPE" in
           ok|wait) ;;
@@ -899,7 +913,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # title and body instead, with every such token removed. Reading them fails
     # closed: a bare merge would reintroduce exactly this bug, and the PR is
     # still CLEAN on the next tick 15 minutes later.
-    MERGE_JSON=$(gh pr view "$PR" --json title,body,closingIssuesReferences,statusCheckRollup 2>/dev/null || echo "")
+    MERGE_JSON=$(gh pr view "$PR" --json title,body,headRefName,closingIssuesReferences,statusCheckRollup 2>/dev/null || echo "")
     [ -n "$MERGE_JSON" ] \
       || log "$PROJECT: PR #$PR — could not read title/body for the merge message, retrying next tick"
     PRECONDITION=0

@@ -577,6 +577,27 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     gh_called '^pr merge 700 '
 }
 
+# SEC-08 (interim): the PR↔issue linkage pr_scope_decision reads
+# (closingIssuesReferences, "Fixes #N" in the body) is written by the PR's
+# own author — an injected agent can turn the unsafe-change backstop off by
+# leaving it out. A factory (archon/*) branch naming no source issue at all
+# is held rather than treated as "nothing to gate, merge it".
+@test "scope: a factory PR naming no source issue at all is held, not merged (SEC-08 interim)" {
+    scoped_pr SUCCESS
+    export GH_PR_VIEW='{"title":"Add scraper","body":"No issue reference here.","headRefName":"archon/task-x","statusCheckRollup":[{"name":"unsafe-change","conclusion":"SUCCESS"},{"name":"CI","conclusion":"SUCCESS"}]}'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — not merging: factory PR #700 names no source issue"* ]]
+    ! gh_called '^pr merge'
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
+@test "scope: a non-factory branch naming no source issue is unaffected (no screened issue to gate)" {
+    export GH_PR_LIST="[$(pr 700 false CLEAN alexsiri7 false feature/add-scraper 'Add scraper')]"
+    export GH_PR_VIEW='{"title":"Add scraper","body":"No issue reference here.","statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"}]}'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+}
+
 @test "scope: a PR labelled needs-owner-review is left alone in every phase" {
     export GH_PR_LIST="[$(pr 701 false CLEAN alexsiri7 false | jq -c '.labels=[{"name":"needs-owner-review"}]'), $(pr 702 false DIRTY alexsiri7 false | jq -c '.labels=[{"name":"needs-owner-review"}]')]"
     run "$CRON_DIR/pr-maintenance-cron.sh"
