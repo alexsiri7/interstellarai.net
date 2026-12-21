@@ -327,8 +327,10 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     jq -nc '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
              summary: "sudo -n -l shows (archon) NOSETENV: NOPASSWD: ALL", findings: []}}' > "$T/claude-out-2"
     export SUDO_OUT='User asiri may run the following commands on interstellar:\n    (archon) NOSETENV: NOPASSWD: ALL'
+    printf '#!/usr/bin/env bash\necho stub-hostname\n' > "$STUB_BIN/uname"
+    chmod +x "$STUB_BIN/uname"
     review
-    run ! grep -qF "$(uname -n)" "$T/prompt-2"
+    run ! grep -qF stub-hostname "$T/prompt-2"
     grep -qF '(host detail withheld)' "$T/comments"
     run ! grep -q NOPASSWD "$T/comments"
     jq -e '.verdict | contains("(host detail withheld)") and (contains("NOPASSWD") | not)' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
