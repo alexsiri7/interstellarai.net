@@ -330,21 +330,17 @@ run_step() {
 # excused name's text — a longer, unrelated "(fail) ..." entry — keeps its own
 # line instead of being dropped by an unanchored substring match.
 step_tail() {
-    echo "STEP_TAIL_ENTER excused_empty=$([ -z "$EXCUSED_NAMED_FAILURES" ] && echo yes || echo no)" >&2
     if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
-        echo "STEP_TAIL_DEBUG: STEP_LOG=[$STEP_LOG] exists=$([ -f "$STEP_LOG" ] && echo yes || echo no) size=$(wc -c < "$STEP_LOG" 2>/dev/null) excused=[$EXCUSED_NAMED_FAILURES]" >&2
         awk -v excused="$EXCUSED_NAMED_FAILURES" '
             BEGIN { n = split(excused, list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1 }
             { norm = $0
               sub(/^[[:space:]]+/, "", norm)
               sub(/ \[[0-9.]+m?s\]$/, "", norm)
               if (!(norm in seen)) print }
-        ' "$STEP_LOG" | tail -n 30 | sed 's/^/    /'
-        echo "STEP_TAIL_AWK_DONE rc=$?" >&2
+        ' "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
     else
         tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
     fi
-    echo "STEP_TAIL_EXIT" >&2
 }
 
 # test_failures <log>: the named failures of a bun test log — "(fail) <name>"
@@ -614,12 +610,11 @@ baseline_tests() {
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
     EXCUSED_NAMED_FAILURES=$(comm -12 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
-    echo "BASELINE_DEBUG before=[$before] after=[$after] TEST_REGRESSIONS=[$TEST_REGRESSIONS] EXCUSED_NAMED_FAILURES=[$EXCUSED_NAMED_FAILURES]" >&2
     new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
         <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
         new_unnamed_pkgs=$(printf '%s\n' "$new_unnamed" | sed -E 's/^([^:]+):.*$/\1/' | sort -u)
-        TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log>"
+        TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log: $(printf '%s\n' "$new_unnamed" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')>"
     fi
     new_crashed_pkgs=$(crash_group_regressions "$merged_log" "$pristine_log")
     if [ -n "$new_crashed_pkgs" ]; then
@@ -672,9 +667,7 @@ test_fail_detail() {
         fi
         test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
     fi
-    echo "TEST_FAIL_DETAIL_BEFORE_STEP_TAIL" >&2
     step_tail
-    echo "TEST_FAIL_DETAIL_AFTER_STEP_TAIL" >&2
 }
 
 # Newest final release tag on the upstream remote: vX.Y.Z only, semver order.
