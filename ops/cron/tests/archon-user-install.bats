@@ -345,6 +345,15 @@ STUB
     grep -q '^-u asiri -- sh -c ' "$T/runuser-argv"
 }
 
+@test "--set-gh-token (sandboxed): when the owner cannot take the switch lock, the step refuses before gh auth login" {
+    gh_token_stubs
+    printf alexsiri7 > "$T/archon-home/.gh-login"
+    : > "$T/state"
+    PATH="$T/bin:$PATH" ARCHON_USER_INSTALL_SANDBOX="$T" STUB_PROBE_RC=0 run "$D/install.sh" --set-gh-token < "$T/tok"
+    [ "$status" -eq 1 ]
+    ! grep -q 'auth login' "$T/archon-home/.gh-argv" 2>/dev/null
+}
+
 @test "GH_FACTORY_SWITCH_LOCK's hand-duplicated default agrees between gh-factory.sh and install.sh (R4)" {
     owner_home=$(getent passwd asiri | cut -d: -f6)
     [ -n "$owner_home" ] || skip "asiri user not present in this environment"
