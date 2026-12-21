@@ -14,9 +14,11 @@
 #
 # Five kinds have a workflow (audit_spec). The requirements kind's is the
 # override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
-# which picks its specification itself and ignores the prompt. When the offer is
-# another kind, the sweep runs the oldest due workflow-backed audit from
-# read_audit_history instead, in a repo with no open audit issue, so an
+# which picks its specification itself and ignores the prompt. The security kind's
+# is the shipped override archon-security-audit.yaml, so a repo that is not private
+# never gets an unfixed finding's location or exploit detail in a public issue (#487).
+# When the offer is another kind, the sweep runs the oldest due workflow-backed
+# audit from read_audit_history instead, in a repo with no open audit issue, so an
 # unrunnable kind never stalls it. An audit Lachesis names a non-Claude model
 # for is not run: every audit workflow's nodes are pinned to Claude.
 #
