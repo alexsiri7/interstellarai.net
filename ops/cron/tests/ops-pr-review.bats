@@ -390,6 +390,16 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
 }
 
+@test "a first review the host detail cannot be withheld from gets no second review" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    jq -nc --argjson h "$SUDOERS_CONCERN" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             findings: [], host_checks: $h}}' > "$T/claude-out-1"
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+}
+
 @test "host checks whose output could not be recorded for withholding get no second review" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     out_n 1 escalate "$SUDOERS_CONCERN"
