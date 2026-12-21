@@ -319,7 +319,18 @@ run_step() {
     return "$rc"
 }
 
-step_tail() { tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'; }
+# step_tail: last 30 lines of the current step's raw log, indented. When
+# EXCUSED_NAMED_FAILURES names failures a baseline run already excused (see
+# baseline_tests), their own "(fail) <name>" lines are dropped first — the
+# issue already names only the genuinely new regressions, and re-including an
+# excused failure's own text here would re-leak it back into the issue body.
+step_tail() {
+    if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
+        grep -vF -f <(printf '%s\n' "$EXCUSED_NAMED_FAILURES") "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
+    else
+        tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
+    fi
+}
 
 # test_failures <log>: the named failures of a bun test log — "(fail) <name>"
 # lines with the package prefix kept and the timing dropped — sorted, unique.
@@ -562,11 +573,13 @@ group_counts() {
 PRISTINE=""
 TEST_REGRESSIONS=""
 PRISTINE_BUILD_FAILED=""
+EXCUSED_NAMED_FAILURES=""
 baseline_tests() {
     local step="$1"; shift
     local merged_log="$STEP_LOG" pristine_log after before after_unnamed before_unnamed new_unnamed new_unnamed_pkgs new_crashed_pkgs
     TEST_REGRESSIONS=""
     PRISTINE_BUILD_FAILED=""
+    EXCUSED_NAMED_FAILURES=""
     after=$(test_failures "$merged_log")
     [ -n "$after" ] || return 1
     if [ -z "$PRISTINE" ]; then
@@ -585,6 +598,7 @@ baseline_tests() {
     before_unnamed=$(unnamed_failure_count "$pristine_log")
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
+    EXCUSED_NAMED_FAILURES=$(comm -12 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
     new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
         <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
