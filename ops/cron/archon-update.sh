@@ -330,6 +330,7 @@ run_step() {
 # excused name's text — a longer, unrelated "(fail) ..." entry — keeps its own
 # line instead of being dropped by an unanchored substring match.
 step_tail() {
+    echo "STEP_TAIL_ENTER excused_empty=$([ -z "$EXCUSED_NAMED_FAILURES" ] && echo yes || echo no)" >&2
     if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
         echo "STEP_TAIL_DEBUG: STEP_LOG=[$STEP_LOG] exists=$([ -f "$STEP_LOG" ] && echo yes || echo no) size=$(wc -c < "$STEP_LOG" 2>/dev/null) excused=[$EXCUSED_NAMED_FAILURES]" >&2
         awk -v excused="$EXCUSED_NAMED_FAILURES" '
@@ -339,9 +340,11 @@ step_tail() {
               sub(/ \[[0-9.]+m?s\]$/, "", norm)
               if (!(norm in seen)) print }
         ' "$STEP_LOG" | tail -n 30 | sed 's/^/    /'
+        echo "STEP_TAIL_AWK_DONE rc=$?" >&2
     else
         tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
     fi
+    echo "STEP_TAIL_EXIT" >&2
 }
 
 # test_failures <log>: the named failures of a bun test log — "(fail) <name>"
@@ -669,7 +672,9 @@ test_fail_detail() {
         fi
         test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
     fi
+    echo "TEST_FAIL_DETAIL_BEFORE_STEP_TAIL" >&2
     step_tail
+    echo "TEST_FAIL_DETAIL_AFTER_STEP_TAIL" >&2
 }
 
 # Newest final release tag on the upstream remote: vX.Y.Z only, semver order.
