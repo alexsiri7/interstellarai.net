@@ -66,8 +66,8 @@ load_pr_owned_by_live_run() {
     archon_runs_snapshot
     archon_runs_known
     archon_run_active /mnt/ext-fast/filmduel filmduel '^archon-ship$' '#528([^0-9]|$)'
-    ! archon_run_active /mnt/ext-fast/filmduel filmduel '^archon-ship$' '#52([^0-9]|$)'
-    ! archon_run_active /mnt/ext-fast/reli reli '^archon-ship$'
+    ! archon_run_active /mnt/ext-fast/filmduel filmduel '^archon-ship$' '#52([^0-9]|$)' || false
+    ! archon_run_active /mnt/ext-fast/reli reli '^archon-ship$' || false
     [ "$(archon_run_active_msg /mnt/ext-fast/filmduel filmduel '^archon-ship$')" = "fix #528" ]
 }
 
@@ -79,7 +79,7 @@ load_pr_owned_by_live_run() {
     [[ "$stderr" == *"could not list paused runs"* ]]
     [[ "$stderr" == *"Not in a git repository"* ]]
     archon_runs_snapshot
-    ! archon_runs_known
+    ! archon_runs_known || false
     [ ! -s "$ARCHON_RUNS_SNAPSHOT" ]
     ! archon_run_active /mnt/ext-fast/filmduel filmduel '^archon-ship$'
 }
@@ -111,7 +111,7 @@ load_pr_owned_by_live_run() {
     load_pr_owned_by_live_run
 
     pr_owned_by_live_run 555 archon/task-archon-ship-1789045232455 "## Problem  ...  Closes #528"
-    ! pr_owned_by_live_run 556 archon/task-archon-ship-1789045232999 "Closes #530"
+    ! pr_owned_by_live_run 556 archon/task-archon-ship-1789045232999 "Closes #530" || false
     # No closing keyword: any live ship run for the project owns it.
     pr_owned_by_live_run 557 archon/task-archon-ship-1789045232999 "no keyword here"
 }
@@ -355,8 +355,8 @@ no_running() { export STUB_PAYLOAD='{"runs": []}'; }
     [ "$(snapshot_field 9)" = "/w/musenmingle/worktrees/archon/task-archon-ship-1" ]
     archon_worktree_active /w/musenmingle/worktrees/archon/task-archon-ship-1
     archon_worktree_active /elsewhere /w/musenmingle/worktrees/archon/task-archon-ship-1
-    ! archon_worktree_active /w/musenmingle/worktrees/archon/task-archon-ship-10
-    ! archon_worktree_active /mnt/ext-fast/musenmingle
+    ! archon_worktree_active /w/musenmingle/worktrees/archon/task-archon-ship-10 || false
+    ! archon_worktree_active /mnt/ext-fast/musenmingle || false
     archon_run_active /mnt/ext-fast/musenmingle musenmingle '^archon-ship$' '#9'
 }
 
@@ -368,7 +368,7 @@ no_running() { export STUB_PAYLOAD='{"runs": []}'; }
     run --separate-stderr archon_runs_snapshot
     [[ "$stderr" == *"could not list paused runs"*"listing truncated: 1 of 101 runs returned"* ]]
     archon_runs_snapshot 2>/dev/null
-    ! archon_runs_known
+    ! archon_runs_known || false
     ! archon_worktrees_known
 }
 
@@ -484,8 +484,8 @@ FAILED_SHIP_RUN='{"runs": [{"id": "run-329", "workflow_name": "archon-ship", "st
     archon_failed_runs_snapshot
     [ "$(archon_branch_failed_run archon/task-archon-ship-17)" = "run-329" ]
     # Whole path components only.
-    ! archon_branch_failed_run archon/task-archon-ship-7
-    ! archon_branch_failed_run ship-17
+    ! archon_branch_failed_run archon/task-archon-ship-7 || false
+    ! archon_branch_failed_run ship-17 || false
     ! archon_branch_failed_run ""
 }
 
@@ -495,7 +495,7 @@ FAILED_SHIP_RUN='{"runs": [{"id": "run-329", "workflow_name": "archon-ship", "st
     [ "$status" -eq 0 ]
     [[ "$stderr" == *"could not list failed runs"*"Not in a git repository"* ]]
     archon_failed_runs_snapshot 2>/dev/null
-    ! archon_failed_runs_known
+    ! archon_failed_runs_known || false
     ! archon_branch_failed_run archon/task-archon-ship-17
 }
 
@@ -505,6 +505,6 @@ FAILED_SHIP_RUN='{"runs": [{"id": "run-329", "workflow_name": "archon-ship", "st
     run --separate-stderr archon_failed_runs_snapshot
     [[ "$stderr" == *"listing may be truncated: 1 runs at --limit 1"* ]]
     archon_failed_runs_snapshot 2>/dev/null
-    ! archon_failed_runs_known
+    ! archon_failed_runs_known || false
     ! archon_branch_failed_run archon/task-archon-ship-17
 }

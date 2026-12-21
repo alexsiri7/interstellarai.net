@@ -25,9 +25,9 @@ setup() {
 }
 
 @test "has_ci_skip_token rejects forms GitHub does not honour" {
-    ! has_ci_skip_token 'chore: thing [skip-ci]'
-    ! has_ci_skip_token 'chore: thing skip ci'
-    ! has_ci_skip_token 'chore: wire up ci'
+    ! has_ci_skip_token 'chore: thing [skip-ci]' || false
+    ! has_ci_skip_token 'chore: thing skip ci' || false
+    ! has_ci_skip_token 'chore: wire up ci' || false
     ! has_ci_skip_token 'chore: thing [skipci]'
 }
 
