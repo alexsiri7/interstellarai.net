@@ -1,0 +1,40 @@
+#!/usr/bin/env bats
+# Unit tests for ops/cron/lib/markdown.sh — text the factory does not control
+# cannot close its code span or fence, and cannot @mention anyone (#495).
+#
+# Run: bunx bats ops/cron/tests/markdown.bats
+
+# shellcheck disable=SC2016 # backticks are literal Markdown throughout
+
+setup() {
+    unset _ARCHON_MARKDOWN_SH
+    SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+    source "$SCRIPT_DIR/lib/markdown.sh"
+    ZWJ=$'\xe2\x80\x8d'
+}
+
+@test "md_span leaves a plain value as a one-backtick span" {
+    [ "$(md_span 'models/objects/lute.glb')" = '`models/objects/lute.glb`' ]
+}
+
+@test "md_span outlasts the longest backtick run in the value" {
+    [ "$(md_span 'a``b`c')" = '```a``b`c```' ]
+}
+
+@test "md_span pads a value that starts or ends with a backtick" {
+    [ "$(md_span '`x')" = '`` `x ``' ]
+    [ "$(md_span 'x`')" = '`` x` ``' ]
+}
+
+@test "md_fence uses three backticks for plain text and outlasts a fence inside it" {
+    [ "$(md_fence 'boom')" = $'```\nboom\n```' ]
+    [ "$(md_fence $'one\n```\ntwo')" = $'````\none\n```\ntwo\n````' ]
+}
+
+@test "md_inert puts a zero-width joiner after every @" {
+    [ "$(md_inert 'cc @alice and @bob')" = "cc @${ZWJ}alice and @${ZWJ}bob" ]
+}
+
+@test "the jq md_inert matches the bash one" {
+    [ "$(jq -nr --arg s 'cc @alice' "$_MD_JQ"' $s | md_inert')" = "$(md_inert 'cc @alice')" ]
+}

@@ -541,6 +541,18 @@ room_annotations_json() {
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a5"]}' ]
 }
 
+@test "bundle mode: a mention in a note or a thing's name pings nobody" {
+    bundle_mode
+    echo '{"objects":[{"id":"cm4b7xk2a0001","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a6","locationId":"cm4b7xk2a0001","kind":"note","status":"open","thingKey":"lamp","thingName":"Lamp @carol","thingKind":"object","region":null,"text":"cc @alice","storyObjectId":null,"build":"b7","snapshotSha256":"ff","createdAt":"2026-11-14T00:00:04"}]}' > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(head -1 "$HOME/issue-bodies")" = '<!-- annie-annotation:a6 -->' ]
+    grep -qx "> cc @"$'\xe2\x80\x8d'"alice" "$HOME/issue-bodies"
+    grep -qx -- "- \*\*Thing:\*\* \`lamp\` — Lamp @"$'\xe2\x80\x8d'"carol (object)" "$HOME/issue-bodies"
+    ! grep -qE '@(alice|carol)' "$HOME/issue-bodies" || false
+}
+
 @test "bundle mode: the trust gate reads an issue story-sync files as an Annie note" {
     bundle_mode
     room_annotations_json

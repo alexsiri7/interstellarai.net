@@ -47,6 +47,8 @@ setup() {
     source "$D/lib/usage-limit.sh"
     # shellcheck source=../lib/issue-pickup-log.sh
     source "$D/lib/issue-pickup-log.sh"
+    # shellcheck source=../lib/markdown.sh
+    source "$D/lib/markdown.sh"
     # shellcheck disable=SC1090
     source <(awk '/^(SHIP_BREAKER_RATE_LIMITED=|ship_breaker_(redact|rate_limited)\(\))/{p=1} p{print}
                   p && /(^}|")$/{p=0}' "$D/lib/ship-breaker.sh")
@@ -119,6 +121,30 @@ comments() { jq '[.[].comments | length] | add // 0' "$T/issues.json"; }
     [[ "$comment" == *"cron-issue-44-20261114-101010.log"* ]]
     [[ "$comment" != *"cron-issue-11-"* ]]
     [ "$(tail -n1 <<<"$comment")" = "<!-- lachesis:automated -->" ]
+}
+
+@test "an error carrying a fence and a mention stays inside a longer fence, and still dedups" {
+    # shellcheck disable=SC2016 # backticks are the error's own
+    local err='publish-review: ``` @someone was here'
+    failed_run reli 11 "$err"
+    failed_run filmduel 22 "$err"
+    failed_run annie 33 "$err"
+
+    check_failure_signatures
+
+    [ "$(issues)" -eq 1 ]
+    body=$(jq -r '.[0].body' "$T/issues.json")
+    # shellcheck disable=SC2016
+    [[ "$body" == *$'\n````\n'"'review__publish': publish-review: \`\`\` @someone was here"$'\n````\n'* ]]
+
+    failed_run reli 44 "$err"
+    check_failure_signatures
+    check_failure_signatures
+
+    [ "$(comments)" -eq 1 ]
+    comment=$(jq -r '.[0].comments[0].body' "$T/issues.json")
+    [[ "$comment" == *"cron-issue-44-"* ]]
+    [[ "$comment" != *"cron-issue-11-"* ]]
 }
 
 @test "a later run is a comment on the open escalation after the runs that filed it age out" {

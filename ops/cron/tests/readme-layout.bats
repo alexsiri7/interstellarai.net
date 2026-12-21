@@ -43,6 +43,7 @@ ROW_ONLY='`generate-android-keystore.sh`
 `lib/github-origin.sh`
 `screen-bridge-issues.sh`
 `lib/ci-skip.sh`
+`lib/markdown.sh`
 `doppler-push.sh`
 `archon-projects.txt`
 `lib/run-as.sh`, `lib/archon-shim/archon`'
