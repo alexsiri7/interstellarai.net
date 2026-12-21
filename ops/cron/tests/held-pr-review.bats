@@ -414,8 +414,8 @@ calls() { grep -c "^$1" "$T/argv" || true; }
 @test "a second tick while one runs exits at the lock" {
     held catscape 46 "$SHA1" hold
     mkdir -p "$HELD_REVIEW_STATE"
-    ( flock 9; sleep 3 ) 9>"$HELD_REVIEW_STATE/held-pr-review.lock" &
-    sleep 0.5
+    ( flock 9; touch "$T/locked"; sleep 3 ) 9>"$HELD_REVIEW_STATE/held-pr-review.lock" &
+    until [ -e "$T/locked" ]; do sleep 0.05; done
     review catscape
     wait
     [[ "$output" == *"another held-pr-review run holds"*"held-pr-review.lock"* ]]
