@@ -321,6 +321,46 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     ! grep -q 'not verified on the host' "$T/comments"
 }
 
+@test "a second review that quotes the sudo listing has it withheld from the comment and the weekly question" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "sudo -n -l shows (archon) NOSETENV: NOPASSWD: ALL", findings: []}}' > "$T/claude-out-2"
+    export SUDO_OUT='User asiri may run the following commands on interstellar:\n    (archon) NOSETENV: NOPASSWD: ALL'
+    review
+    run ! grep -qF "$(uname -n)" "$T/prompt-2"
+    grep -qF '(host detail withheld)' "$T/comments"
+    run ! grep -q NOPASSWD "$T/comments"
+    jq -e '.verdict | contains("(host detail withheld)") and (contains("NOPASSWD") | not)' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
+}
+
+@test "a blocking second review has quoted unit lines withheld from its review report" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "ExecStart=/usr/bin/archon serve"\n' > "$STUB_BIN/systemctl"
+    chmod +x "$STUB_BIN/systemctl"
+    out_n 1 escalate '[{"kind": "systemd_unit", "arg": "archon-serve.service", "claim": "the unit runs archon serve"}]'
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "block", matches_issue: true, summary: "looked at it",
+             findings: [{severity: "blocking", file: "ops/cron/x.sh", line: 3, title: "wrong binary",
+                         detail: "the unit has ExecStart=/usr/bin/archon serve"}]}}' > "$T/claude-out-2"
+    review
+    grep -qF '<!-- archon-review-report -->' "$T/comments"
+    grep -qF 'action: **correct**' "$T/comments"
+    grep -qF 'wrong binary: the unit has (host detail withheld)' "$T/comments"
+    ! grep -qF 'ExecStart=/usr/bin/archon' "$T/comments"
+}
+
+@test "a ~/ path fact is named unexpanded and the home path never reaches a comment" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\nprintf "stat %%s\\n" "$*" >> "%s/argv"\necho "stat: cannot statx: Permission denied"\nexit 1\n' "$T" > "$STUB_BIN/stat"
+    out_n 1 escalate '[{"kind": "path", "arg": "~/.config/x", "claim": "the file is private"}]'
+    jq -nc --arg h "$HOME" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "\($h)/.config/x could not be read", findings: []}}' > "$T/claude-out-2"
+    review
+    grep -qx "stat -- $HOME/.config/x" "$T/argv"
+    grep -qF '(not verified on the host: stat -- ~/.config/x)' "$T/comments"
+    ! grep -qF "$HOME" "$T/comments"
+}
+
 @test "an unverified host fact of one PR is not in another PR's hold reason" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     mark 501 "$SHA2"; pr 501 "$SHA2"

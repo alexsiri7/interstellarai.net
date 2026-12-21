@@ -1271,7 +1271,10 @@ what it observed is final, with a fact it could not check, or one only the secon
 review named, called "not verified on the host" in the hold reason (or in the decision
 note, when the second review merges it); check output other than `sudo -n -l` is
 redacted (`ship_breaker_redact`) before the review sees it, and a check whose output
-lost values to that is "not verified on the host" too. `merge`: squash-merged pinned to
+lost values to that is "not verified on the host" too. What the checks printed, and the
+live host's home path, is withheld from the second review's summary and findings before
+they reach a PR comment or the owner's queue (`(host detail withheld)`); the review is
+told never to quote it, and a `~/` path is named unexpanded. `merge`: squash-merged pinned to
 the reviewed head, then made live with `ops-self-update.sh --approve-reviewed`. While a
 refused release or other `ops/**` commits wait on main it merges nothing but keeps
 reviewing, and what passed merges once they clear (#546); `block`: a review-report
