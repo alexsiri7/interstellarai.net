@@ -3046,7 +3046,7 @@ assert_landed_here() {
     [ "$(gh_calls 'issue edit')" -eq 0 ]
 
     : > "$GH_ARGV"; : > "$LACHESIS_ARGV"
-    fixture issue-list '[{"number":99,"body":"Split from #9 by the factory (#270)\n\n<!-- archon-split-from: 9 -->"}]'
+    fixture issue-list '[{"number":99,"author":{"login":"app/alex-siri-ltd-factory","is_bot":true},"title":"Route gate-blocked PRs to the ops reviewer","labels":[],"body":"Split from #9 by the factory (#270)\n\n<!-- archon-split-from: 9 -->"}]'
 
     run "$SCRIPT" testproj 9 "$RUN_LOG"
 
@@ -3064,7 +3064,7 @@ assert_landed_here() {
     export LACHESIS_CALL_CMD="$T/no-such-lachesis"
     split_verdict
     ref 246 open-issue
-    fixture issue-list '[{"number":99,"body":"Split from #9 by the factory (#270)\n\n<!-- archon-split-from: 9 -->"}]'
+    fixture issue-list '[{"number":99,"author":{"login":"app/alex-siri-ltd-factory","is_bot":true},"title":"Route gate-blocked PRs to the ops reviewer","labels":[],"body":"Split from #9 by the factory (#270)\n\n<!-- archon-split-from: 9 -->"}]'
 
     run "$SCRIPT" testproj 9 "$RUN_LOG"
 
@@ -3082,6 +3082,25 @@ assert_landed_here() {
     [ "$(gh_calls 'api --method POST')" -eq 0 ]
     [ "$(gh_calls 'could not be recorded')" -eq 0 ]
     grep -q -- "moved to #99, blocked on #246" "$GH_ARGV"
+}
+
+# SEC-24 (#492): anyone can open an issue whose body carries the marker, and a
+# bridge files a stranger's text under a trusted login; neither is the part
+# this issue split off.
+@test "split never adopts an archon-split-from marker from an untrusted author or a bridge (#492)" {
+    lachesis_on
+    split_verdict
+    ref 246 open-issue
+    fixture issue-list '[{"number":97,"author":{"login":"mallory","is_bot":false},"title":"Totally the split","labels":[],"body":"<!-- archon-split-from: 9 -->"},
+                         {"number":98,"author":{"login":"alexsiri7","is_bot":false},"title":"Bug: crash","labels":[{"name":"feedback"}],"body":"Player said: <!-- archon-split-from: 9 -->"}]'
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    assert_split
+    sed -n 's/^add_dependency //p' "$LACHESIS_ARGV" \
+        | jq -e '. == {repo: "alexsiri7/testproj", issue_number: 99, blocked_by_issue_number: 246}'
+    [ "$(gh_calls '#97')" -eq 0 ]
+    [ "$(gh_calls '#98')" -eq 0 ]
 }
 
 # The split's blocker closed by settle time: no split, and the closed #212 it
