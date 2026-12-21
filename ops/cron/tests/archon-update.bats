@@ -664,6 +664,23 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     grep -qF "$STUB_GENERATE_FAIL" "$GH_ARGV"
 }
 
+@test "a new regression whose name extends an excused failure's name as a prefix keeps its own raw log line" {
+    publish_release 0.11.0
+    export STUB_TEST_FAIL="renders widget"
+    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
+    export STUB_TEST_HIDDEN_FAIL="renders widget with extra children"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "test" ]
+    grep -q 'Failing under the merge and not on pristine v0.11.0' "$GH_ARGV"
+    grep -q 'renders widget with extra children' "$GH_ARGV"
+    # step_tail's raw-log tail, appended after the regression list, must keep
+    # the new regression's own timed line rather than dropping it as an
+    # unanchored substring match of the excused "renders widget" failure.
+    grep -q '(fail) renders widget with extra children \[5000.00ms\]' "$GH_ARGV"
+    ! grep -q '(fail) renders widget \[5000.00ms\]' "$GH_ARGV" || false
+}
+
 @test "a test failing only under the merge still fails, and the issue names only it" {
     publish_release 0.11.0
     export STUB_TEST_FAIL="workflowRunCommand > applies the config"

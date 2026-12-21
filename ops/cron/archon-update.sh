@@ -324,9 +324,20 @@ run_step() {
 # baseline_tests), their own "(fail) <name>" lines are dropped first — the
 # issue already names only the genuinely new regressions, and re-including an
 # excused failure's own text here would re-leak it back into the issue body.
+# Each raw line is normalized the same way test_failures() builds the excused
+# names (leading whitespace and the trailing timing dropped) before the
+# excused-set lookup, so a new failure whose name merely starts with an
+# excused name's text — a longer, unrelated "(fail) ..." entry — keeps its own
+# line instead of being dropped by an unanchored substring match.
 step_tail() {
     if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
-        grep -vF -f <(printf '%s\n' "$EXCUSED_NAMED_FAILURES") "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
+        awk -v excused="$EXCUSED_NAMED_FAILURES" '
+            BEGIN { n = split(excused, list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1 }
+            { norm = $0
+              sub(/^[[:space:]]+/, "", norm)
+              sub(/ \[[0-9.]+m?s\]$/, "", norm)
+              if (!(norm in seen)) print }
+        ' "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
     else
         tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
     fi

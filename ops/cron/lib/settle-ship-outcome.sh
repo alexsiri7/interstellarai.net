@@ -661,15 +661,14 @@ ROUTE_SPLIT_LOCK_DIR="${ROUTE_SPLIT_LOCK_DIR:-$HOME/.archon/state/route-split}"
 ROUTE_SPLIT_KEY='[a-z0-9]+(-[a-z0-9]+)*'
 ROUTE_SPLIT_KEY_RE="^${ROUTE_SPLIT_KEY}\$"
 ROUTE_SPLIT_SCHEMA='{"type":"object","additionalProperties":false,
-"required":["kind","issues","comment","summary"],
+"required":["kind","issues","comment"],
 "properties":{
 "kind":{"type":"string","enum":["prd","epic","bundle"]},
 "issues":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,
 "required":["key","title","body"],
 "properties":{"key":{"type":"string","pattern":"'"$ROUTE_SPLIT_KEY_RE"'"},
 "title":{"type":"string","pattern":"\\S"},"body":{"type":"string","pattern":"\\S"}}}},
-"comment":{"type":"string","pattern":"\\S"},
-"summary":{"type":"string"}}}'
+"comment":{"type":"string","pattern":"\\S"}}}'
 
 # PLAN_STOP, outcome.ts's plan-level stop, lives in lib/ship-verdict.sh.
 
@@ -1265,6 +1264,29 @@ route_split_pack_drift() {
   return 1
 }
 
+# route_split_bridge_sourced — true when this issue is a bridge's raw,
+# attacker-influenced text (Sentry, feedback, Annie, musenmingle — see
+# lib/trust.sh's bridge_source) or carries only screening's restatement
+# ($SCREEN_RESTATED_LABEL/$TRUST_SCREENED_LABEL): the same SEC-05 condition
+# settle_tracked_elsewhere already guards before filing a new, trusted issue
+# from it. settle_route_split must refuse to pass $title/$body/comments to
+# the model under either condition: unlike settle_tracked_elsewhere, it has
+# no screened restatement to file from instead, so the only safe answer is to
+# not split here and fall through to the ordinary owner question (invariant
+# 5's fallback), leaving the bridge-sourced item for screening/triage to
+# settle normally.
+route_split_bridge_sourced() {
+  # shellcheck source=lib/trust.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+  # shellcheck source=lib/screen.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
+  local src_source restated=0
+  src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null) || return 1
+  jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
+    'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+  [ -n "$src_source" ] || [ "$restated" = 1 ]
+}
+
 # settle_route_split — when triage routed the item `split` (#421), files its
 # current pieces as sub-issues of the issue, comments the plan and the pieces,
 # then closes a bundle or releases a PRD or epic, held by its open pieces
@@ -1282,6 +1304,10 @@ route_split_pack_drift() {
 # skips to the hold check and the close or release.
 settle_route_split() {
   [[ "$verdict" == "$SHIP_SPLIT_STOP"* ]] || return 0
+  if route_split_bridge_sourced; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — bridge-sourced (or still screened); not splitting from its raw text, asking the owner"
+    return 0
+  fi
   local drifted
   if drifted=$(route_split_pack_drift); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — ${drifted} in the live engine checkout no longer matches this script's copy; asking the owner"
