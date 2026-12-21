@@ -125,8 +125,8 @@ notify() {
   [ -n "${NTFY_TOPIC:-}" ] || { log "NTFY_TOPIC not set — not sent: $1"; return 1; }
   local -a click=()
   [ -n "${5:-}" ] && click=(-H "Click: $5")
-  if curl -s --fail -m 20 -o /dev/null -H "Title: $1" -H "Priority: $2" -H "Tags: $3" \
-       "${click[@]}" -d "$4" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -m 20 -o /dev/null -H "Title: $1" -H "Priority: $2" -H "Tags: $3" \
+       "${click[@]}" -d "$4" 2>/dev/null; then
     return 0
   fi
   log "ntfy failed: $1"
@@ -263,7 +263,7 @@ snap_ntfy() {
   local raw
   if [ -n "${NTFY_READ_CMD:-}" ]; then raw=$("$NTFY_READ_CMD")
   elif [ -z "${NTFY_TOPIC:-}" ]; then echo "NTFY_TOPIC not set: could not read"; return
-  else raw=$(curl -s --fail -m 30 "https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h") \
+  else raw=$(curl -K <(printf 'url = "https://ntfy.sh/%s/json?poll=1&since=12h"\n' "$NTFY_TOPIC") -s --fail -m 30) \
          || { echo "could not read the ntfy topic"; return; }
   fi
   jq -rs '

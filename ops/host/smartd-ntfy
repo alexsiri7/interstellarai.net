@@ -22,9 +22,9 @@ fi
 title="SMART ${SMARTD_FAILTYPE:-alert}: ${SMARTD_DEVICESTRING:-${SMARTD_DEVICE:-unknown device}} on $(hostname)"
 body="${SMARTD_FULLMESSAGE:-${SMARTD_MESSAGE:-${SMARTD_SUBJECT:-smartd raised an alert with no message}}}"
 
-if curl -s --fail -o /dev/null --max-time 20 \
+if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
     -H "Title: $title" -H "Priority: urgent" -H "Tags: rotating_light,floppy_disk" \
-    -d "$body" "https://ntfy.sh/$NTFY_TOPIC"; then
+    -d "$body"; then
     logger -t smartd-ntfy "ntfy sent: $title"
 else
     logger -t smartd-ntfy "ntfy FAILED (curl exit $?): $title — $body"

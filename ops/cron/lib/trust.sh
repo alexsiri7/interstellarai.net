@@ -147,9 +147,9 @@ trust_notify_once() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if curl -s --fail -o /dev/null -H "Title: $title" \
+  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: $title" \
        -H "Priority: default" -H "Tags: shield" \
-       -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+       -d "$msg" 2>/dev/null; then
     touch "$marker" 2>/dev/null || true
   else
     _trust_log "$project: ntfy failed, retrying next tick"

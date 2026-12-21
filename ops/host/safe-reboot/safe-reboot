@@ -177,8 +177,8 @@ notify() {  # title body [priority] [tags]
     if [ "$DRY" -eq 1 ]; then line "would ntfy ($prio): $title — $body"; return 0; fi
     [ -r "$SECRETS" ] && topic=$(grep -E '^NTFY_TOPIC=' "$SECRETS" | head -n1 | cut -d= -f2- | tr -d '"'"'")
     if [ -z "$topic" ]; then log "WARNING: NTFY_TOPIC not found in $SECRETS — not delivered: $title"; return 0; fi
-    curl -s --fail -o /dev/null --max-time 20 -H "Title: $title" -H "Priority: $prio" -H "Tags: $tags" \
-        -d "$body" "https://ntfy.sh/$topic" || log "WARNING: ntfy failed: $title"
+    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$topic") -s --fail -o /dev/null --max-time 20 -H "Title: $title" -H "Priority: $prio" -H "Tags: $tags" \
+        -d "$body" || log "WARNING: ntfy failed: $title"
     return 0
 }
 
