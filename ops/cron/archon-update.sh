@@ -611,6 +611,7 @@ baseline_tests() {
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
     EXCUSED_NAMED_FAILURES=$(comm -12 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
+    echo "BASELINE_DEBUG before=[$before] after=[$after] TEST_REGRESSIONS=[$TEST_REGRESSIONS] EXCUSED_NAMED_FAILURES=[$EXCUSED_NAMED_FAILURES]" >&2
     new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
         <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
