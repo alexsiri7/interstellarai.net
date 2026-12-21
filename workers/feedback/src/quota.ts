@@ -1,7 +1,9 @@
 // Daily admission caps for feedback submissions. Every admitted request can
 // file a public issue and spends screening credit on it, so the total per repo
 // and per client network is bounded per UTC day. A secret compiled into the
-// apps would be extractable and is not a gate; these caps are.
+// apps would be extractable and is not a gate; these caps are. The counts are
+// keyed by client network, so FeedbackQuota's alarm deletes them once their
+// UTC day ends.
 
 export const DAILY_LIMIT_PER_REPO = 50;
 export const DAILY_LIMIT_PER_NETWORK = 10;
