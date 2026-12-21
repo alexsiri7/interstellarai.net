@@ -154,7 +154,7 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     [[ "$output" == *"apt: 0 package(s) upgradable after (was 3)"* ]]
     grep -qx '/usr/bin/apt-get update' "$STUB_ARGV"
     grep -qx '/usr/bin/apt-get -y -o Dpkg::Options::=--force-confold full-upgrade' "$STUB_ARGV"
-    ! grep -q 'apt-get.* upgrade' "$STUB_ARGV"     # plain `upgrade` leaves dep-changing updates kept back
+    ! grep -q 'apt-get.* upgrade' "$STUB_ARGV" || false     # plain `upgrade` leaves dep-changing updates kept back
     grep -qx '/usr/bin/apt-get -y autoremove' "$STUB_ARGV"
     [ "$(status_field last_run_kept_back)" = "" ]
     [[ "$output" != *"KEPT BACK"* ]]
@@ -165,9 +165,9 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     grep -qx '/usr/sbin/smartctl -H /dev/sda' "$STUB_ARGV"
     grep -qx '/usr/sbin/smartctl -H /dev/sdb' "$STUB_ARGV"
     grep -qx '/usr/sbin/smartctl -H /dev/nvme0n1' "$STUB_ARGV"
-    ! grep -q 'loop0' "$STUB_ARGV"
+    ! grep -q 'loop0' "$STUB_ARGV" || false
     [[ "$output" == *"smart: checked 3 disk(s), 3 PASSED"* ]]
-    ! grep -q 'smartctl -d' "$STUB_ARGV"     # disks plain -H can query are never retried
+    ! grep -q 'smartctl -d' "$STUB_ARGV" || false   # disks plain -H can query are never retried
     ! grep -qv '^/usr/' "$STUB_ARGV"        # nothing privileged ran without a full path
 }
 
@@ -204,7 +204,7 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     [ "$status" -eq 1 ]
     grep -q '^SMART: /dev/sdb not PASSED' "$NTFY_LOG"
     grep -q 'FAILED' "$NTFY_LOG"
-    ! grep -q '/dev/sda' "$NTFY_LOG"
+    ! grep -q '/dev/sda' "$NTFY_LOG" || false
     [ "$(status_field last_run_status)" = "failed" ]
     [[ "$(status_field last_run_failed)" == *"smart:/dev/sdb"* ]]
     [[ "$output" == *"smart: /dev/sda PASSED"* ]]
@@ -317,7 +317,7 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     [ "$status" -eq 1 ]
     [[ "$(status_field last_run_failed)" == "smart:/dev/sdb" ]]
     grep -q '^SMART: /dev/sdb not PASSED.*No such device' "$NTFY_LOG"
-    ! grep -q 'smartctl -d' "$STUB_ARGV"
+    ! grep -q 'smartctl -d' "$STUB_ARGV" || false
     [[ "$output" != *"health unknown"* ]]
 }
 
@@ -325,7 +325,7 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     export SYSTEM_MAINT_SMART_DEVTYPE="sdb=scsi"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    ! grep -q '/dev/sdb' "$STUB_ARGV"
+    ! grep -q '/dev/sdb' "$STUB_ARGV" || false
     [[ "$(status_field last_run_failed)" == "smart:/dev/sdb" ]]
     [[ "$output" == *"type 'scsi' is not one of the sudoers shapes"* ]]
 }
@@ -410,7 +410,7 @@ STUB
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ ! -f "$NTFY_LOG" ]
-    ! grep -q '/dev/sda' "$STUB_ARGV"
+    ! grep -q '/dev/sda' "$STUB_ARGV" || false
     [[ "$output" == *"smart: /dev/sda skipped"* ]]
 }
 
