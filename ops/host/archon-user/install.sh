@@ -906,7 +906,12 @@ copy_bin() {  # copy_bin <src> <dst>
     [ -e "$src" ] || { done_ "skip $(basename "$dst"): $src missing"; return 0; }
     src=$(readlink -f "$src")
     [ -f "$src" ] || { fail toolchain "$1 resolves to $src, not a regular file — not copied"; return 0; }
-    if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s <(as_owner cat "$src") "$dst"; then done_ "$(basename "$dst") already current"; return 0; fi
+    # Root compares with $OWNER's rights; a non-root dry run already has only
+    # its own, and runuser would refuse it. A failed read is empty, so the sizes
+    # must agree first.
+    local read_src=(as_owner cat); [ "$(id -u)" -eq 0 ] || read_src=(cat)
+    if [ -f "$dst" ] && [ ! -L "$dst" ] && [ "$(stat -c %s "$dst")" = "$(stat -c %s "$src")" ] \
+        && cmp -s <("${read_src[@]}" "$src") "$dst"; then done_ "$(basename "$dst") already current"; return 0; fi
     if [ "$DRY" -eq 1 ]; then printf '    DRY-RUN: would copy %s to %s (0755, written as %s)\n' "$src" "$dst" "$ARCHON_USER"; return 0; fi
     # A read that fails as $OWNER still just ends archon's input: the size check
     # keeps a short copy from replacing $dst.

@@ -552,6 +552,7 @@ owner_home_stubs() {
 [ "$1" = -u ] || exit 1
 user=$2; shift 2
 [ "$1" = -- ] && shift
+[ "${STUB_UID:-0}" -eq 0 ] || { echo "runuser: may not be used by non-root users" >&2; exit 1; }
 if [ "$user" = owner-stub ]; then
     own=$(realpath -m "$T/owner")
     for a in "$@"; do
@@ -567,8 +568,9 @@ STUB
 }
 owner_home_fns() {
     PATH="$T/bin:$PATH" bash -c '
-        DRY=0 OWNER=${STUB_OWNER:-owner-stub} OWNER_UID=999999 ARCHON_USER=archon-stub FAILED=()
+        DRY=${STUB_DRY:-0} OWNER=${STUB_OWNER:-owner-stub} OWNER_UID=999999 ARCHON_USER=archon-stub FAILED=()
         OWNER_HOME=$T/owner AH=$T/ah
+        id() { if [ "$*" = -u ]; then echo "${STUB_UID:-0}"; else command id "$@"; fi; }
         eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^archon_config() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p" "$1")"
         shift; "$@"
         echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$@"
@@ -601,6 +603,24 @@ owner_home_fns() {
     ln -s "$T/secret" "$T/owner/gh"
     run owner_home_fns copy_bin "$T/owner/gh" "$T/ah/gh"
     [[ "$output" == *"FAILED=toolchain"* ]]
+}
+
+@test "step 6: copy_bin does not take a failed read of a root-only file for an empty copy that is already current (#491)" {
+    owner_home_stubs
+    : > "$T/ah/gh"
+    ln -s "$T/secret" "$T/owner/gh"
+    run owner_home_fns copy_bin "$T/owner/gh" "$T/ah/gh"
+    [[ "$output" == *"FAILED=toolchain"* ]]
+    [[ "$output" != *"already current"* ]]
+}
+
+@test "step 6: a dry run as a normal user still sees an already-current copy" {
+    owner_home_stubs
+    printf 'uv 1.0\n' > "$T/owner/uv"
+    cp "$T/owner/uv" "$T/ah/uv"
+    STUB_DRY=1 STUB_UID=1234 run owner_home_fns copy_bin "$T/owner/uv" "$T/ah/uv"
+    [[ "$output" == *"uv already current"* ]]
+    [[ "$output" != *"would copy"* ]]
 }
 
 @test "step 6: copy_bin refuses a source that is not a regular file (#491)" {
