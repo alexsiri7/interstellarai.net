@@ -1268,10 +1268,11 @@ route_split_pack_drift() {
 # attacker-influenced text (Sentry, feedback, Annie, musenmingle — see
 # lib/trust.sh's bridge_source) or carries only screening's restatement
 # ($SCREEN_RESTATED_LABEL/$TRUST_SCREENED_LABEL): the same SEC-05 condition
-# settle_tracked_elsewhere already guards before filing a new, trusted issue
-# from it. settle_route_split must refuse to pass $title/$body/comments to
-# the model under either condition: unlike settle_tracked_elsewhere, it has
-# no screened restatement to file from instead, so the only safe answer is to
+# settle_tracked_elsewhere already guards (trust_bridge_sourced_or_restated,
+# lib/trust.sh) before filing a new, trusted issue from it.
+# settle_route_split must refuse to pass $title/$body/comments to the model
+# under either condition: unlike settle_tracked_elsewhere, it has no
+# screened restatement to file from instead, so the only safe answer is to
 # not split here and fall through to the ordinary owner question (invariant
 # 5's fallback), leaving the bridge-sourced item for screening/triage to
 # settle normally.
@@ -1280,11 +1281,8 @@ route_split_bridge_sourced() {
   source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
   # shellcheck source=lib/screen.sh
   source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
-  local src_source restated=0
-  src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null) || return 1
-  jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
-    'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
-  [ -n "$src_source" ] || [ "$restated" = 1 ]
+  local src_source restated
+  trust_bridge_sourced_or_restated "$view"
 }
 
 # settle_route_split — when triage routed the item `split` (#421), files its
@@ -1323,6 +1321,10 @@ settle_route_split() {
   if ! flock -n "$lock_fd"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — another settle is splitting it; left archon:in-progress"
     exit 0
+  fi
+  if ! trust_comments_ok "$project" issue "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — its comments are not (all) trusted; not splitting from them, asking the owner"
+    return 0
   fi
   if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already filed; not split"
@@ -1554,9 +1556,7 @@ settle_tracked_elsewhere() {
     # shellcheck source=lib/screen.sh
     source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
     declare -F _screen_render_block >/dev/null || return 0
-    src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null) || return 0
-    jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
-      'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+    trust_bridge_sourced_or_restated "$view"
 
     labels=(--label archon:queued)
     if [ "$security" = true ]; then

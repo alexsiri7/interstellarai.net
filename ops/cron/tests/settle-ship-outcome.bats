@@ -28,7 +28,9 @@ setup() {
     # ones fail.
     # `issue create` prints the URL of the next issue number in the create-seq
     # fixture (one per line), else GH_CREATE_NUM's (default 99), or fails
-    # with GH_CREATE_RC; GH_DEP_RC fails the native blocked_by POST, and its GET
+    # with GH_CREATE_RC. GH_CREATE_FAIL_AFTER=<k>: the first k creates succeed
+    # and later ones fail, to test a mid-loop filing failure on a multi-piece
+    # split. GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
     # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
     # conditions (#356) read the environments fixture (one name per line) and,
@@ -56,7 +58,7 @@ case "$*" in
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
     f="$GH_FIXTURES/comments-$n"
     if [ -e "$GH_FIXTURES/comments-json-$n" ]; then jq -r "$5" "$GH_FIXTURES/comments-json-$n"
-    elif [ -e "$f" ]; then jq -Rs '[{body: .}]' "$f" | jq -r "$5"; fi
+    elif [ -e "$f" ]; then jq -Rs '[{body: ., user: {login: "alexsiri7-factory", type: "User"}}]' "$f" | jq -r "$5"; fi
     if [ -n "${GH_COMMENTS_FAIL_AFTER:-}" ]; then
       k=$(( $(cat "$GH_FIXTURES/.comments-reads" 2>/dev/null || echo 0) + 1 ))
       echo "$k" > "$GH_FIXTURES/.comments-reads"
@@ -93,6 +95,11 @@ case "$*" in
   *"issue list"*)     cat "$GH_FIXTURES/issue-list" 2>/dev/null || echo '[]'
                        exit "${GH_ISSUE_LIST_RC:-0}" ;;
   *"issue create"*)
+    if [ -n "${GH_CREATE_FAIL_AFTER:-}" ]; then
+      k=$(( $(cat "$GH_FIXTURES/.create-calls" 2>/dev/null || echo 0) + 1 ))
+      echo "$k" > "$GH_FIXTURES/.create-calls"
+      [ "$k" -gt "$GH_CREATE_FAIL_AFTER" ] && exit 1
+    fi
     [ -n "${GH_CREATE_RC:-}" ] && exit "$GH_CREATE_RC"
     n=${GH_CREATE_NUM:-99}
     [ -s "$GH_FIXTURES/create-seq" ] && { n=$(head -n 1 "$GH_FIXTURES/create-seq"); sed -i 1d "$GH_FIXTURES/create-seq"; }
@@ -4554,6 +4561,25 @@ route_split_log() {
     [ "$(gh_calls 'issue create')" -eq 1 ]
     [ "$(gh_calls 'sub_issues')" -eq 0 ]
     [ "$(gh_calls 'archon-settle-route-split')" -eq 0 ]
+    assert_parked 7
+    grep -q '^ask_question' "$LACHESIS_ARGV"
+}
+
+@test "route split, bundle: a later piece's failed filing aborts the whole split, not just that piece" {
+    lachesis_on
+    route_split_log
+    ref 100 open-issue
+    printf '99\n100\n' > "$T/fixtures/create-seq"
+    export CLAUDE_OUT='{"structured_output":{"kind":"bundle","issues":[{"key":"a","title":"A","body":"Task A"},{"key":"b","title":"B","body":"Task B"}],"comment":"Two tasks.","summary":"S"}}'
+    export GH_CREATE_FAIL_AFTER=1
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue create')" -eq 2 ]
+    [ "$(gh_calls 'sub_issues')" -eq 0 ]
+    [ "$(gh_calls 'archon-settle-route-split')" -eq 0 ]
+    [ "$(gh_calls 'Split (factory')" -eq 0 ]
     assert_parked 7
     grep -q '^ask_question' "$LACHESIS_ARGV"
 }

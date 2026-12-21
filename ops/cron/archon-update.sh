@@ -319,6 +319,14 @@ run_step() {
     return "$rc"
 }
 
+# _TEST_NAME_LEADING_WS / _TEST_NAME_TRAILING_TIME: the two ERE patterns that
+# strip a "(fail) <name>" line down to its bare name — leading whitespace,
+# the trailing bun timing. test_failures's sed pipeline and step_tail's awk
+# filter must agree on exactly this text, so both consume these same
+# variables instead of each carrying its own copy of the regex.
+_TEST_NAME_LEADING_WS='^[[:space:]]+'
+_TEST_NAME_TRAILING_TIME=' \[[0-9.]+m?s\]$'
+
 # step_tail: last 30 lines of the current step's raw log, indented. When
 # EXCUSED_NAMED_FAILURES names failures a baseline run already excused (see
 # baseline_tests), their own "(fail) <name>" lines are dropped first — the
@@ -331,11 +339,11 @@ run_step() {
 # line instead of being dropped by an unanchored substring match.
 step_tail() {
     if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
-        awk -v excused="$EXCUSED_NAMED_FAILURES" '
+        awk -v excused="$EXCUSED_NAMED_FAILURES" -v lead="$_TEST_NAME_LEADING_WS" -v trail="$_TEST_NAME_TRAILING_TIME" '
             BEGIN { n = split(excused, list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1 }
             { norm = $0
-              sub(/^[[:space:]]+/, "", norm)
-              sub(/ \[[0-9.]+m?s\]$/, "", norm)
+              sub(lead, "", norm)
+              sub(trail, "", norm)
               if (!(norm in seen)) print }
         ' "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
     else
@@ -346,7 +354,7 @@ step_tail() {
 # test_failures <log>: the named failures of a bun test log — "(fail) <name>"
 # lines with the package prefix kept and the timing dropped — sorted, unique.
 test_failures() {
-    grep -E '\(fail\) ' "$1" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/ \[[0-9.]+m?s\]$//' | sort -u
+    grep -E '\(fail\) ' "$1" 2>/dev/null | sed -E "s/$_TEST_NAME_LEADING_WS//; s/$_TEST_NAME_TRAILING_TIME//" | sort -u
 }
 
 # unnamed_failure_count <log>: failures bun counted in its own per-package "N
