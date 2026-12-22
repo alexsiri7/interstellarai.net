@@ -27,7 +27,8 @@ rules. `ops/cron/issue-pickup-cron.sh` closes such duplicates regardless
 
 Event text (title, culprit, error value, frame) can be forged by anyone with
 the project's public DSN, so `src/issue.ts` renders it as code in the body and
-as plain text in the title. Its `npm test` suite covers that rendering.
+as plain text in the title. The same file decides which webhooks are filed;
+`npm test` covers both.
 
 ## One-time Sentry setup (user action)
 
@@ -71,18 +72,9 @@ npx wrangler secret put GITHUB_TOKEN
 
 ## Project → repo map
 
-Edit `PROJECT_REPO_MAP` in `src/index.ts` to add a new app. Unknown Sentry
+Edit `PROJECT_REPO_MAP` in `src/issue.ts` to add a new app. Unknown Sentry
 project slugs are ignored with a `200 {status:"ignored"}` so Sentry does not
 retry forever.
-
-Current map:
-
-- `un-reminder` → `alexsiri7/un-reminder`
-- `cosmic-match` → `alexsiri7/cosmic-match`
-- `word-coach-annie` → `alexsiri7/word-coach-annie`
-- `filmduel` → `alexsiri7/filmduel`
-- `reli` → `alexsiri7/Reli`
-- `interstellarai.net` → `alexsiri7/interstellarai.net`
 
 ## Endpoint
 
