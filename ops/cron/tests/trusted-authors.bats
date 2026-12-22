@@ -550,6 +550,15 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     done
 }
 
+@test "scope: an earlier CI run that a newer green one replaced does not keep a PR from held-pr-review" {
+    scoped_pr_at FAILURE BLOCKED
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1:] = [
+        {name: "CI", workflowName: "CI", conclusion: "CANCELLED", startedAt: "2026-12-01T09:31:00Z"},
+        {name: "CI", workflowName: "CI", conclusion: "SUCCESS", startedAt: "2026-12-01T09:40:00Z"}]' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
 @test "scope: an owner verdict the owner took the label off goes through the scope check like any PR" {
     scoped_pr_at FAILURE
     held_record "$SHA700" owner
@@ -971,13 +980,16 @@ STUB
 
 # ── a finished ship run gives its PR's branch back (#462) ─────────────────────
 
-@test "pr-maintenance frees a completed ship run's branch, never a live or failed run's, nor a later run's checkout" {
-    # The stub answers the run listings: these branches' runs are still open.
+# ship_run_worktrees — an open PR for each of four ship branches, checked out by a
+# completed, a running, a failed and a later run. The archon stub lists the
+# running and the failed one; a listing whose arguments hold $UNREADABLE_LISTING fails.
+ship_run_worktrees() {
     cat > "$STUB_BIN/archon" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARCHON_ARGV"
 [ "$1 $2" = "workflow runs" ] || exit 0
 run() { printf '{"runs":[{"id":"r-%s","status":"%s","workflow_name":"archon-ship","working_path":"%s/worktrees/archon/task-archon-ship-%s","user_message":"fix","metadata":{}}]}' "$1" "$1" "$T" "$1"; }
+[[ "$*" != *"${UNREADABLE_LISTING:-none}"* ]] || exit 1
 case "$*" in *"--status running"*) run running ;; *"--open"*) run failed ;; *) printf '{"runs": []}' ;; esac
 STUB
     rm -rf "$BASE_DIR/proj"
@@ -990,11 +1002,23 @@ STUB
     git -C "$BASE_DIR/proj" worktree add -q -b archon/task-archon-ship-reused "$T/worktrees/archon/task-archon-pr-maintenance-1"
     GH_PR_LIST="[$(pr 1 true CLEAN alexsiri7 false archon/task-archon-ship-completed),$(pr 2 true CLEAN alexsiri7 false archon/task-archon-ship-running),$(pr 3 true CLEAN alexsiri7 false archon/task-archon-ship-failed),$(pr 4 true CLEAN alexsiri7 false archon/task-archon-ship-reused)]"
     export GH_PR_LIST
+}
+held() { git -C "$BASE_DIR/proj" for-each-ref --format='%(worktreepath)' "refs/heads/archon/task-archon-ship-$1"; }
+
+@test "pr-maintenance frees a completed ship run's branch, never a live or failed run's, nor a later run's checkout" {
+    ship_run_worktrees
     run "$CRON_DIR/pr-maintenance-cron.sh"
-    held() { git -C "$BASE_DIR/proj" for-each-ref --format='%(worktreepath)' "refs/heads/archon/task-archon-ship-$1"; }
     [ -z "$(held completed)" ]
     [ -d "$T/worktrees/archon/task-archon-ship-completed" ]
     [ -n "$(held running)" ]
     [ -n "$(held failed)" ]
     [ -n "$(held reused)" ]
+}
+
+@test "pr-maintenance frees no ship run's branch when it cannot list the running or the failed runs" {
+    ship_run_worktrees
+    UNREADABLE_LISTING="--status running" run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held running)" ]
+    UNREADABLE_LISTING="--open" run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held failed)" ]
 }

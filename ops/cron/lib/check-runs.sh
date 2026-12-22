@@ -45,12 +45,13 @@ failed_check_names() {
 }
 
 # checks_but_scope <view-json> — every check other than unsafe-change (or the
-# legacy safe-change), which failed by definition on a PR that gate holds:
-# green (success, neutral or skipped), failed, pending, or none. Only a green
-# one can be reviewed by held-pr-review.sh, so pr-maintenance holds no other.
+# legacy safe-change), which failed by definition on a PR that gate holds, by
+# the newest run of each: green (success, neutral or skipped), failed, pending,
+# or none. Only a green one can be reviewed by held-pr-review.sh, so
+# pr-maintenance holds no other.
 checks_but_scope() {
-  printf '%s' "$1" | jq -r '
-    [.statusCheckRollup[]? | select((.name // .context // "") | IN("unsafe-change", "safe-change") | not)
+  printf '%s' "$1" | jq -r "$_NEWEST_CHECK_RUNS_JQ"'
+    [newest_check_runs[] | select((.name // .context // "") | IN("unsafe-change", "safe-change") | not)
      | ((.conclusion // .state // "") | ascii_upcase)]
     | if length == 0 then "none"
       elif all(IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "green"
