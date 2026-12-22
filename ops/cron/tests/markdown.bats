@@ -49,6 +49,12 @@ setup() {
     [ "$(jq -nr --arg s "$value" "$_MD_JQ"' $s | md_inert')" = "$want" ]
 }
 
+@test "md_inert leaves an & that starts no @ reference alone, so URLs keep their parameters" {
+    local value='https://example.com/s?a=1&b=2&comma=3 www.example.com/?x=1&y=2 R&D &amp; `a && b`'
+    [ "$(md_inert "$value")" = "$value" ]
+    [ "$(jq -nr --arg s "$value" "$_MD_JQ"' $s | md_inert')" = "$value" ]
+}
+
 @test "md_span keeps a value with line breaks on one line" {
     [ "$(md_span $'a\r\n\n@bob')" = '`a @bob`' ]
 }
