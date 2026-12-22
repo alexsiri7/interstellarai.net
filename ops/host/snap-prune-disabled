@@ -4,7 +4,8 @@
 # Installed root-owned to /usr/local/sbin by ops/host/install.sh. Run as root by
 # ops/cron/system-maintenance.sh through `sudo -n` (ops/host/sudoers-archon-cron).
 # It takes no arguments and finds the revisions itself, so the caller cannot
-# choose what is removed.
+# choose what is removed. It prints one "removed <name> revision <rev>" line per
+# removal; the job counts those.
 #
 # Exit: 0 done (or nothing to do), 1 snap list or a removal failed, 2 usage.
 
@@ -20,7 +21,6 @@ disabled=$(awk 'NR > 1 && $6 ~ /disabled/ {print $1, $3}' <<<"$list")
 
 rc=0
 while read -r name rev; do
-    echo "removing $name revision $rev"
-    "$SNAP" remove --revision="$rev" "$name" </dev/null || rc=1
+    if "$SNAP" remove --revision="$rev" "$name" </dev/null; then echo "removed $name revision $rev"; else rc=1; fi
 done <<<"$disabled"
 exit "$rc"

@@ -101,11 +101,12 @@ Disabled snap revisions are removed by the root-owned
 when that is its only revision, so no argument pattern would protect the
 installed snaps.
 
-**The wildcards were replaced 2026-12 (#504):** until the new file and the
-helper are installed the snap step is refused when there is a disabled revision
-to remove (`sudo -n refused`, step `snap` failed, ntfy). ops-self-update installs
-them through the promote path once the change is on main; by hand:
-`sudo ops/host/install.sh`.
+**The wildcards were replaced 2026-12 (#504):** ops-self-update only refreshes
+the root-owned snapshot once the change is on main; it does not install the
+grant or the helper. Until someone runs
+`sudo -n /usr/local/sbin/archon-host-install`, the old wildcard grant stays in
+force and every weekly run fails its snap step (`sudo -n refused`, step `snap`
+failed, ntfy).
 
 **The smartctl `-d` shapes were added 2026-10 (#176):** the external USB NAS
 disk sits behind a bridge smartctl does not recognise ("Unknown USB bridge",

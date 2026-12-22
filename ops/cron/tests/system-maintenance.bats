@@ -29,6 +29,7 @@ setup() {
     export STUB_APT_KEPT_BACK=""      # packages still upgradable after full-upgrade, "kept back"
     export STUB_APT_PHASED=""         # packages still upgradable after full-upgrade, deferred by phasing
     export STUB_SNAP_FAIL=""          # snap names whose `snap remove` fails
+    export STUB_SNAP_LIST_FAIL=0      # 1: `snap list` fails
     export SNAP_REMOVED="$T/snap-removed"   # one line per removed revision: "<rev> <name>"
     export SUDOERS_MATCH="$CRON_DIR/tests/sudoers-match.bash"
     SUDOERS="$CRON_DIR/../host/sudoers-archon-cron"
@@ -80,6 +81,7 @@ if [ "$1" = "remove" ]; then
     case " $STUB_SNAP_FAIL " in *" $3 "*) echo "error: cannot remove $3" >&2; exit 1 ;; esac
     echo "${2#--revision=} $3" >> "$SNAP_REMOVED"
 elif [ "$1" = "list" ]; then
+[ "$STUB_SNAP_LIST_FAIL" = 1 ] && { echo "error: cannot list snaps" >&2; exit 1; }
 touch "$SNAP_REMOVED"
 awk 'NR == FNR && FILENAME != "-" {gone[$2, $1]; next} !(($1, $3) in gone)' "$SNAP_REMOVED" - <<'LIST'
 Name       Version   Rev    Tracking       Publisher    Notes
@@ -185,8 +187,8 @@ status_field() { grep "^$1=" "$T/state/system-maintenance-status" | cut -d= -f2-
     ! grep -qv '^/usr/' "$STUB_ARGV"        # nothing privileged ran without a full path
 }
 
-@test "the sudoers grant refuses extra options and other targets, and allows every -d type the job tries" {
-    local cmd type types
+@test "the sudoers grant refuses extra options and other targets, and its -d types are the ones the job tries" {
+    local cmd types granted
     while IFS= read -r cmd; do
         if sudoers_allows "$SHAPES" "$cmd"; then echo "granted: $cmd"; false; fi
     done <<'REFUSED'
@@ -207,9 +209,8 @@ REFUSED
 
     types=$(sed -n 's/^SMART_USB_TYPES="\(.*\)"$/\1/p' "$SCRIPT")
     [ -n "$types" ]
-    for type in $types; do
-        sudoers_allows "$SHAPES" "/usr/sbin/smartctl -d $type -H /dev/sda"
-    done
+    granted=$(grep -o -- '-d [^ ]*' <<<"$SHAPES" | sed 's/^-d //' | tr -d '()' | tr '|' '\n' | sort)
+    [ "$granted" = "$(tr ' ' '\n' <<<"$types" | sort)" ]
     sudoers_allows "$SHAPES" "/usr/sbin/smartctl -A /dev/sda"
     sudoers_allows "$SHAPES" "/usr/bin/journalctl --vacuum-size=1.5G"
 }
@@ -221,6 +222,32 @@ REFUSED
     [ "$(cat "$SNAP_REMOVED")" = "2411 core22" ]
     [ "$(status_field last_run_failed)" = "snap" ]
     [[ "$output" == *"snap: removed 1 disabled revision(s)"* ]]
+}
+
+@test "snap list failing: step snap failed, nothing reported as removed" {
+    export STUB_SNAP_LIST_FAIL=1
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "snap" ]
+    [[ "$output" == *"snap: removed 0 disabled revision(s)"* ]]
+}
+
+@test "a host without snap: the snap step is skipped, run ok" {
+    command() { [ "$*" != "-v snap" ] && builtin command "$@"; }
+    export -f command
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    ! grep -q snap "$STUB_ARGV"
+}
+
+@test "snap-prune-disabled is installed at the path the sudoers file grants, and refuses arguments" {
+    local installed
+    installed=$(sed -n 's/^SNAP_PRUNE_BIN=\([^ ]*\).*/\1/p' "$CRON_DIR/../host/install.sh")
+    sudoers_allows "$SHAPES" "$installed"
+
+    run snap-prune-disabled firefox
+    [ "$status" -eq 2 ]
+    [ ! -e "$SNAP_REMOVED" ]
 }
 
 @test "packages kept back after full-upgrade: named in the log and status file, run still ok" {

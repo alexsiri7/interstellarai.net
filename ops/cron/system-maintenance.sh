@@ -50,8 +50,8 @@ JOURNAL_MAX="${SYSTEM_MAINT_JOURNAL_MAX:-500M}"
 SMART_USB_TYPES="sat sntasmedia sntjmicron sntrealtek"
 
 # Full paths for every `sudo -n` call: they are what the sudoers entries match,
-# independent of cron's PATH. Read-only calls (snap list, apt list, lsblk,
-# journalctl --disk-usage) go through PATH like any other command.
+# independent of cron's PATH. Read-only calls (apt list, lsblk, journalctl
+# --disk-usage) go through PATH like any other command.
 APT_GET=/usr/bin/apt-get
 SNAP_PRUNE=/usr/local/sbin/snap-prune-disabled
 JOURNALCTL=/usr/bin/journalctl
@@ -90,16 +90,17 @@ fail() {  # <step> <reason> — every error is logged; a step is listed once in 
 }
 
 # root <step> <cmd...>: run one privileged command through `sudo -n`, streaming
-# its output into the log. A sudo refusal is reported as such so the fix is
-# obvious (re-run `sudo ops/host/install.sh`).
+# its output into the log and keeping it in $root_out. A sudo refusal is reported
+# as such so the fix is obvious (re-run `sudo ops/host/install.sh`).
+root_out=""
 root() {
     local step="$1"; shift
-    local out rc
+    local rc
     log "+ sudo -n $*"
-    out=$(sudo -n "$@" 2>&1); rc=$?
-    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/    /'
+    root_out=$(sudo -n "$@" 2>&1); rc=$?
+    [ -n "$root_out" ] && printf '%s\n' "$root_out" | sed 's/^/    /'
     if [ "$rc" -ne 0 ]; then
-        if printf '%s\n' "$out" | grep -q '^sudo: '; then
+        if printf '%s\n' "$root_out" | grep -q '^sudo: '; then
             fail "$step" "sudo -n refused '$*' (exit $rc) — sudoers entry missing? re-run: sudo ops/host/install.sh"
         else
             fail "$step" "'$*' exited $rc"
@@ -109,8 +110,6 @@ root() {
 }
 
 upgradable_count() { apt list --upgradable 2>/dev/null | grep -c '\[upgradable from:' || true; }
-
-disabled_snaps() { snap list --all 2>/dev/null | awk 'NR > 1 && $6 ~ /disabled/ {n++} END {print n + 0}'; }
 
 # apt_sim_section <heading regex>: the package names listed under that heading
 # in a `apt-get -s full-upgrade` simulation (needs no root; `-s` is not one of
@@ -233,10 +232,9 @@ fi
 
 # --- 2. snap ----------------------------------------------------------------
 removed=0
-disabled=$(disabled_snaps)
-if [ "$disabled" -gt 0 ]; then
+if command -v snap >/dev/null; then
     root snap "$SNAP_PRUNE"
-    removed=$((disabled - $(disabled_snaps)))
+    removed=$(grep -c '^removed ' <<<"$root_out")
 fi
 log "snap: removed $removed disabled revision(s)"
 
