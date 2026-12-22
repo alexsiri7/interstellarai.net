@@ -33,7 +33,16 @@ closing keywords in player text never take effect. The title is the message's
 first line with mentions neutralised and Markdown, HTML and closing keywords
 stripped, at most 80 characters. See `src/issue.ts`; `npm test` covers it.
 
-Response on success: `201 { success: true, issueUrl, issueNumber }`.
+Response on success: `201 { success: true, issueUrl, issueNumber, screenshot }`.
+`screenshot` is present only when the request carried one. A screenshot that
+cannot be attached does not stop the issue from being filed; the field says what
+happened to it:
+
+- `"attached"`: it is in the issue.
+- `"empty"`: the data URL held no image data.
+- `"too-large"`: it is over 2MB decoded.
+- `"upload-failed"`: it is not valid base64, or GitHub did not accept it.
+
 Errors: `400` invalid body or missing client address (`CF-Connecting-IP`),
 `403` repo not allowlisted, `405` any method but `POST` (including `OPTIONS`),
 `415` content type other than `application/json`, `429` with `Retry-After`
@@ -57,7 +66,10 @@ The worker sends no CORS headers: its clients are native apps.
   version, OS and Device fields go into a public issue on the target repo. The
   client IP is never written to the issue.
 - **Stored:** only the per-day counts in `FeedbackQuota` (see Limits). The
-  worker keeps no copy of messages or screenshots and writes no logs of its own.
+  worker keeps no copy of messages or screenshots.
+- **Logged:** one warning per screenshot left off its issue, with the target
+  repo, the reason and an error detail; never the message, the image or the
+  client IP. `npx wrangler tail` shows it live.
 - **Player-facing policies:**
   [Cosmic Match](https://alexsiri7.github.io/cosmic-match/privacy.html),
   [Un-Reminder](https://alexsiri7.github.io/un-reminder/privacy.html), and
@@ -74,7 +86,7 @@ Erasure request:
 
 ## Allowlist
 
-Edit `ALLOWED_REPOS` in `src/index.ts` to add a new repo. Redeploy.
+Edit `ALLOWED_REPOS` in `src/feedback.ts` to add a new repo. Redeploy.
 
 ## Deploy
 
