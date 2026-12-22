@@ -467,6 +467,68 @@ SQL
     [ ! -f "$T/restored-restore_reli.sql" ]
 }
 
+# ── leftovers of a killed run ───────────────────────────────────────────────
+
+# killed_run NAME PID — the directory a SIGKILLed run leaves.
+killed_run() {
+    mkdir -p "$T/$1/data"
+    echo secret > "$T/$1/reli.sql.gz.AAAAAA"
+    echo "$2" > "$T/$1/data/postmaster.pid"
+    touch -d '1 hour ago' "$T/$1"
+}
+
+@test "a killed run's directory is removed and its surviving server stopped" {
+    mkdir -p "$T/restore-test.KILLED/data"
+    ( cd "$T/restore-test.KILLED/data" && exec sleep 60 ) 3>&- &
+    server=$!
+    killed_run restore-test.KILLED "$server"
+    until [ "/proc/$server/cwd" -ef "$T/restore-test.KILLED/data" ]; do sleep 0.05; done
+    run "$SCRIPT"
+    kill "$server"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/restore-test.KILLED" ]
+    grep -q "^stop $T/restore-test.KILLED/data$" "$T/pg_ctl.stops"
+}
+
+@test "a killed run's pid now held by another process is not signalled" {
+    killed_run restore-test.KILLED "$$"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/restore-test.KILLED" ]
+    [ "$(grep -c KILLED "$T/pg_ctl.stops")" -eq 0 ]
+}
+
+@test "a restore test still running keeps its directory; once SIGKILLed the next run removes it" {
+    # The live run blocks inside its restore. Its server outlives it.
+    mv "$T/bin/psql" "$T/bin/psql.stub"
+    printf '#!/usr/bin/env bash\necho $$ > "$T/psql.pid"\nexec sleep 60\n' > "$T/bin/psql"
+    mv "$T/bin/pg_ctl" "$T/bin/pg_ctl.stub"
+    cat > "$T/bin/pg_ctl" <<'STUB'
+#!/usr/bin/env bash
+[ "${!#}" != start ] || { sleep 60 > /dev/null 2>&1 3>&- & echo $! > "$T/server.pid"; }
+exec "$T/bin/pg_ctl.stub" "$@"
+STUB
+    chmod +x "$T/bin/psql" "$T/bin/pg_ctl"
+    "$SCRIPT" > /dev/null 2>&1 3>&- &
+    live=$!
+    until [ -s "$T/psql.pid" ]; do sleep 0.05; done
+    dir=$(cluster_dirs)
+    touch -d '1 hour ago' "$dir"
+    mv "$T/bin/psql.stub" "$T/bin/psql"
+    mv "$T/bin/pg_ctl.stub" "$T/bin/pg_ctl"
+
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ -d "$dir" ]
+
+    kill -9 "$live" "$(cat "$T/psql.pid")"
+    wait "$live" || true
+    run "$SCRIPT"
+    kill "$(cat "$T/server.pid")"
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir" ]
+}
+
 # ── real binaries ───────────────────────────────────────────────────────────
 
 REAL_PG_BIN="$HOME/.local/opt/postgresql-17/bin"

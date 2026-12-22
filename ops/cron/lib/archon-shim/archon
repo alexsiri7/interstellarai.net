@@ -38,15 +38,17 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
     if ARCHON_RUN_AS=archon source "$shim_lib/ship-breaker.sh" 2>/dev/null \
             && source "$shim_lib/quota-pause.sh" 2>/dev/null; then
         # In this shell, not a $(...): QUOTA_ACCOUNT must survive the call.
-        held_log=$(mktemp 2>/dev/null || echo "/tmp/archon-shim.$$")
+        # Without a temp file the gate still decides; only its log line is lost.
+        held_log=$(mktemp 2>/dev/null) || held_log=""
         # shellcheck source=/dev/null
         source "$shim_lib/lachesis.sh" 2>/dev/null || true
         QUOTA_RUN_KIND=$(lachesis_kind_for "${3:-}" 2>/dev/null || echo implementation)
         export QUOTA_RUN_KIND
-        rc=0; ARCHON_RUN_AS=archon quota_launch_account "archon workflow run" >"$held_log" || rc=$?
+        rc=0; ARCHON_RUN_AS=archon quota_launch_account "archon workflow run" >"${held_log:-/dev/null}" || rc=$?
         held=$(cat "$held_log" 2>/dev/null); rm -f "$held_log"
         if [ "$rc" != 0 ]; then
             held="${held##*$'\n'}"
+            held="${held:-launches are held (no temp file to read the reason from)}"
             echo "archon: refusing 'workflow run' — ${held#*: }" >&2
             exit 75
         fi
