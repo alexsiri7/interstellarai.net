@@ -81,7 +81,7 @@ notify_checked() {
     local title="$1" msg="$2" click="${3:-}" priority="${4:-default}" tags="${5:-performing_arts}"
     local args=(-s --fail -o /dev/null -m 30 -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags")
     [ -n "$click" ] && args+=(-H "Click: $click")
-    curl "${args[@]}" -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null
+    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") "${args[@]}" -d "$msg" 2>/dev/null
 }
 
 # fail REASON — log, ntfy once per day, exit 1. The state file is untouched,

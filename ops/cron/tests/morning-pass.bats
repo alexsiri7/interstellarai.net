@@ -37,6 +37,12 @@ setup() {
     export SESSION_DONE=1
     export SESSION_ACTIONS=""
 
+    # The live read's alerts: anchored to now (not a fixed epoch), so the fixture
+    # does not age out of the 48h retention window as real time passes.
+    NTFY_D1=$(( $(date +%s) - 25200 ))
+    export NTFY_D1 NTFY_D2=$(( NTFY_D1 + 3600 )) NTFY_M1=$(( NTFY_D1 + 3700 )) NTFY_S1=$(( NTFY_D1 + 3800 ))
+    export NTFY_D1_HHMM=$(date -u -d "@$NTFY_D1" +%H:%MZ) NTFY_D2_HHMM=$(date -u -d "@$NTFY_D2" +%H:%MZ)
+
     # The reference crontab has a line the live one lacks.
     printf '# comment\n*/15 * * * * /x/issue-pickup-cron.sh >> /l/issue-pickup.log 2>&1\n30 7 * * * /x/morning-pass.sh >> /l/morning-pass.log 2>&1\n' \
         > "$T/live/ops/cron/crontab"
@@ -70,6 +76,7 @@ STUB
     # curl: one ntfy; argv and the -d body recorded.
     cat > "$STUB_BIN/curl" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$T/argv"
 while [ $# -gt 0 ]; do
   case "$1" in -H) printf '%s\n' "$2" >> "$T/ntfy-headers" ;; -d) printf '%s\n' "$2" >> "$T/ntfy-body" ;; esac
@@ -81,6 +88,9 @@ STUB
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >> "$T/argv"
 case "$1 $2" in
+  "issue list") repo=$(sed -E 's/.*--repo ([^ ]+).*/\1/' <<<"$*")
+    [ "$repo" = "alexsiri7/${GH_FAIL_PROJECT:-}" ] && { echo "HTTP 502" >&2; exit 1; }
+    [ -n "${GH_ISSUES_DIR:-}" ] && cat "$GH_ISSUES_DIR/${repo#alexsiri7/}" 2>/dev/null ;;
   "run list") echo '[{"databaseId":5,"workflowName":"CI","status":"completed","conclusion":"failure","headSha":"abcdef0123456789","createdAt":"x","url":"https://github.com/alexsiri7/reli/actions/runs/5"}]' ;;
 esac
 # api: the closed requirements-gap search ($T/gh-search.json; GH_SEARCH_FAIL
@@ -130,13 +140,13 @@ case "$1" in
 esac
 STUB
     # ntfy-read: the topic's last 12h; two disk alerts, one morning pass, one open.
-    cat > "$NTFY_READ_CMD" <<'STUB'
+    cat > "$NTFY_READ_CMD" <<STUB
 #!/usr/bin/env bash
-echo '{"event":"open","time":1797400000}'
-echo '{"event":"message","time":1797400000,"title":"Disk warning: /mnt/ext-fast 85% (was 85%)","message":"disk still >=85%"}'
-echo '{"event":"message","time":1797403600,"title":"Disk warning: /mnt/ext-fast 93% (was 93%)","message":"disk still\n>=85%"}'
-echo '{"event":"message","time":1797403700,"title":"Morning pass: needs you","message":"own"}'
-echo '{"event":"message","time":1797403800,"title":"Shipped: reli #1","message":"deployed"}'
+echo '{"event":"open","time":$NTFY_D1}'
+echo '{"event":"message","id":"d1","time":$NTFY_D1,"title":"Disk warning: /mnt/ext-fast 85% (was 85%)","message":"disk still >=85%"}'
+echo '{"event":"message","id":"d2","time":$NTFY_D2,"title":"Disk warning: /mnt/ext-fast 93% (was 93%)","message":"disk still\n>=85%"}'
+echo '{"event":"message","id":"m1","time":$NTFY_M1,"title":"Morning pass: needs you","message":"own"}'
+echo '{"event":"message","id":"s1","time":$NTFY_S1,"title":"Shipped: reli #1","message":"deployed"}'
 STUB
     printf '#!/usr/bin/env bash\necho "REPO PRs ISSUES CI"\nprintf "reli 1 2 \\033[0;31mFAIL\\033[0m\\n"\n' > "$PIPELINE_STATUS"
     chmod +x "$STUB_BIN"/* "$LACHESIS_CALL_CMD" "$PIPELINE_STATUS" "$NTFY_READ_CMD"
@@ -165,16 +175,76 @@ teardown() {
     ! grep -q '^claude ' "$T/argv"
     ! grep -q '^curl ' "$T/argv"
     [ ! -d "$MORNING_PASS_STATE/runs" ]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
 }
 
-@test "the snapshot groups the last 12h of ntfy alerts by title, without the morning pass's own" {
+@test "an unrecognized flag is still a usage exit 2, with no Claude or ntfy call" {
+    run "$SCRIPT" --bogus-flag
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"usage: $SCRIPT"* ]]
+    ! grep -q '^claude ' "$T/argv"
+    ! grep -q '^curl ' "$T/argv"
+}
+
+@test "a run log still counts as failed when grep matches before tail finishes writing it (R2)" {
+    # Regression for the SC2337 pipefail fix (snap_failed_runs,
+    # morning-pass.sh): with the old `tail -n 3 "$f" | grep -qiE ...` form,
+    # grep -q can exit as soon as it matches the first of the three lines,
+    # SIGPIPE-ing a tail that is still writing the other two; under `set -o
+    # pipefail` that nonzero tail exit makes the whole `if` false, so a real
+    # failure gets counted as fine. This stub tail writes slowly enough to
+    # open that window, and only for this test's own fixture file.
+    mkdir -p "$T/projects/racecond/.archon-logs"
+    printf 'Authored outcome: failed\nunrelated line B\nunrelated line C\n' \
+        > "$T/projects/racecond/.archon-logs/cron-issue-99-20261217-000000.log"
+    cat > "$STUB_BIN/tail" <<'STUB'
+#!/usr/bin/env bash
+file="${*: -1}"
+if [[ "$file" == *racecond* ]]; then
+    n="$2"
+    /usr/bin/tail -n "$n" "$file" | while IFS= read -r line; do
+        printf '%s\n' "$line"
+        sleep 0.3
+    done
+else
+    exec /usr/bin/tail "$@"
+fi
+STUB
+    chmod +x "$STUB_BIN/tail"
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [[ "$output" == *"3 factory alerts in the last 12h"* ]]
-    [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%)) [05:46Z..06:46Z]: disk still >=85%"* ]]
+    snap=$(sed -n "/^### archon run logs of the last 24h/,/^### /p" <<<"$output")
+    [[ "$snap" == *"== $T/projects/racecond/.archon-logs/cron-issue-99-20261217-000000.log"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"2 run logs written in the last 24h, 2 ended in a failure"* ]] || { echo "$snap"; return 1; }
+}
+
+@test "the snapshot groups the live read's ntfy alerts by title, without the morning pass's own" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"3 factory alerts in the last 24h"* ]]
+    [[ "$output" == *"2x Disk warning: /mnt/ext-fast 93% (was 93%) (first: Disk warning: /mnt/ext-fast 85% (was 85%)) [$NTFY_D1_HHMM..$NTFY_D2_HHMM]: disk still >=85%"* ]]
     [[ "$output" == *"1x Shipped: reli #1"* ]]
     [[ "$output" != *"Morning pass: needs you"* ]]
     ! grep -q '^curl ' "$T/argv"
+}
+
+@test "the snapshot lists the security findings settle accepted in the last 24h, across the rotated log, each with its link" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"no security finding accepted without asking in the last 24h"* ]]
+
+    printf '%s [issue-pickup] reli: #12 — accepted as a documented risk (main fix #13 merged); released to run again\n%s [issue-pickup] kith: #40 — accepted as a documented risk (`requirements/020-x.md`); released to run again\n' \
+        "$(date -Is -d '30 hours ago')" "$(date -Is -d '20 hours ago')" > "$T/logs/issue-pickup.log.1"
+    printf '%s [issue-pickup] musenmingle: #506 — accepted as a documented risk (main fix #548 merged); released to run again\n%s [issue-pickup] reli: #7 — parked\n' \
+        "$(date -Is -d '1 hour ago')" "$(date -Is -d '1 hour ago')" > "$T/logs/issue-pickup.log"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"security findings the factory accepted without asking, last 24h"* ]]
+    [[ "$output" == *"https://github.com/alexsiri7/kith/issues/40 accepted as a documented risk"* ]]
+    [[ "$output" == *"https://github.com/alexsiri7/musenmingle/issues/506 accepted as a documented risk (main fix #548 merged)"* ]]
+    [[ "$output" != *"alexsiri7/reli/issues/12"* ]]
+    [[ "$output" != *"alexsiri7/reli/issues/7"* ]]
+    [[ "$output" != *"no security finding accepted without asking"* ]]
 }
 
 @test "with no NTFY_READ_CMD override, the default path curls ntfy.sh for the last 12h" {
@@ -182,7 +252,262 @@ teardown() {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     grep -qx "curl -s --fail -m 30 https://ntfy.sh/$NTFY_TOPIC/json?poll=1&since=12h" "$T/argv"
-    [[ "$output" == *"no factory alerts in the last 12h"* ]]
+    [[ "$output" == *"no factory alerts in the last 24h"* ]]
+}
+
+# ntfy_alert <id> <age-seconds> <title> — one stored alert, that old.
+ntfy_alert() {
+    printf '{"event":"message","id":"%s","time":%s,"title":"%s","message":"body of %s"}\n' \
+        "$1" "$(( $(date +%s) - $2 ))" "$3" "$1"
+}
+
+@test "the alert section covers 24h from the local copy and says the reads covered all of it" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    { ntfy_alert old 108000 "Backup failed: reli"; ntfy_alert day 72000 "Main CI still red: kith"; } \
+        > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    printf '%s\n' $(( $(date +%s) - 18 * 3600 )) $(( $(date +%s) - 6 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"4 factory alerts in the last 24h (covered: "*", the full 24h)"* ]]
+    [[ "$snap" == *"1x Main CI still red: kith"* ]]           # 20h old: only the local copy had it
+    [[ "$snap" != *"Backup failed"* ]]                         # 30h old: outside the 24h
+    [[ "$snap" != *"not covered"* ]]
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"   # a dry run writes nothing
+}
+
+@test "the alert section names the hours no read covered" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    first=$(sed -n '/^### factory ntfy alerts/{n;p;}' <<<"$output")
+    # Only the live read: the older 12h are not covered, up to where it starts.
+    re='\(covered: ([^.]+)\.\.[^;]+; not covered: [^.]+\.\.([^)]+)\)$'
+    [[ "$first" =~ $re ]] || { echo "$first"; return 1; }
+    [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]
+}
+
+@test "an alert the local copy and the live read both have is counted once, not twice" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    # Same id as the live stub's "d1" — the overlap a collector tick and the
+    # following live read produce on an ordinary day (both are 12h reads 6h
+    # apart, so their windows always share 6h).
+    ntfy_alert d1 3600 "Disk warning: /mnt/ext-fast 85% (was 85%)" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"3 factory alerts in the last 24h"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"2x Disk warning"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"3x Disk warning"* ]]
+}
+
+@test "--collect-alerts keeps one copy of each alert and each read, without the pass's lock, Claude or ntfy" {
+    mkdir -p "$MORNING_PASS_STATE"
+    exec 8>"$MORNING_PASS_STATE/lock"
+    flock -n 8
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    run "$SCRIPT" --collect-alerts
+    exec 8>&-
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "d1 d2 m1 s1 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 2 ]
+    run grep -q '^claude ' "$T/argv"
+    [ "$status" -eq 1 ]
+    run grep -q '^curl ' "$T/argv"
+    [ "$status" -eq 1 ]
+}
+
+@test "--collect-alerts drops alerts and reads older than 48h, and fails when it cannot read" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert stale $(( 50 * 3600 )) "Disk warning: 80%" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    echo $(( $(date +%s) - 50 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    run grep -q '"stale"' "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    [ "$status" -eq 1 ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT" --collect-alerts
+    [ "$status" -eq 1 ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+}
+
+@test "--collect-alerts combined with --dry-run or --report-only is rejected (usage exit 2), not run with real effect" {
+    run "$SCRIPT" --dry-run --collect-alerts
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"usage: $SCRIPT"* ]]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
+    ! grep -q '^curl ' "$T/argv"
+
+    run "$SCRIPT" --collect-alerts --report-only
+    [ "$status" -eq 2 ]
+    [ ! -e "$MORNING_PASS_STATE/ntfy/alerts.jsonl" ]
+
+    run "$SCRIPT" --collect-alerts --print
+    [ "$status" -eq 2 ]
+}
+
+@test "two --collect-alerts runs overlapping under the lock both keep their alert, none lost" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    for n in 1 2; do
+        cat > "$T/ntfy-read-$n" <<STUB
+#!/usr/bin/env bash
+sleep 0.1
+printf '{"event":"message","id":"id$n","time":%s,"title":"concurrent $n","message":"m"}\n' "\$(date +%s)"
+STUB
+        chmod +x "$T/ntfy-read-$n"
+    done
+    NTFY_READ_CMD="$T/ntfy-read-1" "$SCRIPT" --collect-alerts &
+    pid1=$!
+    NTFY_READ_CMD="$T/ntfy-read-2" "$SCRIPT" --collect-alerts &
+    pid2=$!
+    wait "$pid1"; rc1=$?
+    wait "$pid2"; rc2=$?
+    [ "$rc1" -eq 0 ] || { echo "run 1 exit $rc1"; return 1; }
+    [ "$rc2" -eq 0 ] || { echo "run 2 exit $rc2"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "id1 id2 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 2 ]
+}
+
+@test "a real pass keeps its own read in the local copy" {
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .id "$MORNING_PASS_STATE/ntfy/alerts.jsonl" | sort | tr '\n' ' ')" = "d1 d2 m1 s1 " ]
+    [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
+}
+
+@test "a live read that fails is not counted as covered" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    # One read 12h ago covers 24h..12h ago; the failed live read covers nothing.
+    echo $(( $(date +%s) - 12 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"not covered:"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"the full 24h"* ]]
+}
+
+@test "a pass whose live read fails leaves the local copy and its reads as they were" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert day 72000 "Main CI still red: kith" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    echo $(( $(date +%s) - 6 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    cp "$MORNING_PASS_STATE/ntfy/reads" "$T/reads-before"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    cmp "$T/reads-before" "$MORNING_PASS_STATE/ntfy/reads"
+}
+
+@test "--collect-alerts aborts and leaves the store untouched when it cannot read the local copy (R2)" {
+    [ "$(id -u)" -ne 0 ] || skip "running as root"
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    ntfy_alert old 3600 "Disk warning: 80%" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    cp "$MORNING_PASS_STATE/ntfy/alerts.jsonl" "$T/store-before"
+    chmod 000 "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    run "$SCRIPT" --collect-alerts
+    chmod 600 "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not update the local copy of the alerts"* ]] || { echo "$output"; return 1; }
+    cmp "$T/store-before" "$MORNING_PASS_STATE/ntfy/alerts.jsonl"
+}
+
+@test "the snapshot counts the issues waiting for vetting by project, oldest first" {
+    export GH_ISSUES_DIR="$T/issues"
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":4,"title":"Daily streak is not in the requirements","url":"https://github.com/alexsiri7/cosmic-match/issues/4","createdAt":"2026-11-02T10:00:00Z"},
+           {"number":9,"title":"Stale match rule","url":"https://github.com/alexsiri7/cosmic-match/issues/9","createdAt":"2026-12-01T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/cosmic-match"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"3 issues wait for vetting: cosmic-match 2, filmduel 1"* ]] || { echo "$snap"; return 1; }
+    [ "$(grep -o 'https://github.com/[^ ]*' <<<"$snap" | head -n 1)" = "https://github.com/alexsiri7/filmduel/issues/2" ]
+    grep -q -- '--repo alexsiri7/cosmic-match --label requirements-gap --state open' "$T/argv"
+}
+
+@test "a project whose issues could not be read is named, not counted as none" {
+    export GH_ISSUES_DIR="$T/issues" GH_FAIL_PROJECT=filmduel
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":4,"title":"Daily streak","url":"https://github.com/alexsiri7/cosmic-match/issues/4","createdAt":"2026-11-02T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/cosmic-match"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"1 issues wait for vetting: cosmic-match 1"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"filmduel: could not read"* ]]
+}
+
+@test "with no issue waiting, the vetting section says so" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"nothing waits for vetting"* ]]
+}
+
+@test "when the only project with waiting issues fails to read, the count is unknown, not zero" {
+    export GH_ISSUES_DIR="$T/issues" GH_FAIL_PROJECT=filmduel
+    mkdir -p "$GH_ISSUES_DIR"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/alexsiri7/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"vetting count unknown: could not read every project"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"filmduel: could not read"* ]]
+    [[ "$snap" != *"nothing waits for vetting"* ]]
+}
+
+@test "the vetting section lists only the oldest ten issues, even with more waiting" {
+    export GH_ISSUES_DIR="$T/issues"
+    mkdir -p "$GH_ISSUES_DIR"
+    {
+        echo '['
+        for i in $(seq 1 12); do
+            [ "$i" -gt 1 ] && echo ','
+            printf '{"number":%s,"title":"issue %s","url":"https://github.com/alexsiri7/reli/issues/%s","createdAt":"2026-11-%02dT10:00:00Z"}' \
+                "$i" "$i" "$i" "$i"
+        done
+        echo ']'
+    } > "$GH_ISSUES_DIR/reli"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"12 issues wait for vetting: reli 12"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" == *"issue 1 ("* ]]
+    [[ "$snap" == *"issue 10 ("* ]]
+    [[ "$snap" != *"issue 11 ("* ]]
+    [[ "$snap" != *"issue 12 ("* ]]
+}
+
+# assert_pickup_age <snap> <project> <log-timestamp YYYYmmdd-HHMMSS> — fails
+# unless <snap> prints a "<project>: last pickup <N>h ago" whose <N> is within
+# 1h of now minus <log-timestamp>, independently of morning-pass.sh's own
+# arithmetic. Catches a days/hours mixup or a sign flip that an unconstrained
+# "*h ago*" wildcard would pass.
+assert_pickup_age() {
+    local snap="$1" project="$2" ts="$3" exp got diff
+    exp=$(( ( $(date +%s) - $(date -d "${ts:0:8} ${ts:9:2}:${ts:11:2}:${ts:13:2}" +%s) ) / 3600 ))
+    [[ "$snap" =~ $project:\ last\ pickup\ ([0-9]+)h\ ago ]] || { echo "$snap"; return 1; }
+    got="${BASH_REMATCH[1]}"
+    diff=$(( got - exp )); diff=${diff#-}
+    [ "$diff" -le 1 ] || { echo "got ${got}h ago, expected ~${exp}h ago: $snap"; return 1; }
+}
+
+@test "the snapshot gives each project's last issue pickup from its run log names" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"reli: last pickup "*"h ago (#7, 2026-11-08 07:00)"* ]] || { echo "$snap"; return 1; }
+    assert_pickup_age "$snap" reli 20261108-070000
+    [[ "$snap" == *"filmduel: no run logs"* ]]
 }
 
 @test "with no PIPELINE_STATUS override, the snapshot runs ops/bin/pipeline-status beside the script" {
@@ -196,6 +521,39 @@ teardown() {
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"DEFAULT-PIPELINE-STATUS-MARKER"* ]]
     [[ "$output" != *"No such file or directory"* ]]
+}
+
+@test "a project directory that exists but cannot be read is 'could not check', not 'no run logs'" {
+    mkdir -p "$T/projects/filmduel/.archon-logs"
+    chmod 000 "$T/projects/filmduel/.archon-logs"
+    run "$SCRIPT" --dry-run
+    chmod 755 "$T/projects/filmduel/.archon-logs"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"filmduel: could not check"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"filmduel: no run logs"* ]]
+}
+
+@test "a project's last pickup is its newest run log, not its highest issue number" {
+    : > "$T/projects/reli/.archon-logs/cron-issue-3-20261110-093000.log"
+    : > "$T/projects/reli/.archon-logs/cron-issue-15-20261101-120000.log"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"reli: last pickup "*"h ago (#3, 2026-11-10 09:30)"* ]] || { echo "$snap"; return 1; }
+    assert_pickup_age "$snap" reli 20261110-093000
+}
+
+@test "issue_pickup_log_name round-trips through issue_pickup_log_glob and issue_pickup_log_parse (R3)" {
+    # shellcheck source=../lib/issue-pickup-log.sh
+    source "$CRON/lib/issue-pickup-log.sh"
+    mkdir -p "$T/logs-rt"
+    name=$(issue_pickup_log_name 42)
+    : > "$T/logs-rt/$name"
+    found=$(find "$T/logs-rt" -maxdepth 1 -name "$(issue_pickup_log_glob 42)" -printf '%f\n')
+    [ "$found" = "$name" ] || { echo "$found"; return 1; }
+    parsed=$(issue_pickup_log_parse "$name")
+    [ "${parsed#* }" = "42" ] || { echo "$parsed"; return 1; }
 }
 
 @test "the snapshot gives each work-loop cron's last tick and the limit its silence alert uses" {

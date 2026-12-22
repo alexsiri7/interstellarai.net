@@ -147,9 +147,9 @@ trust_notify_once() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if curl -s --fail -o /dev/null -H "Title: $title" \
+  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: $title" \
        -H "Priority: default" -H "Tags: shield" \
-       -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+       -d "$msg" 2>/dev/null; then
     touch "$marker" 2>/dev/null || true
   else
     _trust_log "$project: ntfy failed, retrying next tick"
@@ -206,6 +206,31 @@ _TRUST_SOURCE_JQ='
       elif ($l | index("venue-request")) or ($b | test("Sent with the contact form on the site")) then "musenmingle-contact"
       elif ($l | index("scraper-broken")) or ($b | test("_Filed automatically by musenmingle-ingest\\._")) then "musenmingle-health"
       else "" end;'
+
+# trust_bridge_sourced_or_restated <view> — true (rc 0) when $view (a single
+# issue's JSON, as returned by `gh issue view --json`) is a bridge's raw,
+# attacker-influenced text (Sentry, feedback, Annie, musenmingle — see
+# bridge_source above) or carries only screening's restatement
+# ($SCREEN_RESTATED_LABEL/$TRUST_SCREENED_LABEL, lib/screen.sh must already
+# be sourced): the one SEC-05 condition that must never be copied verbatim
+# into a new, trusted issue or model prompt. Sets src_source (the bridge
+# name, or "") and restated (1 or 0) in the caller's scope — the caller must
+# declare them `local` first. Fails closed: a source lookup that cannot run
+# (missing/renamed lib/trust.sh, a jq hiccup) reads as bridge-sourced (rc 0),
+# never as "not bridge-sourced" — the opposite direction would silently
+# disable this gate at the one moment it matters.
+trust_bridge_sourced_or_restated() {
+  local view="$1"
+  if ! src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null); then
+    src_source=""
+    restated=1
+    return 0
+  fi
+  restated=0
+  jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
+    'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+  [ -n "$src_source" ] || [ "$restated" = 1 ]
+}
 
 # _trust_rows <json> — one row per item, fields separated by US (0x1f, not a
 # tab: read collapses runs of whitespace IFS, which would shift an empty field

@@ -201,9 +201,9 @@ log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 notify() {
     local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if ! curl -s --fail -o /dev/null --max-time 20 \
+    if ! curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
         -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+        -d "$msg" 2>/dev/null; then
         log "WARNING: ntfy undelivered: $title"
     fi
 }
@@ -589,7 +589,7 @@ baseline_tests() {
         <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
         new_unnamed_pkgs=$(printf '%s\n' "$new_unnamed" | sed -E 's/^([^:]+):.*$/\1/' | sort -u)
-        TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log>"
+        TEST_REGRESSIONS="${TEST_REGRESSIONS:+$TEST_REGRESSIONS$'\n'}<unnamed failure(s) under the merge not on pristine $TAG in $(printf '%s' "$new_unnamed_pkgs" | tr '\n' ' ') — see $merged_log: $(printf '%s\n' "$new_unnamed" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')>"
     fi
     new_crashed_pkgs=$(crash_group_regressions "$merged_log" "$pristine_log")
     if [ -n "$new_crashed_pkgs" ]; then
@@ -630,18 +630,19 @@ drop_pristine() {
 }
 
 # test_fail_detail: the issue text for a failed test step — the regressions when a
-# baseline ran, else every failure, then the log's tail.
+# baseline ran, else every failure followed by the log's tail. The tail is left
+# out alongside the regressions: it would name the failures pristine excused.
 test_fail_detail() {
     if [ -n "$TEST_REGRESSIONS" ]; then
         printf 'Failing under the merge and not on pristine %s:\n\n' "$TAG"
         printf '%s\n' "$TEST_REGRESSIONS" | head -n 40 | sed 's/^/    /'
-    else
-        if [ -n "$PRISTINE_BUILD_FAILED" ]; then
-            printf 'Could not build pristine %s to compare against — see %s. Every current failure, not yet compared to pristine:\n\n' \
-                "$TAG" "$PRISTINE_BUILD_FAILED"
-        fi
-        test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
+        return
     fi
+    if [ -n "$PRISTINE_BUILD_FAILED" ]; then
+        printf 'Could not build pristine %s to compare against — see %s. Every current failure, not yet compared to pristine:\n\n' \
+            "$TAG" "$PRISTINE_BUILD_FAILED"
+    fi
+    test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
     step_tail
 }
 

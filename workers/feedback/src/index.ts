@@ -6,12 +6,24 @@
 // and exposes a narrow API: create an issue on one of the allowlisted repos,
 // optionally with a screenshot attachment, and nothing else.
 //
-// Allowlist is baked in — clients cannot submit to arbitrary repos.
+// Allowlist is baked in — clients cannot submit to arbitrary repos. Abuse is
+// bounded by daily per-repo and per-network caps (see quota.ts), not by a
+// client secret.
 
+import { DurableObject } from "cloudflare:workers";
 import { buildIssue, type FeedbackBody } from "./issue";
+import {
+  admit,
+  clientNetwork,
+  secondsUntilNextUtcDay,
+  utcDay,
+  type QuotaState,
+} from "./quota";
+import { isJson } from "./request";
 
 interface Env {
   FEEDBACK_TOKEN: string;
+  FEEDBACK_QUOTA: DurableObjectNamespace<FeedbackQuota>;
 }
 
 const ALLOWED_REPOS = new Set<string>([
@@ -28,18 +40,36 @@ const LABEL_MAP: Record<string, string> = {
 const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 10_000;
 
-const CORS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-  "Access-Control-Max-Age": "86400",
-};
-
-function json(body: unknown, status = 200): Response {
+function json(
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS },
+    headers: { "Content-Type": "application/json", ...headers },
   });
+}
+
+// One instance per repo holds that repo's admission counts for the day.
+export class FeedbackQuota extends DurableObject {
+  async admit(network: string): Promise<{ admitted: boolean; retryAfter: number }> {
+    const now = new Date();
+    const stored = await this.ctx.storage.get<QuotaState>("quota");
+    const { admitted, state } = admit(stored, utcDay(now), network);
+    const retryAfter = secondsUntilNextUtcDay(now);
+    if (admitted) {
+      await this.ctx.storage.put("quota", state);
+      await this.ctx.storage.setAlarm(now.getTime() + retryAfter * 1000);
+    }
+    return { admitted, retryAfter };
+  }
+
+  // Network addresses are personal data: drop the day's counts once it ends.
+  async alarm(): Promise<void> {
+    const stored = await this.ctx.storage.get<QuotaState>("quota");
+    if (stored && stored.day !== utcDay(new Date())) await this.ctx.storage.deleteAll();
+  }
 }
 
 async function getRepoId(token: string, repo: string): Promise<string> {
@@ -94,10 +124,12 @@ async function uploadScreenshot(
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    if (req.method === "OPTIONS")
-      return new Response(null, { headers: CORS });
     if (req.method !== "POST")
       return json({ error: "method not allowed" }, 405);
+    if (!isJson(req.headers.get("Content-Type")))
+      return json({ error: "content type must be application/json" }, 415);
+    const ip = req.headers.get("CF-Connecting-IP");
+    if (!ip) return json({ error: "missing client address" }, 400);
 
     let body: FeedbackBody;
     try {
@@ -117,6 +149,13 @@ export default {
 
     const token = env.FEEDBACK_TOKEN;
     if (!token) return json({ error: "worker not configured" }, 503);
+
+    const quota = env.FEEDBACK_QUOTA.get(env.FEEDBACK_QUOTA.idFromName(body.repo));
+    const { admitted, retryAfter } = await quota.admit(clientNetwork(ip));
+    if (!admitted)
+      return json({ error: "rate limit exceeded" }, 429, {
+        "Retry-After": String(retryAfter),
+      });
 
     let screenshotUrl: string | null = null;
     if (body.screenshot) {

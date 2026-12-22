@@ -174,7 +174,7 @@ STUB
     export NTFY_TOPIC="test-topic"
     export CURL_ARGV="$T/curl-argv"
     : > "$CURL_ARGV"
-    curl() { printf '%s\n' "$*" >> "$CURL_ARGV"; }
+    curl() { if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi; printf '%s\n' "$*" >> "$CURL_ARGV"; }
     unset _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS
     # shellcheck source=../lib/trust.sh
     source "$(dirname "$SCRIPT_FILE")/lib/trust.sh"
@@ -183,6 +183,9 @@ STUB
     unset _ARCHON_SCREEN_SH
     # shellcheck source=../lib/screen.sh
     source "$(dirname "$SCRIPT_FILE")/lib/screen.sh"
+    # unstick_stale's and fire_ship's run-log filename contract.
+    # shellcheck source=../lib/issue-pickup-log.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/issue-pickup-log.sh"
 }
 
 teardown() {
@@ -955,6 +958,10 @@ launched() {
     fire_ship testproj 44; launched
     ! grep -q -- '--input' "$T/nohup-argv"
     [ "$(tail -n 2 "$T/nohup-argv" | head -1)" = 44 ]
+    # The last arg is the run log path fire_ship built from
+    # issue_pickup_log_name — its own shape, not a hand-rolled one, is what
+    # unstick_stale and snap_pickup_ages later parse back out.
+    [[ "$(tail -n 1 "$T/nohup-argv")" =~ ^\.archon-logs/cron-issue-44-[0-9]{8}-[0-9]{6}\.log$ ]]
 }
 
 # The everyday path: the issue was queued on an earlier tick, so the search is

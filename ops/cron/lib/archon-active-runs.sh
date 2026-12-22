@@ -33,6 +33,9 @@
 #   class=$(archon_failed_run_class "$run_id") # review | review-infra | other — why it failed
 #   wt=$(archon_failed_run_path "$run_id")     # its worktree
 #   archon_failed_runs_known || ...     # false when that listing failed
+#   archon_ended_runs_snapshot          # cancelled and failed runs, adopted or not
+#   archon_ended_runs_known || ...      # false when that listing failed
+#   hit=$(archon_ended_run_since archon-assist "$prefix" "$epoch") # "<run_id> <status>"
 #
 # Requires: archon >= 0.10 (workflow runs --json), python3, awk.
 
@@ -518,4 +521,83 @@ archon_failed_run_class() {
 archon_failed_run_path() {
   [ -n "$1" ] && [ -s "$ARCHON_FAILED_RUNS_SNAPSHOT" ] || return 0
   awk -F'\t' -v id="$1" '$1 == id { print $2; exit }' "$ARCHON_FAILED_RUNS_SNAPSHOT"
+}
+
+# Runs that ended cancelled or failed, as "<run_id>\t<workflow_name>\t<status>
+# \t<started_epoch>\t<user_message>" lines (0 when started_at is unreadable).
+# Unlike the failed listing above, adopted runs count too: a run that ended
+# without working is the evidence, whatever happened to it since.
+ARCHON_ENDED_RUNS_SNAPSHOT="${ARCHON_ENDED_RUNS_SNAPSHOT:-$ARCHON_RUNS_SNAPSHOT.ended}"
+ARCHON_ENDED_RUNS_LIMIT=10000
+ARCHON_ENDED_RUNS_OK=0
+
+# archon_ended_runs_snapshot — snapshot every cancelled and failed run (all
+# projects) to $ARCHON_ENDED_RUNS_SNAPSHOT, one listing per status: all
+# statuses at once is ~25 MB. A listing failure leaves the snapshot empty and
+# ARCHON_ENDED_RUNS_OK=0 with one stderr line. Always returns 0.
+archon_ended_runs_snapshot() {
+  : > "$ARCHON_ENDED_RUNS_SNAPSHOT"
+  ARCHON_ENDED_RUNS_OK=0
+  local st raw problem
+  for st in cancelled failed; do
+    raw=$(CLAUDECODE=0 ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1 \
+      archon workflow runs --all --status "$st" --limit "$ARCHON_ENDED_RUNS_LIMIT" --json --cwd "$ARCHON_RUNS_CWD" 2>/dev/null) || true
+    if ! problem=$(printf '%s' "$raw" | python3 -c '
+import json, sys
+from datetime import datetime
+limit = int(sys.argv[1])
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except ValueError:
+    sys.stderr.write(raw.strip()[:200] or "no output from archon")
+    sys.exit(3)
+runs = d.get("runs") if isinstance(d, dict) else None
+if not isinstance(runs, list):
+    err = d.get("error") if isinstance(d, dict) else None
+    sys.stderr.write(str(err or raw.strip()[:200]).replace("\n", " "))
+    sys.exit(3)
+if len(runs) >= limit:
+    sys.stderr.write(f"listing may be truncated: {len(runs)} runs at --limit {limit}")
+    sys.exit(3)
+
+def epoch(value):
+    if not isinstance(value, str):
+        return 0
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return 0
+
+def field(value):
+    return (value if isinstance(value, str) else "").replace("\t", " ").replace("\n", " ")
+
+for r in runs:
+    print("\t".join([field(r.get("id")), field(r.get("workflow_name")), field(r.get("status")),
+                     str(epoch(r.get("started_at"))), field(r.get("user_message"))]))
+' "$ARCHON_ENDED_RUNS_LIMIT" 2>&1 >> "$ARCHON_ENDED_RUNS_SNAPSHOT"); then
+      : > "$ARCHON_ENDED_RUNS_SNAPSHOT"
+      echo "$(date -Is) [archon-active-runs] could not list $st runs — ended archon runs are unknown this tick: ${problem}" >&2
+      return 0
+    fi
+  done
+  ARCHON_ENDED_RUNS_OK=1
+}
+
+# archon_ended_runs_known — exit 0 when this tick's ended-run snapshot is trustworthy.
+archon_ended_runs_known() {
+  [ "$ARCHON_ENDED_RUNS_OK" = 1 ]
+}
+
+# archon_ended_run_since <workflow_name> <message_prefix> <epoch> — print
+# "<run_id> <status>" of the latest-started ended run of that workflow whose
+# user_message starts with the prefix and which started at or after <epoch>.
+# Exit 0 on match, 1 otherwise.
+archon_ended_run_since() {
+  [ -s "$ARCHON_ENDED_RUNS_SNAPSHOT" ] || return 1
+  awk -F'\t' -v wf="$1" -v prefix="$2" -v since="$3" '
+    $2 == wf && index($5, prefix) == 1 && $4 + 0 >= since + 0 && (!found || $4 + 0 > best + 0) {
+      found = 1; best = $4; hit = $1 " " $3
+    }
+    END { if (found) print hit; exit found ? 0 : 1 }' "$ARCHON_ENDED_RUNS_SNAPSHOT"
 }

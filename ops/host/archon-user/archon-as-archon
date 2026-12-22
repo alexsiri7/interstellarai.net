@@ -55,6 +55,9 @@
 #                                    --cargo-orphans: just the workspace-gone build
 #                                    dirs (no gh calls, every tick)
 #   bun-upgrade                      `bun upgrade` of archon's own bun
+#   claude-update                    `claude update` of archon's own Claude Code, then
+#                                    one opus request; the previous version is put
+#                                    back when that fails and the previous still works
 #   ensure-clones                    clone every factory repo that is missing
 #   selftest [abs-path...]           prove what archon can and cannot read; the
 #                                    paths (verify.sh passes every top-level entry
@@ -464,6 +467,28 @@ verb_claude_probe() {
     [[ "$t" =~ ^[0-9]{1,4}$ ]] || refuse "timeout '$t'"
     [ "$#" -le 1 ] || refuse "too many arguments"
     run_in "$ARCHON_HOME_DIR" timeout "$t" claude -p --model haiku "ok"
+}
+
+# verb_claude_update — nothing else moves archon's CLI: `claude -p` and the
+# Agent SDK never update themselves, and what the CLI resolves `opus` to is
+# fixed per version, so an old one keeps the factory on an old model. A failed
+# probe only rolls back when the previous version passes the same probe:
+# otherwise it is the account (a spent allowance, an expired token), not the CLI.
+verb_claude_update() {
+    [ "$#" -eq 0 ] || refuse "claude-update takes no arguments"
+    local link="$ARCHON_HOME_DIR/.local/bin/claude" prev now
+    if ! { prev=$(readlink "$link") && [ -x "$prev" ]; }; then die 1 "$link is not a symlink to a Claude Code version"; fi
+    sub_in "$ARCHON_HOME_DIR" timeout 900 claude update </dev/null || die 1 "claude update failed (still $(basename "$prev"))"
+    now=$(readlink "$link") || die 1 "claude update left no symlink at $link"
+    if [ "$now" = "$prev" ]; then echo "claude $(basename "$now") is current"; return 0; fi
+    if sub_in "$ARCHON_HOME_DIR" timeout 120 "$now" -p --model opus "ok" </dev/null >/dev/null; then
+        echo "claude $(basename "$prev") -> $(basename "$now")"; return 0
+    fi
+    if sub_in "$ARCHON_HOME_DIR" timeout 120 "$prev" -p --model opus "ok" </dev/null >/dev/null; then
+        { ln -sfn "$prev" "$link.new" && mv -Tf "$link.new" "$link"; } || die 1 "claude $(basename "$now") failed an opus request and $prev could not be put back"
+        die 1 "claude $(basename "$now") failed an opus request; $(basename "$prev") put back"
+    fi
+    echo "claude $(basename "$prev") -> $(basename "$now") (unproven: an opus request fails on both, so the account is the likely cause)"
 }
 
 verb_fuel_probe() {
@@ -979,6 +1004,7 @@ case "$verb" in
     worktree-trim)        verb_worktree_trim "$@" ;;
     bun-upgrade)          [ "$#" -eq 0 ] || refuse "bun-upgrade takes no arguments"
                           run_in "$ARCHON_HOME_DIR" bun upgrade ;;
+    claude-update)        verb_claude_update "$@" ;;
     ensure-clones)        verb_ensure_clones "$@" ;;
     selftest)             verb_selftest "$@" ;;
     "")                   refuse "no verb (see the header of $0)" ;;

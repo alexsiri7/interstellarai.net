@@ -28,7 +28,7 @@ stop() {
         [no_action]='No delivery needed: S.'
         [blocked]='Not done: blocked on #12 landing first. S.'
         [needs_contract]='Not done: the work item needs contract work before a run can start. S.'
-        [split]='Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. S.'
+        [split]='Not done: triage judged that the item cannot be built as one work item, so the factory files its current pieces as sub-issues. S.'
         [refuted]='No work owed in this repository: S.'
         [not_rooted]='Not done: the investigation was inconclusive. S.'
     )
@@ -162,4 +162,28 @@ stop() {
     cd "$LIB/.."
     run shellcheck -x lib/ship-verdict.sh lib/ship-breaker.sh
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "a production-setting reason that owes more after its own period does not read as the whole reason (#455)" {
+    source "$BATS_TEST_DIRNAME/../lib/ship-verdict.sh"
+    source "$BATS_TEST_DIRNAME/../lib/factory-close.sh"
+    form='a confirmed production setting: `HOPS` = `1`; merged: #510'
+    result='{"delivered":false,"reason":"blocked","summary":"Nothing else is owed."}'
+    for more in '. Also blocked on X' $'.\nAlso blocked on X' '.Also blocked on X'; do
+        line=$(ship_verdict_line "$result" "$(jq -nc --arg r "$form$more" '{blocked_reason:$r}')")
+        [[ ! "$line" =~ $FC_SETTING_RE ]] || { echo "$line"; return 1; }
+        [[ "$line" == *"Also blocked on X"* ]]
+    done
+    for whole in '' '.'; do
+        line=$(ship_verdict_line "$result" "$(jq -nc --arg r "$form$whole" '{blocked_reason:$r}')")
+        [[ "$line" =~ $FC_SETTING_RE ]] || { echo "$line"; return 1; }
+    done
+}
+
+@test "a split verdict with no reason of its own is a placeholder; one with a reason is not (#421)" {
+    source "$BATS_TEST_DIRNAME/../lib/ship-verdict.sh"
+    line=$(ship_verdict_line '{"delivered":false,"reason":"split","summary":"test"}')
+    verdict_is_placeholder "$line" || { echo "$line"; return 1; }
+    line=$(ship_verdict_line '{"delivered":false,"reason":"split","summary":"Export and import are separate features."}')
+    run ! verdict_is_placeholder "$line"
 }

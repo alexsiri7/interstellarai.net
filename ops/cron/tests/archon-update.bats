@@ -821,6 +821,20 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(grep -c '◀' "$T/logs/archon-update-v0.11.0-test-pristine.log")" -eq 5 ]
 }
 
+@test "two distinct new unnamed failures are named on one regression line, counted as one new" {
+    publish_release 0.11.0
+    export STUB_TEST_FAIL="trigger CLI durable execution > replays on both hosts"
+    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
+    export STUB_TEST_CRASH="new regression in the parser"
+    export STUB_TEST_SILENT_CRASH="new crash introduced only under the merge"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(status_field last_run_failed)" = "test" ]
+    [[ "$output" == *"test: 1 named + 2 unnamed failure(s) under the merge, 1 named + 0 unnamed on pristine v0.11.0, 1 new"* ]]
+    grep 'unnamed failure(s) under the merge not on pristine v0.11.0 in ' "$GH_ARGV" | grep 'new regression in the parser' | grep -q '@archon/providers'
+    [ "$(live_branch)" = "upstream-sync-0.10" ]
+}
+
 @test "a new crash in one package is not cancelled out by an unrelated, non-reproducing crash in a different package on pristine" {
     publish_release 0.11.0
     export STUB_TEST_FAIL="trigger CLI durable execution > replays on both hosts"

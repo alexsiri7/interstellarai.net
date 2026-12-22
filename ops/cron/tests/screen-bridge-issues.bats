@@ -33,6 +33,7 @@ setup() {
     CURL_ARGV="$T/curl-argv"; : > "$CURL_ARGV"
     CLASSIFIER_CALLS="$T/classifier-calls"; : > "$CLASSIFIER_CALLS"
     curl() {
+        if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
         printf '%s\n' "$*" >> "$CURL_ARGV"
         case "$*" in
             *ntfy.sh*) return 0 ;;

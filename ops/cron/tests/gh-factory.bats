@@ -56,6 +56,7 @@ STUB
     # exit 22) when STUB_NTFY_FAIL is set, to simulate an undelivered ntfy.
     cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$ARGV"
 if [[ "$*" == *ntfy.sh/* ]]; then
   while [ $# -gt 0 ]; do [ "$1" = -d ] && printf '%s\n' "$2" >> "$T/ntfy-curl"; shift; done

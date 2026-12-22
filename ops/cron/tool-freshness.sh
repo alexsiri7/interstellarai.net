@@ -3,6 +3,10 @@
 # pipeline depends on, and (with --apply) the upgrade of the user-level ones.
 #
 #   bun        `bun --version`             vs GitHub oven-sh/bun latest release
+#   claude     `claude --version`          vs the `latest` dist-tag of @anthropic-ai/claude-code.
+#                                          Under ARCHON_RUN_AS=archon the factory user's own
+#                                          copy counts too and the older of the two is compared:
+#                                          the owner's updates itself, the factory's does not
 #   gh         `gh --version`              vs cli/cli latest release
 #   ShellCheck `shellcheck --version`      vs koalaman/shellcheck latest release
 #   uv         `uv --version`              vs the version the tracked channel of the astral-uv
@@ -30,7 +34,7 @@
 # stale tool.
 #
 # Without --apply nothing is upgraded: one ntfy, only when something is behind.
-# With --apply the tools that are behind AND user-level — bun, gh, shellcheck,
+# With --apply the tools that are behind AND user-level — claude, bun, gh, shellcheck,
 # pg_dump (the postgresql-17 tree), blender (the shared tree), in that order — are upgraded by
 # lib/tool-update.sh (checksums verified, each install checked, the previous
 # binary/tree restored when a check fails; bun is skipped while an archon run
@@ -48,6 +52,7 @@
 # TOOL_FRESHNESS_ARCHON_DIR, TOOL_FRESHNESS_ARCHON_REMOTE,
 # TOOL_FRESHNESS_ARCHON_TRACK (release|branch), TOOL_FRESHNESS_PG_DUMP, TOOL_FRESHNESS_UV_SNAP,
 # TOOL_FRESHNESS_NODE_INDEX_URL, TOOL_FRESHNESS_NODE_SCHEDULE_URL,
+# TOOL_FRESHNESS_CLAUDE_TAGS_URL, TOOL_FRESHNESS_FACTORY_CLAUDE,
 # TOOL_FRESHNESS_TODAY (YYYY-MM-DD), TOOL_FRESHNESS_BLENDER_INDEX; the TOOL_UPDATE_* ones in
 # lib/tool-update.sh.
 
@@ -89,6 +94,9 @@ ARCHON_REMOTE="${TOOL_FRESHNESS_ARCHON_REMOTE:-}"
 #          upstream's default branch is `dev`, so this fires every week.
 ARCHON_TRACK="${TOOL_FRESHNESS_ARCHON_TRACK:-release}"
 PG_DUMP_BIN="${TOOL_FRESHNESS_PG_DUMP:-$HOME/.local/bin/pg_dump}"
+CLAUDE_TAGS_URL="${TOOL_FRESHNESS_CLAUDE_TAGS_URL:-https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags}"
+# The factory user's claude: a symlink to versions/<version>, readable by the owner.
+FACTORY_CLAUDE="${TOOL_FRESHNESS_FACTORY_CLAUDE:-/mnt/ext-fast/archon-home/.local/bin/claude}"
 UV_SNAP="${TOOL_FRESHNESS_UV_SNAP:-astral-uv}"
 NODE_INDEX_URL="${TOOL_FRESHNESS_NODE_INDEX_URL:-https://nodejs.org/dist/index.json}"
 NODE_SCHEDULE_URL="${TOOL_FRESHNESS_NODE_SCHEDULE_URL:-https://raw.githubusercontent.com/nodejs/Release/main/schedule.json}"
@@ -100,9 +108,9 @@ log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 # undelivered and shows up in the log.
 notify_checked() {
   local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -s --fail -o /dev/null \
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null \
     -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null
+    -d "$msg" 2>/dev/null
 }
 notify() { notify_checked "$@" || true; }
 
@@ -173,6 +181,23 @@ compare_release() {
 
 check_bun() {
   compare_release bun "$(bun --version 2>/dev/null | head -n1)" oven-sh/bun
+}
+
+# claude_owner_version / claude_factory_version — "" when unreadable.
+claude_owner_version() { claude --version 2>/dev/null | awk 'NR==1 { print $1 }'; }
+claude_factory_version() { basename "$(readlink "$FACTORY_CLAUDE" 2>/dev/null)"; }
+
+check_claude() {
+  local installed latest note="" factory
+  installed=$(claude_owner_version)
+  latest=$(curl -fsS --max-time 30 "$CLAUDE_TAGS_URL" 2>/dev/null | jq -r '.latest // empty' 2>/dev/null) || latest=""
+  if runas_archon && [ -n "$installed" ]; then
+    factory=$(claude_factory_version)
+    if [ -z "$factory" ]; then record_unknown claude "could not read the factory's version ($FACTORY_CLAUDE)"; return; fi
+    note="owner $installed, factory $factory"
+    version_lt "$factory" "$installed" && installed="$factory"
+  fi
+  compare claude "$installed" "$latest" "$note"
 }
 
 check_gh() {
@@ -321,6 +346,7 @@ check_blender() {
 
 run_checks() {
   reset_results
+  check_claude
   check_bun
   check_gh
   check_shellcheck

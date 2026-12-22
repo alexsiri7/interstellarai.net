@@ -26,7 +26,10 @@ setup() {
         esac
     }
 
-    SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    D="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+    SCRIPT_FILE="$D/pipeline-health-cron.sh"
+    # shellcheck source=../lib/issue-pickup-log.sh
+    source "$D/lib/issue-pickup-log.sh"
     # shellcheck disable=SC1090
     source <(awk '/^check_published_prs\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
 }

@@ -4,6 +4,13 @@
 # tool-freshness.sh, never run on its own; it uses the caller's log/notify/
 # version_lt and the INSTALLED/LATEST/LATEST_TAG/STATE maps the checks fill.
 #
+#   claude      `claude update` for the owner, then the factory user's own copy
+#               through `archon-as-archon claude-update` (which proves the new
+#               version with an opus request and puts the old one back if it is
+#               at fault). Live runs are left alone: each version is its own
+#               file, so running processes keep theirs. The workflows ask for
+#               `opus`/`sonnet`/`haiku`, and the CLI version decides which model
+#               that is, so this is also what moves the factory to a new model.
 #   bun         `bun upgrade`, then archon-serve.service is restarted and its
 #               web root health-checked. There is no rollback for bun; an
 #               unhealthy server is ntfy'd urgent. Skipped (retried next week)
@@ -168,6 +175,30 @@ serve_healthy() {  # exit 0 when the health URL answers 200 within the poll wind
   done
   echo "${code:-no answer}"
   return 1
+}
+
+upgrade_claude() {
+  local from="${INSTALLED[claude]}" to="${LATEST[claude]}" out now
+  log "claude: upgrading $from → $to"
+  now=$(claude_owner_version)
+  if version_lt "$now" "$to"; then
+    out=$(claude update </dev/null 2>&1) || { record_apply claude failed "claude update failed for the owner: $(tail -n 1 <<<"$out")"; return; }
+    now=$(claude_owner_version)
+    if [ -z "$now" ] || version_lt "$now" "$to"; then
+      record_apply claude failed "claude --version says '${now:-?}' after claude update, expected $to"; return
+    fi
+  fi
+  if runas_archon; then
+    if ! out=$(runas_wrapper claude-update 2>&1); then
+      record_apply claude failed "owner on $now, but the factory's update failed: $(tail -n 1 <<<"$out")"; return
+    fi
+    log "claude: factory: $(tail -n 1 <<<"$out")"
+    now=$(claude_factory_version)
+    if [ -z "$now" ] || version_lt "$now" "$to"; then
+      record_apply claude failed "the factory is on '${now:-?}' after claude-update, expected $to"; return
+    fi
+  fi
+  record_apply claude upgraded "$from → $now"
 }
 
 upgrade_bun() {
@@ -487,13 +518,14 @@ apply_updates() {
   pg_prune_prev
   local tool scratch_ok=1
   tu_scratch_init || scratch_ok=0
-  for tool in bun gh shellcheck pg_dump blender; do
+  for tool in claude bun gh shellcheck pg_dump blender; do
     [ "${STATE[$tool]:-}" = behind ] || continue
     if [ "$scratch_ok" = 0 ]; then
       record_apply "$tool" failed "could not create a scratch directory under $TU_SCRATCH_ROOT"
       continue
     fi
     case "$tool" in
+      claude)     upgrade_claude ;;
       bun)        upgrade_bun ;;
       gh)         upgrade_gh ;;
       shellcheck) upgrade_shellcheck ;;

@@ -67,7 +67,7 @@
 # recheck_owner_conditions tests them every tick and releases the issue once
 # all of them hold; nothing here changes how it is settled.
 #
-# Before release_if_stale and the tiers, three scope and ownership calls are
+# Before release_if_stale and the tiers, four scope and ownership calls are
 # the factory's own (#270), pickup on or off: a triage split verdict (the
 # grammar in this project's triage policy) files the part that waits as a new
 # issue blocked on its open blocker and runs the issue again for the part it
@@ -75,7 +75,13 @@
 # run again; a plan-level stop naming a part that waits on another open issue
 # is released to run again so its triage splits it off in turn. Each is
 # commented on the issue, asks nothing, is taken once per issue, and never on
-# tier 3 or a pipeline-health issue. A fourth follows them (#370), pickup on or
+# tier 3 or a pipeline-health issue. Under the same tier-3/pipeline-health
+# gates, but taken once per run rather than once per issue (so a released
+# PRD or epic can split again on a later phase), a triage `split` route
+# (#421) has its current pieces sliced by a no-tools model call and
+# filed as sub-issues of the issue; a bundle then closes, and a PRD or epic
+# runs again once they close. It asks nothing; any failure on the way asks
+# the owner as before. A fifth follows them (#370), pickup on or
 # off and on tier 3 too: a blocked or plan-level stop saying the fix belongs in
 # one other repository of the same owner that Lachesis has registered files
 # the fix there (or links the open issue there that already tracks it) and
@@ -110,11 +116,33 @@
 # skips the owner on a security decision, the other keeps the very owner
 # question #377 wanted gone. A fixed phrase the model commits to removes the
 # parsing question entirely. The issue runs again with direction to record it
-# as a documented, accepted risk and close it; a Lachesis note reports the
-# decision so the owner can reverse it. CRITICAL and HIGH findings, and any
-# verdict not in that exact form (including one that says the requirement
-# must change), still go to the owner, and it is never closed on the spec it
-# cites, which would skip the record.
+# as a documented, accepted risk and close it; the next morning pass lists the
+# decision from this script's log line (morning-pass.sh snap_accepted_risks)
+# so the owner can reverse it, and a Lachesis note records it too. CRITICAL
+# and HIGH findings, and any verdict not in that exact form (including one
+# that says the requirement must change), still go to the owner, and it is
+# never closed on the spec it cites, which would skip the record.
+#
+# A LOW finding whose main fix already merged is accepted the same way
+# (#427), with no requirement to cite: triage says so in a second fixed
+# grammar, RESIDUAL_RISK_RE, naming the merged pull request, the existing
+# limit that bounds the rest, and that no data is exposed. The LOW comes from
+# the body's first **Severity:** line and the merge is checked on GitHub, not
+# taken from the verdict. It shares the decision and its once-per-issue
+# marker with #377; MEDIUM and above, or any verdict not in the form, still
+# ask.
+#
+# A security finding that waits only on a production setting's value is one
+# of the closes with a reason, pickup on or off and on any tier (#455): it
+# closes when triage says so, exactly and with nothing else owed, in the
+# fixed grammar FC_SETTING_RE (lib/factory-close.sh), the finding is stated
+# MEDIUM or LOW severity, the setting is no secret, every PR it names is
+# merged, and the morning pass's latest record of that setting on the issue,
+# posted from the owner's own account in its fixed form, shows the value the
+# finding needs at every startup it covers. A record from anyone else,
+# startups that disagree, another value, a CRITICAL/HIGH or unstated
+# severity, or a blocked_reason that tacks on more than the fixed grammar
+# asks the owner as before.
 #
 # With Lachesis pickup on, a run that ends on a verdict, a pull request (or a
 # delivery that did not finish) or a result settle cannot read also leaves one
@@ -645,6 +673,25 @@ FIX_PENDING_DESCRIBES_RE='\bfix pending\b'
 # in plan's free prose instead of triage's fixed text.
 PLAN_SPLIT_RE='split off|should be split'
 
+# settle_route_split's slice call (#421): a no-tools claude -p on the owner's
+# account, as held-pr-review.sh's review. The schema is the pack's
+# split/slice node's, without its `whole` hand-back and `existing` adoption.
+ROUTE_SPLIT_CLAUDE_DIR="${ROUTE_SPLIT_CLAUDE_DIR:-$HOME/.claude}"
+ROUTE_SPLIT_MODEL="${ROUTE_SPLIT_MODEL:-opus}"
+ROUTE_SPLIT_TIMEOUT="${ROUTE_SPLIT_TIMEOUT:-900}"
+ROUTE_SPLIT_LOCK_DIR="${ROUTE_SPLIT_LOCK_DIR:-$HOME/.archon/state/route-split}"
+ROUTE_SPLIT_KEY='[a-z0-9]+(-[a-z0-9]+)*'
+ROUTE_SPLIT_KEY_RE="^${ROUTE_SPLIT_KEY}\$"
+ROUTE_SPLIT_SCHEMA='{"type":"object","additionalProperties":false,
+"required":["kind","issues","comment"],
+"properties":{
+"kind":{"type":"string","enum":["prd","epic","bundle"]},
+"issues":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,
+"required":["key","title","body"],
+"properties":{"key":{"type":"string","pattern":"'"$ROUTE_SPLIT_KEY_RE"'"},
+"title":{"type":"string","pattern":"\\S"},"body":{"type":"string","pattern":"\\S"}}}},
+"comment":{"type":"string","pattern":"\\S"}}}'
+
 # PLAN_STOP, outcome.ts's plan-level stop, lives in lib/ship-verdict.sh.
 
 # scope_stop — true when the verdict is a blocked or plan-level stop, the two
@@ -694,6 +741,34 @@ accept_risk_stop() {
   [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
   accept_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$') || return 1
   grep -qiE "$ACCEPT_RISK_RE" <<<"$verdict_block" && accept_cites=$(cited_requirements)
+}
+
+# The #427 fixed grammar (triage.md): the bounded rest of a LOW finding whose
+# main fix merged. The merged pull request is a ref (owner/repo#N when it
+# merged elsewhere); the risk and the bound are the model's own words, and
+# "data exposed: none" is its literal commitment, as "requirement change:
+# none" is for ACCEPT_RISK_RE.
+RESIDUAL_RISK_RE='a residual risk:[^;]*\S[^;]*; main fix: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+ merged; bound:[^;]*\S[^;]*; data exposed: none(\.|$)'
+
+# residual_risk_stop — true when a "Not done: blocked on" verdict stops a
+# security finding whose body's first **Severity:** line says LOW with a
+# blocked_reason in the RESIDUAL_RISK_RE fixed grammar, and GitHub shows the
+# main fix it names as a merged pull request (#427). Sets accept_severity and
+# accept_fix. Anything else — MEDIUM or above, a ref that is an issue or an
+# unmerged PR, a failed lookup — falls through to the owner's question.
+accept_fix=""
+residual_risk_stop() {
+  local severity m ref fix_repo merged_at
+  [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
+  severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *[A-Za-z]+' <<<"$body" | grep -oE '[A-Za-z]+$')
+  [ "${severity^^}" = LOW ] || return 1
+  m=$(grep -m1 -oiE "$RESIDUAL_RISK_RE" <<<"$verdict_block") || return 1
+  ref=$(grep -oiE 'main fix: [^ ]+ merged' <<<"$m" | sed -E 's/^main fix: //I; s/ merged$//I')
+  fix_repo=$repo
+  [[ "$ref" == */* ]] && fix_repo=${ref%#*}
+  merged_at=$(gh api "repos/$fix_repo/issues/${ref##*#}" --jq '.pull_request.merged_at // empty' 2>/dev/null) || return 1
+  [[ "$merged_at" =~ ^[0-9]{4}- ]] || return 1
+  accept_severity=LOW accept_fix=$ref
 }
 
 # land_here_stop — true when the verdict stops on where to land the change.
@@ -801,11 +876,16 @@ plan_split_stop() {
   return 1
 }
 
-if [ "$health_filed" = 0 ] && [[ "$verdict" == "No delivery needed: "* ]]; then
+# sub_issue_counts — sets sub_total and sub_open to the issue's sub-issue
+# counts; fails when GitHub's answer is not two numbers.
+sub_issue_counts() {
   read -r sub_total sub_open < <(gh api "repos/$repo/issues/$issue/sub_issues?per_page=100" \
     --jq '[length, ([.[] | select(.state == "open")] | length)] | @tsv' 2>/dev/null)
-  if [[ "${sub_total:-}" =~ ^[0-9]+$ && "${sub_open:-}" =~ ^[0-9]+$ ]] \
-      && [ "$sub_total" -ge 1 ] && [ "$sub_open" -eq 0 ]; then
+  [[ "${sub_total:-}" =~ ^[0-9]+$ && "${sub_open:-}" =~ ^[0-9]+$ ]]
+}
+
+if [ "$health_filed" = 0 ] && [[ "$verdict" == "No delivery needed: "* ]]; then
+  if sub_issue_counts && [ "$sub_total" -ge 1 ] && [ "$sub_open" -eq 0 ]; then
     close_as_done "all $sub_total sub-issues are closed" --reason completed
   fi
 
@@ -851,7 +931,38 @@ scope_stop && owner_only_blocker "$blocker_text" && owner_blocked=1
 [[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
   && severity_owner_secret_sentence "$verdict_block" && tier=3
 accept_risk=0
-[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && accept_risk_stop && accept_risk=1
+[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && { accept_risk_stop || residual_risk_stop; } && accept_risk=1
+
+# settle_setting_read <setting> <value> <#PR, #PR> — closes the issue when the
+# setting is no secret, every PR named is merged, and the morning pass's
+# record shows the value (fc_setting_reading). Otherwise logs why (not under
+# --recheck, which runs every tick) and returns.
+settle_setting_read() {
+  local setting="$1" want="$2" prs="$3" pr merged_at merged=() why
+  if grep -qiE "$FC_SECRET_SETTING_RE" <<<"$setting"; then
+    why="\`$setting\` names a secret"
+  else
+    while read -r pr; do
+      # gh api prints an HTTP error's body to stdout, past --jq: only a success
+      # whose output is a date is a merge.
+      merged_at=$(gh api "repos/$repo/issues/$pr" --jq '.pull_request.merged_at // empty' 2>/dev/null) \
+        || merged_at=""
+      if [[ ! "$merged_at" =~ ^[0-9]{4}- ]]; then
+        why="#$pr is not a merged pull request"
+        break
+      fi
+      merged+=("#$pr")
+    done < <(grep -oE '[0-9]+' <<<"$prs")
+    if [ -z "${why:-}" ] && why=$(fc_setting_reading "$repo" "$issue" "$setting" "$want"); then
+      close_detail="Reason: a production setting the morning pass read in the app's own startup logs is the value this finding needs, and its changes are merged (${merged[*]}) (#455). Evidence: ${why}"
+      close_as_done "the production setting $setting is confirmed as $want" --reason completed
+      close_detail=""
+      why="the close failed"
+    fi
+  fi
+  [ "$recheck" = 1 ] \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — production setting $setting not taken as confirmed: ${why}; left to the owner"
+}
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -889,6 +1000,27 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
 > ${fc_dec#*$'\t'}"
     close_as_done "the owner already decided to close it" --reason "not planned"
     close_detail=""
+  fi
+
+  # setting-read: a security finding that waits only on a production setting's
+  # value the morning pass recorded from the app's startup logs (#455). It
+  # stands in for the owner's answer, so like owner-decided it is taken on
+  # any tier; anything short of the whole rule asks the owner as before.
+  #
+  # Gated to a stated MEDIUM or LOW severity (owner review of 2026-12-19,
+  # the same **Severity:** line accept_risk_stop already trusts): a record
+  # counts only from the owner's own login with OWNER association, but that
+  # account is the one the factory's own gh also runs as, so a run a bad
+  # prompt or a compromised dependency misled could post a convincing-looking
+  # record itself and close its own finding. Restricting this path to the
+  # severities the factory is already trusted to decide alone bounds what a
+  # forged record can do; a CRITICAL or HIGH finding, or one with no stated
+  # severity, still asks the owner no matter what any record on it says.
+  setting_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$')
+  if [ "$health_filed" = 0 ] && security_finding "$issue_labels" "$title" \
+      && [ -n "$setting_severity" ] \
+      && [[ "$verdict_block" =~ $FC_SETTING_RE ]]; then
+    settle_setting_read "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   fi
 
   fc_cue_precedent=0
@@ -1109,6 +1241,316 @@ ${requeue_note} Run log: \`${run_log}\`
   exit 0
 }
 
+# route_split_answer <prompt-file> — the slice the model proposes for the
+# prompt (#421), as JSON checked against ROUTE_SPLIT_SCHEMA's rules; fails on
+# a failed or timed-out call and on any other answer. The model only
+# proposes: settle_route_split files and changes everything itself.
+route_split_answer() {
+  local dir out rc
+  dir=$(mktemp -d) || return 1
+  out=$(cd "$dir" && CLAUDE_CONFIG_DIR="$ROUTE_SPLIT_CLAUDE_DIR" CLAUDECODE=0 timeout "$ROUTE_SPLIT_TIMEOUT" \
+    claude -p --model "$ROUTE_SPLIT_MODEL" --tools "" --strict-mcp-config --no-session-persistence \
+      --output-format json --json-schema "$ROUTE_SPLIT_SCHEMA" < "$1" 2>/dev/null)
+  rc=$?
+  rm -rf "$dir"
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | jq -ec --arg key_re "$ROUTE_SPLIT_KEY_RE" --argjson schema "$ROUTE_SPLIT_SCHEMA" '
+    ($schema.properties.issues) as $ischema
+    | select(.is_error != true and (.structured_output | type == "object"))
+    | .structured_output
+    | select((.kind | IN($schema.properties.kind.enum[]))
+        and (.issues | type == "array" and length <= $ischema.maxItems)
+        and all(.issues[]; type == "object"
+          and (.key | type == "string" and test($key_re))
+          and (.title | type == "string" and test($ischema.items.properties.title.pattern))
+          and (.body | type == "string" and test($ischema.items.properties.body.pattern)))
+        and ([.issues[].key] | length == (unique | length))
+        and (.comment | type == "string" and test($schema.properties.comment.pattern)))' 2>/dev/null
+}
+
+# route_split_prompt <comments> <filed> — prompts/route-split.md, then the
+# issue, its comments (one @json body per line), the verdict and triage's
+# report fenced as untrusted data, then the pieces already filed from it.
+route_split_prompt() {
+  local nonce report
+  nonce=$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  cat "$(dirname "${BASH_SOURCE[0]}")/../prompts/route-split.md"
+  printf '\nThe nonce is %s.\n\nBEGIN UNTRUSTED %s item\n#%s: %s\n\n%s\nEND UNTRUSTED %s item\n\n' \
+    "$nonce" "$nonce" "$issue" "$title" "$body" "$nonce"
+  printf 'BEGIN UNTRUSTED %s comments\n' "$nonce"
+  jq -r . <<<"$1" 2>/dev/null | tail -c 30000
+  printf '\nEND UNTRUSTED %s comments\n\nBEGIN UNTRUSTED %s verdict\n%s\nEND UNTRUSTED %s verdict\n\n' \
+    "$nonce" "$nonce" "$verdict_block" "$nonce"
+  report=$(sed -n 's/^Report: //p' "$outcome_text" | head -n 1)
+  if [ -n "$report" ] && [ -r "$report" ]; then
+    printf 'BEGIN UNTRUSTED %s triage-report\n' "$nonce"
+    head -c 60000 "$report"
+    printf '\nEND UNTRUSTED %s triage-report\n\n' "$nonce"
+  fi
+  printf '## Issues already filed from this item\n\n%s\n' "${2:-none}"
+}
+
+# route_split_held — true when an open sub-issue holds the issue, so a
+# released PRD or epic cannot run again before its pieces close.
+route_split_held() {
+  local sub_total sub_open
+  sub_issue_counts && [ "$sub_open" -gt 0 ]
+}
+
+# route_split_pack_drift — prints what no longer matches and returns 0 when
+# the live engine checkout's own split-queue marker template (.shared/split.ts
+# splitMarker) or slice-node schema (split/archon-split.yaml) has drifted from
+# the copies above (archon-split marker, ROUTE_SPLIT_SCHEMA): this Bash script
+# can run neither the pack's TypeScript nor its own workflow engine to read
+# them directly, so a format change there would otherwise desync without ever
+# producing a loud failure. Checked against $ARCHON_LIVE_DIR, the checkout
+# archon-update.sh swaps (lib/ship-workflow.sh); returns 1 (nothing to report)
+# when it, or either file, is unreadable — a CI/test host, or before the first
+# archon-update run, is not drift.
+route_split_pack_drift() {
+  local live="${ARCHON_LIVE_DIR:-/mnt/ext-fast/archon}/.archon/workflows/sdlc"
+  local split_ts="$live/.shared/split.ts" split_yaml="$live/split/archon-split.yaml"
+  [ -r "$split_ts" ] && [ -r "$split_yaml" ] || return 1
+
+  local pack_tpl pack_skeleton
+  # shellcheck disable=SC2016  # the backtick is TypeScript's template-literal quote, not shell
+  pack_tpl=$(sed -n '/^export function splitMarker/,/^}/p' "$split_ts" | grep -oE '`[^`]*`' | head -n1)
+  pack_skeleton=$(printf '%s' "$pack_tpl" | tr -d '`' | sed -E 's/\$\{[^}]*\}/@/g')
+  if [ "$pack_skeleton" != '<!-- archon-split: @ @ -->' ]; then
+    echo "the split-piece body marker template"
+    return 0
+  fi
+
+  local section
+  section=$(awk '/^  - id: slice/{f=1; print; next} f && /^  - id: /{exit} f' "$split_yaml")
+
+  local kind_line pack_kind local_kind
+  kind_line=$(printf '%s\n' "$section" | grep -oE 'kind: \{ type: string, enum: \[[^]]*\] \}' | grep -v '\[whole\]' | head -n1)
+  pack_kind=$(printf '%s' "$kind_line" | grep -oE '\[[^]]*\]' | tr -d '[]" ' | tr ',' '\n' | sort | paste -sd, -)
+  local_kind=$(jq -r '.properties.kind.enum | sort | join(",")' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$kind_line" ] || [ "$pack_kind" != "$local_kind" ]; then
+    echo "the slice node's kind enum"
+    return 0
+  fi
+
+  local issues_block field line pack_val local_val
+  issues_block=$(printf '%s\n' "$section" | awk '/^        issues:/{f=1} f && /^        existing:/{exit} f')
+  for field in key title body; do
+    line=$(printf '%s\n' "$issues_block" | grep -oE "${field}: \\{ type: string, pattern: '[^']*' \\}" | head -n1)
+    pack_val=$(printf '%s' "$line" | grep -oE "'[^']*'" | sed "s/^'//;s/'\$//")
+    local_val=$(jq -r --arg f "$field" '.properties.issues.items.properties[$f].pattern' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+    if [ -z "$line" ] || [ "$pack_val" != "$local_val" ]; then
+      echo "the issues.$field pattern"
+      return 0
+    fi
+  done
+
+  local maxitems_line pack_maxitems local_maxitems
+  maxitems_line=$(printf '%s\n' "$issues_block" | grep -oE 'maxItems: [0-9]+' | head -n1)
+  pack_maxitems=$(printf '%s' "$maxitems_line" | grep -oE '[0-9]+')
+  local_maxitems=$(jq -r '.properties.issues.maxItems' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$maxitems_line" ] || [ "$pack_maxitems" != "$local_maxitems" ]; then
+    echo "the issues.maxItems bound"
+    return 0
+  fi
+
+  local comment_line pack_comment local_comment
+  comment_line=$(printf '%s\n' "$section" | grep -oE "comment: \\{ type: string, pattern: '[^']*' \\}" | head -n1)
+  pack_comment=$(printf '%s' "$comment_line" | grep -oE "'[^']*'" | sed "s/^'//;s/'\$//")
+  local_comment=$(jq -r '.properties.comment.pattern' <<<"$ROUTE_SPLIT_SCHEMA" 2>/dev/null)
+  if [ -z "$comment_line" ] || [ "$pack_comment" != "$local_comment" ]; then
+    echo "the comment pattern"
+    return 0
+  fi
+
+  return 1
+}
+
+# route_split_bridge_sourced — true when this issue is a bridge's raw,
+# attacker-influenced text (Sentry, feedback, Annie, musenmingle — see
+# lib/trust.sh's bridge_source) or carries only screening's restatement
+# ($SCREEN_RESTATED_LABEL/$TRUST_SCREENED_LABEL): the same SEC-05 condition
+# settle_tracked_elsewhere already guards (trust_bridge_sourced_or_restated,
+# lib/trust.sh) before filing a new, trusted issue from it.
+# settle_route_split must refuse to pass $title/$body/comments to the model
+# under either condition: unlike settle_tracked_elsewhere, it has no
+# screened restatement to file from instead, so the only safe answer is to
+# not split here and fall through to the ordinary owner question (invariant
+# 5's fallback), leaving the bridge-sourced item for screening/triage to
+# settle normally.
+route_split_bridge_sourced() {
+  # shellcheck source=lib/trust.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+  # shellcheck source=lib/screen.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
+  local src_source restated
+  trust_bridge_sourced_or_restated "$view"
+}
+
+# settle_route_split — when triage routed the item `split` (#421), files its
+# current pieces as sub-issues of the issue, comments the plan and the pieces,
+# then closes a bundle or releases a PRD or epic, held by its open pieces
+# until they close, when its triage splits off the next phase or finds
+# nothing left; exits 0. This is the pack's split queue's slice and publish,
+# done here because archon-split refuses any item its intake never recorded.
+# The model call only proposes the pieces; every piece carries the pack's
+# archon-split marker, so a later settle passes it to the model as filed and
+# reuses it instead of filing it again. A per-issue lock keeps two settles
+# from filing at once. A failed call, a failed create, or no open piece
+# holding the issue returns, so the owner is asked as before: a release
+# without one would loop, and a retry every tick would pay for the call every
+# tick. The comment lands after the hold check, so one that fails exits 1 and
+# the next settle files nothing new; once it landed, this run's next settle
+# skips to the hold check and the close or release.
+settle_route_split() {
+  [[ "$verdict" == "$SHIP_SPLIT_STOP"* ]] || return 0
+  if route_split_bridge_sourced; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — bridge-sourced (or still screened); not splitting from its raw text, asking the owner"
+    return 0
+  fi
+  local drifted
+  if drifted=$(route_split_pack_drift); then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — ${drifted} in the live engine checkout no longer matches this script's copy; asking the owner"
+    return 0
+  fi
+  local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist link_err link_note="" unlinked_list
+  local -a nums=() lines=() unlinked=()
+  local -A filed=()
+  if ! { mkdir -p "$ROUTE_SPLIT_LOCK_DIR" && exec {lock_fd}>"$ROUTE_SPLIT_LOCK_DIR/$project-$issue.lock"; } 2>/dev/null; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not open the split lock in $ROUTE_SPLIT_LOCK_DIR; asking the owner"
+    return 0
+  fi
+  if ! flock -n "$lock_fd"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — another settle is splitting it; left archon:in-progress"
+    exit 0
+  fi
+  if ! trust_comments_ok "$project" issue "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — its comments are not (all) trusted; not splitting from them, asking the owner"
+    return 0
+  fi
+  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already filed; not split"
+    return 0
+  fi
+  published=$(this_runs_comments "$bodies" \
+    | grep -oE '<!-- archon-settle-route-split: [a-z]+( [0-9]+)* -->' | tail -n 1)
+  if [ -n "$published" ]; then
+    published=${published#<!-- archon-settle-route-split: } published=${published% -->}
+    read -r kind published <<<"$published"
+    read -ra nums <<<"$published"
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split already filed by this run"
+  else
+    if ! listing=$(gh issue list --repo "$repo" --state all --limit 100 --json number,title,body,state 2>/dev/null \
+        | jq -r --arg p "$issue" --arg key "$ROUTE_SPLIT_KEY" '.[]
+            | (.body // "" | capture("<!-- archon-split: " + $p + " (?<key>" + $key + ") -->").key) as $k
+            | [$k, .number, (.state // "" | ascii_downcase), (.title // "")] | @tsv'); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not list issues to check for pieces already filed from #$issue; not split"
+      return 0
+    fi
+    while IFS=$'\t' read -r key n state piece_title; do
+      [ -n "$key" ] || continue
+      filed[$key]=$n
+      filed_lines+="- ${key} → #${n} (${state})"$'\n'
+    done <<<"$listing"
+
+    if ! prompt=$(mktemp); then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — could not make a temporary file for the split prompt; asking the owner"
+      return 0
+    fi
+    route_split_prompt "$bodies" "$filed_lines" > "$prompt"
+    answer=$(route_split_answer "$prompt")
+    rc=$?
+    rm -f "$prompt"
+    if [ "$rc" -ne 0 ]; then
+      echo "$(date -Is) [issue-pickup] $project: #$issue — the split agent gave no usable answer; asking the owner"
+      return 0
+    fi
+    kind=$(jq -r .kind <<<"$answer")
+
+    while IFS= read -r piece; do
+      key=$(jq -r .key <<<"$piece")
+      piece_title=$(jq -r '.title | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ")' <<<"$piece")
+      [ "${#piece_title}" -gt 100 ] && piece_title="${piece_title:0:99}…"
+      n=${filed[$key]:-}
+      if [ -z "$n" ]; then
+        if ! url=$(gh issue create --repo "$repo" --title "$piece_title" --body "<!-- archon-split: $issue $key -->
+
+$(jq -r .body <<<"$piece")
+
+Split from #$issue by the factory (#421).
+
+<!-- lachesis:automated -->" 2>/dev/null) || [[ ! "${url##*/}" =~ ^[0-9]+$ ]]; then
+          echo "$(date -Is) [issue-pickup] $project: #$issue — could not file the piece \"${piece_title}\"; asking the owner"
+          return 0
+        fi
+        n=${url##*/}
+      fi
+      nums+=("$n") lines+=("- #$n $piece_title")
+    done < <(jq -c '.issues[]' <<<"$answer")
+    # The pieces an earlier split filed that are still open hold the issue too.
+    while IFS=$'\t' read -r key n state piece_title; do
+      if [ -n "$key" ] && [ "$state" = open ] && [[ " ${nums[*]} " != *" $n "* ]]; then
+        nums+=("$n") lines+=("- #$n $piece_title")
+      fi
+    done <<<"$listing"
+
+    for n in "${nums[@]}"; do
+      # An already-linked piece answers 422 with "already a sub-issue" — not
+      # a real failure, so it is not recorded in unlinked[]. A 422 for any
+      # other reason (a different parent, a circular reference, the
+      # 100-sub-issue cap) is a genuine link failure, same as a failed id
+      # lookup or any other POST failure: route_split_held's aggregate
+      # open-sub-issue count alone cannot tell a partial link failure from a
+      # fully linked split.
+      if id=$(gh api "repos/$repo/issues/$n" --jq .id 2>/dev/null) && [[ "$id" =~ ^[0-9]+$ ]]; then
+        link_err=$(gh api --method POST "repos/$repo/issues/$issue/sub_issues" -F sub_issue_id="$id" 2>&1 >/dev/null) && continue
+        [[ "$link_err" == *"(HTTP 422)"* && "$link_err" == *"already a sub-issue"* ]] && continue
+      fi
+      unlinked+=("$n")
+    done
+    if [ ${#unlinked[@]} -gt 0 ]; then
+      unlinked_list=$(printf '#%s, ' "${unlinked[@]}") unlinked_list=${unlinked_list%, }
+      if [ ${#unlinked[@]} -eq 1 ]; then
+        link_note=" Could not link ${unlinked_list} as a sub-issue; its body names #$issue."
+      else
+        link_note=" Could not link ${unlinked_list} as sub-issues; their bodies name #$issue."
+      fi
+    fi
+  fi
+
+  if [ ${#nums[@]} -eq 0 ] || ! route_split_held; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue —${link_note} no open piece holds #$issue; asking the owner"
+    return 0
+  fi
+  numlist=$(printf '#%s, ' "${nums[@]}") numlist=${numlist%, }
+  if [ -n "$answer" ] && ! gh issue comment "$issue" --repo "$repo" --body "**Split (factory, $(date +%F)):** $(jq -r .comment <<<"$answer")
+
+$(printf '%s\n' "${lines[@]}")
+
+Decided by the factory without asking (#421): triage routed the item \`split\`, and the factory files its current pieces itself.${link_note} Run log: \`${run_log}\`
+
+<!-- archon-settle-route-split: $kind ${nums[*]} -->
+<!-- lachesis:automated -->" >/dev/null 2>&1; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — filed ${numlist}, but could not comment the split; not settled"
+    exit 1
+  fi
+
+  if [ "$kind" = bundle ]; then
+    close_as_done "split into ${numlist}, a bundle of separate tasks filed as their own issues" --reason completed
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split into ${numlist}, but the close failed; asking the owner"
+    return 0
+  fi
+  if ! lachesis_release_issue "$repo" "$issue"; then
+    echo "$(date -Is) [issue-pickup] $project: #$issue — split into ${numlist}, but could not release it"
+    exit 1
+  fi
+  lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
+      "Split #$issue (${kind}) into ${numlist}; it runs again once they close. Taken without asking (#421)." \
+    && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
+  echo "$(date -Is) [issue-pickup] $project: #$issue split (${kind}) into ${numlist}; released, held by its sub-issues"
+  exit 0
+}
+
 # qualify_bare_refs — $1 with every bare "#N" (BARE_REF_BOUNDARY_RE above
 # excludes "owner/repo#N") rewritten to "$repo#N". Without this, a problem/fix
 # copied verbatim into a different repository's filed issue has every bare #N
@@ -1218,9 +1660,7 @@ settle_tracked_elsewhere() {
     # shellcheck source=lib/screen.sh
     source "$(dirname "${BASH_SOURCE[0]}")/screen.sh"
     declare -F _screen_render_block >/dev/null || return 0
-    src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null) || return 0
-    jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
-      'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+    trust_bridge_sourced_or_restated "$view"
 
     labels=(--label archon:queued)
     if [ "$security" = true ]; then
@@ -1297,30 +1737,43 @@ ${fix}
 }
 
 # settle_accept_risk — answers a MEDIUM or LOW security finding stopped only
-# on a requirement's trade-off (accept_risk_stop) with "accept and document",
-# releases the issue to run again with that as direction and exits 0 (#377).
+# on a requirement's trade-off (accept_risk_stop, #377), or a LOW one whose
+# main fix merged and whose rest is bounded (residual_risk_stop, #427), with
+# "accept and document", releases the issue to run again with that as
+# direction and exits 0. Its log line's "— accepted as a documented risk" is
+# what morning-pass.sh snap_accepted_risks lists for the owner to reverse.
 # Returns when the verdict is not such a stop or it was answered before, so a
 # run that comes back stopped again asks the owner. The release comes first,
 # as in settle_land_here.
 settle_accept_risk() {
   [ "$accept_risk" = 1 ] || return 0
   comments_carry '<!-- archon-settle-accept-risk -->' && return 0
+  local decision note reason
+  if [ -n "$accept_fix" ]; then
+    decision="This LOW security finding's main fix merged in ${accept_fix}, what remains exposes no data, and an existing limit bounds it, so the owner is not asked (#427). The next run records it as an accepted, documented risk in the project's security notes (what can still happen, what bounds it, and the merged fix), then closes this issue. A MEDIUM or higher finding, or one whose rest exposes data, still goes to the owner; say so here to reverse this."
+    note="Accepted LOW security finding #$issue as a documented risk: its main fix ${accept_fix} merged and an existing limit bounds the rest; released to run again to record the risk and close it. Taken without asking (#427); reverse it in the issue."
+    reason="main fix ${accept_fix} merged"
+  else
+    decision="This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this."
+    note="Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue."
+    reason=$accept_cites
+  fi
   if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
     exit 1
   fi
   gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
 
-**Decision (factory, $(date +%F)): accept and document.** This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this.
+**Decision (factory, $(date +%F)): accept and document.** ${decision}
 Released to run again with this as direction. ${requeue_note} Run log: \`${run_log}\`
 
 <!-- archon-settle-accept-risk -->
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || echo "$(date -Is) [issue-pickup] $project: #$issue — released, but could not comment the accept-and-document decision"
   lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
-      "Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue. The run's verdict: ${verdict:0:300}" \
+      "${note} The run's verdict: ${verdict:0:300}" \
     && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
-  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${accept_cites}); released to run again"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${reason}); released to run again"
   exit 0
 }
 
@@ -1328,6 +1781,7 @@ if [ "$health_filed" = 0 ] && [ "$tier" != 3 ]; then
   settle_split
   settle_land_here
   settle_plan_split
+  settle_route_split
   settle_accept_risk
 fi
 [ "$health_filed" = 0 ] && settle_tracked_elsewhere

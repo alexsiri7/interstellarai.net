@@ -895,6 +895,17 @@ sync_tree() {  # sync_tree <src-dir> <dst-dir> [rsync excludes...]
     if run rsync -rlpt --delete "$@" -e "runuser -u $ARCHON_USER --" "$src/" "env:$dst/"; then done_ "$dst <- $src"
     else fail toolchain "rsync $src -> $dst failed"; fi
 }
+# link_claude <version> — point archon's claude at <version> unless it already
+# runs a newer one (`archon-as-archon claude-update` moves it between installs).
+link_claude() {
+    local link="$AH/.local/bin/claude" want="$AH/.local/share/claude/versions/$1" cur
+    cur=$(readlink "$link" 2>/dev/null || true)
+    if [ -n "$cur" ] && [ "$cur" != "$want" ] \
+        && [ "$(printf '%s\n%s\n' "$1" "$(basename "$cur")" | sort -V | tail -n 1)" != "$1" ]; then
+        done_ "claude: keeping archon's newer $(basename "$cur")"
+    elif as_archon ln -sfn "$want" "$link"; then done_ "claude: $1"
+    else fail toolchain "could not point $link at $want"; fi
+}
 copy_bin "$OWNER_HOME/.bun/bin/bun" "$AH/.bun/bin/bun"
 as_archon ln -sfn bun "$AH/.bun/bin/bunx"
 # archon's own `archon` on its PATH (the one its agents may call) -> the engine checkout
@@ -904,11 +915,7 @@ if [ -n "$cl" ] && [ -f "$cl" ]; then
     v=$(basename "$cl")
     as_archon install -d -m 0750 "$AH/.local/share/claude" "$AH/.local/share/claude/versions"
     copy_bin "$cl" "$AH/.local/share/claude/versions/$v"
-    if [ -e "$AH/.local/bin/claude" ] && [ "$(readlink "$AH/.local/bin/claude")" != "$AH/.local/share/claude/versions/$v" ]; then
-        done_ "claude: keeping archon's own (self-updated) $(readlink "$AH/.local/bin/claude")"
-    else
-        as_archon ln -sfn "$AH/.local/share/claude/versions/$v" "$AH/.local/bin/claude"
-    fi
+    link_claude "$v"
 else
     fail toolchain "claude binary not found at $OWNER_HOME/.local/bin/claude"
 fi
