@@ -321,6 +321,105 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     ! grep -q 'not verified on the host' "$T/comments"
 }
 
+@test "a second review that quotes the sudo listing has it withheld from the comment and the weekly question" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "sudo -n -l shows (archon) NOSETENV: NOPASSWD: ALL", findings: []}}' > "$T/claude-out-2"
+    export SUDO_OUT='User asiri may run the following commands on interstellar:\n    (archon) NOSETENV: NOPASSWD: ALL'
+    printf '#!/usr/bin/env bash\necho stub-hostname\n' > "$STUB_BIN/uname"
+    printf '#!/usr/bin/env bash\necho stub-account\n' > "$STUB_BIN/id"
+    chmod +x "$STUB_BIN/uname" "$STUB_BIN/id"
+    review
+    run ! grep -qF stub-hostname "$T/prompt-2"
+    run ! grep -qF stub-account "$T/prompt-2"
+    grep -qF '(host detail withheld)' "$T/comments"
+    run ! grep -q NOPASSWD "$T/comments"
+    jq -e '.verdict | contains("(host detail withheld)") and (contains("NOPASSWD") | not)' "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
+}
+
+@test "a blocking second review has quoted unit lines withheld from its review report" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "ExecStart=/usr/bin/archon serve"\n' > "$STUB_BIN/systemctl"
+    chmod +x "$STUB_BIN/systemctl"
+    out_n 1 escalate '[{"kind": "systemd_unit", "arg": "archon-serve.service", "claim": "the unit runs archon serve"}]'
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "block", matches_issue: true, summary: "looked at it",
+             findings: [{severity: "blocking", file: "ops/cron/x.sh", line: 3, title: "wrong binary",
+                         detail: "the unit has ExecStart=/usr/bin/archon serve"}]}}' > "$T/claude-out-2"
+    review
+    grep -qF '<!-- archon-review-report -->' "$T/comments"
+    grep -qF 'action: **correct**' "$T/comments"
+    grep -qF 'wrong binary: the unit has (host detail withheld)' "$T/comments"
+    ! grep -qF 'ExecStart=/usr/bin/archon' "$T/comments"
+}
+
+@test "a ~/ path fact is named unexpanded and the home path never reaches a comment" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\nprintf "stat %%s\\n" "$*" >> "%s/argv"\necho "stat: cannot statx: Permission denied"\nexit 1\n' "$T" > "$STUB_BIN/stat"
+    out_n 1 escalate '[{"kind": "path", "arg": "~/.config/x", "claim": "the file is private"}]'
+    jq -nc --arg h "$HOME" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "\($h)/.config/x could not be read", findings: []}}' > "$T/claude-out-2"
+    review
+    grep -qx "stat -- $HOME/.config/x" "$T/argv"
+    grep -qF '(not verified on the host: stat -- ~/.config/x)' "$T/comments"
+    ! grep -qF "$HOME" "$T/comments"
+}
+
+@test "a checked path fact under the home path stays settled, and a quoted line holding it goes whole" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "  File: %s/.config/x"\n' "$HOME" > "$STUB_BIN/stat"
+    out_n 1 escalate "$(jq -nc --arg h "$HOME" '[{kind: "path", arg: "\($h)/.config/x", claim: "the file exists"}]')"
+    jq -nc --arg h "$HOME" '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true,
+             summary: "stat shows File: \($h)/.config/x", findings: [],
+             host_checks: [{kind: "path", arg: "\($h)/.config/x", claim: "the file exists"}]}}' > "$T/claude-out-2"
+    review
+    grep -qF 'stat shows (host detail withheld)' "$T/comments"
+    run ! grep -qF 'not verified on the host' "$T/comments"
+    run ! grep -qF '.config/x' "$T/comments"
+}
+
+@test "a second review the host detail cannot be withheld from posts nothing and is retried" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    jq -nc '{type: "result", is_error: false, structured_output: {verdict: "escalate", matches_issue: true, findings: []}}' > "$T/claude-out-2"
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/interstellarai.net-500" ]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+}
+
+@test "a fact only the second review names is unverified even when it withholds to the same text as a checked one" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    printf '#!/usr/bin/env bash\necho "$2"\n' > "$STUB_BIN/stat"
+    out_n 1 escalate '[{"kind": "path", "arg": "/etc/archon/one.conf", "claim": "the file exists"}]'
+    out_n 2 escalate "$(jq -nc --arg h "$HOME" '[{kind: "path", arg: "/etc/archon/one.conf", claim: "the file exists"},
+                                                {kind: "path", arg: $h, claim: "the home is private"}]')"
+    review
+    grep -qF '(not verified on the host: path (host detail withheld))' "$T/comments"
+    run ! grep -qF "$HOME" "$T/comments"
+}
+
+@test "a home path shorter than the withholding floor is still withheld" {
+    source <(awk '/^ops_review_withhold\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON/ops-pr-review.sh")
+    : > "$T/withheld"
+    HOME=/h5 run ops_review_withhold "$T/withheld" <<<'{"summary": "/h5/x exists", "findings": []}'
+    [ "$(jq -r .summary <<<"$output")" = "(host detail withheld)/x exists" ]
+}
+
+@test "host checks whose output could not be recorded for withholding get no second review" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    out_n 1 escalate "$SUDOERS_CONCERN"
+    out_n 2 escalate
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/tee"
+    chmod +x "$STUB_BIN/tee"
+    review
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+}
+
 @test "an unverified host fact of one PR is not in another PR's hold reason" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     mark 501 "$SHA2"; pr 501 "$SHA2"

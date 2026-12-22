@@ -21,7 +21,9 @@
 #     `command -v`, `id`, `systemctl --user cat`, `stat`) and a second
 #     tool-less review over what it observed is final. A fact it could not
 #     check, or one only the second review named, is "not verified on the
-#     host" in the hold reason, or in the decision note when it merges.
+#     host" in the hold reason, or in the decision note when it merges. What
+#     the checks printed is withheld from every comment and owner's-queue
+#     entry, and the review is told never to quote it.
 #       merge    squash-merge pinned to the reviewed head, then
 #                ops-self-update.sh --approve-reviewed <merge commit> makes
 #                exactly that commit live. While ops/** commits it did not
@@ -128,19 +130,23 @@ ops_review_new_hosts() {
       done
 }
 
-# ops_review_host_checks <verdict-json> <unverified-file> — for each host fact
-# the review named (deduplicated, at most 8), runs its kind's one fixed,
-# read-only command and prints the claim, the command and what it observed,
-# redacted (ship_breaker_redact: a unit file can carry a token; a sudo listing
-# carries none, and its NOPASSWD: tags would read as one); appends the command
-# of each check whose result does not settle its fact, or whose output lost
-# values to redaction, to <unverified-file>.
+# ops_review_host_checks <verdict-json> <unverified-file> <withheld-file> —
+# for each host fact the review named (deduplicated, at most 8), runs its
+# kind's one fixed, read-only command and prints the claim, the command and
+# what it observed, redacted (ship_breaker_redact: a unit file can carry a
+# token; a sudo listing carries none, and its NOPASSWD: tags would read as
+# one); appends the command of each check whose result does not settle its
+# fact, or whose output lost values to redaction, to <unverified-file>, named
+# as the review named it (`stat -- ~/x`, not the home path). Appends every
+# line it observed to <withheld-file>, for ops_review_withhold, so none
+# reaches a comment, and fails when it could not. Its header names neither
+# the host nor the account.
 # The JSON never reaches a shell: an argument must match its kind's pattern
 # and is passed as one word.
 ops_review_host_checks() {
   local kind arg claim label out redacted rc settled why n=0
   local -a argv
-  printf 'Checked as %s on %s:\n' "$(id -un)" "$(uname -n)"
+  printf 'Checked on the live host, as the user this review runs as:\n'
   while IFS=$'\x1f' read -r kind arg claim; do
     n=$((n + 1)) argv=() settled=""
     # shellcheck disable=SC2016  # $1 is the inner bash's
@@ -152,6 +158,7 @@ ops_review_host_checks() {
       path) [[ "$arg" =~ ^(/|~/)[A-Za-z0-9._/@+-]*$ && "$arg/" != *../* ]] && argv=(stat -- "${arg/#\~\//$HOME/}") ;;
     esac
     label="${argv[*]}"; [ "$kind" != command ] || label="command -v $arg"
+    [ "$kind" != path ] || label="stat -- $arg"
     printf '\nClaim: %s\n' "$claim"
     if [ "${#argv[@]}" -eq 0 ]; then
       label="$kind $arg"
@@ -171,7 +178,7 @@ ops_review_host_checks() {
       [ "$kind" = sudo ] || redacted=$(ship_breaker_redact <<<"$out")
       [ "$redacted" = "$out" ] || out=$redacted settled="" why="values in its output are redacted"
       printf '$ %s\nexit %s\n' "$label" "$rc"
-      printf '%s\n' "$out" | head -n 40
+      head -n 40 <<<"$out" | tee -a "$3" || return 1
       [ -n "$settled" ] || printf 'not verified on the host: %s\n' "$why"
     fi
     [ -n "$settled" ] || printf '%s\n' "$label" >> "$2"
@@ -179,6 +186,21 @@ ops_review_host_checks() {
     reduce (.host_checks // [])[] as $c ([];
       if any(.[]; .kind == $c.kind and .arg == $c.arg) then . else . + [$c] end)
     | .[] | [.kind, .arg, .claim] | map(tostring | gsub("[\u001f\n\r]"; " ")) | join("\u001f")')
+}
+
+# ops_review_withhold <withheld-file> — the verdict JSON on stdin, compact,
+# with $HOME and each line of <withheld-file> (trimmed, 8 characters or more)
+# replaced, longest first, by "(host detail withheld)" in every text the
+# script posts: the summary, the findings and the named host facts. The review
+# is told not to quote what the host checks printed; this holds when it does
+# anyway. Shorter lines are left: they would mangle unrelated words. Longest
+# first, so a line that holds $HOME goes whole, not just its $HOME.
+ops_review_withhold() {
+  jq -c --rawfile w "$1" --arg home "$HOME" '
+    ($w | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length >= 8)) | . + [$home] | unique | sort_by(-length)) as $ws
+    | def withhold: reduce $ws[] as $s (.; split($s) | join("(host detail withheld)"));
+    (.summary, .findings[]?.file, .findings[]?.title, .findings[]?.detail,
+     .host_checks[]?.arg, .host_checks[]?.claim) |= withhold'
 }
 
 # decide <pr> <issue> <decision> <text> — the log line and the Lachesis note.
@@ -233,7 +255,7 @@ Verdict escalate only if the change alters one of these, and say which: secrets 
 Verdict block otherwise, with each problem as a blocking finding (file, line, title, detail).
 If there is no linked issue, judge against the PR title and body.
 You cannot see the live host. When an escalate rests on a fact about the live host (sudo rules, installed binaries, users and groups, systemd user units, file paths and permissions), list each such fact in host_checks (kind, arg, claim) and do not state it as true or likely. For kind sudo, arg is empty: the check lists this user's sudo rules.
-When a host-checks block is present, it is what the script observed on the host. Judge each claim against it, and drop a concern the observed output refutes. Quote the line or lines that settle a claim, never a whole listing. Write "not verified on the host" for any claim whose check is marked so.
+When a host-checks block is present, it is what the script observed on the host. Judge each claim against it, and drop a concern the observed output refutes. Your summary and findings are posted on a public pull request: never quote or restate what the checks printed, and say only whether each claim is confirmed, refuted, or not verified on the host. Write "not verified on the host" for any claim whose check is marked so.
 
 BEGIN UNTRUSTED $nonce pull-request
 EOF
@@ -337,6 +359,7 @@ for row in "${ROWS[@]}"; do
   read -r _ NUM MARK_SHA _ <<<"$row"
   N_HELD=$((N_HELD + 1))
   : > "$TMP/unverified"
+  : > "$TMP/withheld"
 
   if ! VIEW=$(gh pr view "$NUM" --repo "$OPS_REPO" \
        --json number,state,isDraft,headRefOid,mergeStateStatus,title,body,author,isCrossRepository,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null); then
@@ -422,17 +445,26 @@ for row in "${ROWS[@]}"; do
     VERDICT=$(final_verdict "$VERDICT_JSON")
     if [ "$VERDICT" = escalate ] && FACTS=$(printf '%s' "$VERDICT_JSON" | jq -e '.host_checks // [] | length | select(. > 0)'); then
       log "PR #$NUM: the escalation names $FACTS host facts; checking them and reviewing again"
-      ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" > "$TMP/hostfacts"
+      if ! ops_review_host_checks "$VERDICT_JSON" "$TMP/unverified" "$TMP/withheld" > "$TMP/hostfacts"; then
+        skip "could not record what the host checks printed"; continue
+      fi
       CHECKED_JSON=$VERDICT_JSON
       review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" "$TMP/hostfacts" > "$TMP/prompt"
-      if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
+      if ! SECOND_JSON=$(run_review "$TMP/prompt"); then
         skip "the review call failed (attempt $((N + 1)) of $OPS_REVIEW_ATTEMPTS)"; continue
       fi
+      # A fact first named on the second review has had no check. It is found
+      # before withholding, which maps distinct facts to one text, and named
+      # after.
+      if ! VERDICT_JSON=$(ops_review_withhold "$TMP/withheld" <<<"$SECOND_JSON") \
+         || ! NEW_FACTS=$(jq -c --argjson c "$CHECKED_JSON" '{summary: "", findings: [],
+              host_checks: [.host_checks // [] | .[] | select({kind, arg} | IN($c.host_checks[] | {kind, arg}) | not)] | unique_by({kind, arg})}' <<<"$SECOND_JSON" \
+              | ops_review_withhold "$TMP/withheld" \
+              | jq -r '.host_checks[] | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")'); then
+        skip "could not withhold host detail from the review"; continue
+      fi
       VERDICT=$(final_verdict "$VERDICT_JSON")
-      # A fact first named on the second review has had no check.
-      [ "$VERDICT" != escalate ] || printf '%s' "$VERDICT_JSON" | jq -r --argjson c "$CHECKED_JSON" '
-        [.host_checks // [] | .[] | {kind, arg}] - [$c.host_checks[] | {kind, arg}] | unique[]
-        | "\(.kind) \(.arg)" | rtrimstr(" ") | gsub("[\n\r]"; " ")' >> "$TMP/unverified"
+      [ "$VERDICT" != escalate ] || [ -z "$NEW_FACTS" ] || printf '%s\n' "$NEW_FACTS" >> "$TMP/unverified"
     fi
     SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""'); SUMMARY=${SUMMARY//$'\n'/ }
     UNVERIFIED=""
