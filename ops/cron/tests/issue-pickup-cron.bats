@@ -111,6 +111,8 @@ STUB
     pgrep() { return 1; }
     archon_run_active() { return 1; }
     archon_run_active_msg() { :; }
+    archon_run_active_msgs() { :; }
+    archon_runs_known() { return 0; }
     # Keep the archon launch out of the test — it is backgrounded and disowned,
     # so there is nothing to synchronize on. The label edit and the log line
     # that precede it are the synchronous evidence a launch happened.
@@ -156,7 +158,11 @@ STUB
     load_fn gh_depend_body_blockers
     load_fn has_archon_label
     load_fn has_human_label
+    load_fn ship_runs
+    load_fn ship_extra_ok
     load_fn ship_slot_busy
+    SHIP_SLOTS=2 SHIP_EXTRA_MAX_TOTAL=6 SHIP_ONE_SLOT_REPOS="" EXTRA_FUEL="" EXTRA_LAUNCHED=0
+    PROJECTS=(testproj)
     load_fn fire_ship
     load_fn claim_ok
     load_fn claim_factory_park
@@ -1403,6 +1409,7 @@ case "$1" in
                 cat "$GH_FIXTURES/backlog.json" ;;
   list_notes)   [ -n "${LACHESIS_NOTES_RC:-}" ] && exit "$LACHESIS_NOTES_RC"
                 cat "$GH_FIXTURES/notes.json" 2>/dev/null ;;
+  read_fuel)    cat "$GH_FIXTURES/fuel.json" 2>/dev/null ;;
   add_note)     exit "${LACHESIS_NOTE_RC:-0}" ;;
 esac
 STUB
@@ -1635,15 +1642,88 @@ handoff_notes() {
     [ "$(lachesis_next_status_get last_ok)" -gt 0 ]
 }
 
-@test "lachesis: a busy repo keeps the no-stacking guard and does not ask Lachesis" {
+# fuel <within_pace> [paused] [only_reserve_left] — the second account's state;
+# the first is always over its pace.
+fuel() {
+    jq -n --argjson w "$1" --argjson p "${2:-false}" --argjson r "${3:-false}" '
+      {accounts: [{current: true, paused: false, within_pace: false, only_reserve_left: false},
+                  {current: true, paused: $p, within_pace: $w, only_reserve_left: $r}]}' > "$T/fixtures/fuel.json"
+}
+
+runs() { # runs <issue>... — archon-ship runs in the run DB on testproj
+    RUNS="$*"
+    archon_run_active_msgs() { [ "$2" = testproj ] || return 1; local n; for n in $RUNS; do echo "fix #$n"; done; }
+}
+
+@test "lachesis: a repo with both slots taken is skipped and does not ask Lachesis" {
     lachesis_on
     next_offers alexsiri7/testproj 42
-    archon_run_active_msg() { echo "archon-ship fix #7"; }
+    fuel true
+    runs 7 8
 
     lachesis_pick testproj
 
     [ "$SUMMARY_ACTION" = "skip-running" ]
+    [[ "$SUMMARY_NOTE" == *"#7 #8; 2 of 2 slots taken"* ]]
     [ ! -s "$LACHESIS_ARGV" ]
+}
+
+@test "lachesis: a repo with one run starts a second while an account has room" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    fuel true
+    runs 7
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+}
+
+@test "lachesis: no second run without room on any account, or when fuel cannot be read" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    runs 7
+    for f in "false" "true true" "true false true" none; do
+        # shellcheck disable=SC2086
+        if [ "$f" = none ]; then rm -f "$T/fixtures/fuel.json"; else fuel $f; fi
+        SUMMARY_ACTION=none EXTRA_FUEL=""
+        lachesis_pick testproj
+        [ "$SUMMARY_ACTION" = "skip-running" ] || { echo "launched with: $f"; false; }
+    done
+    # The first run on a free repo does not depend on it.
+    runs
+    SUMMARY_ACTION=none
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+}
+
+@test "lachesis: no second run on a one-slot repo, a full host or an unread run list" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    fuel true
+    runs 7
+    SHIP_ONE_SLOT_REPOS="other testproj"
+    lachesis_pick testproj
+    [[ "$SUMMARY_NOTE" == *"one run at a time here"* ]]
+    SHIP_ONE_SLOT_REPOS="" SHIP_EXTRA_MAX_TOTAL=3 EXTRA_LAUNCHED=2
+    lachesis_pick testproj
+    [[ "$SUMMARY_NOTE" == *"1 runs on the host"* ]]
+    # shellcheck disable=SC2034  # read by ship_extra_ok
+    SHIP_EXTRA_MAX_TOTAL=6 EXTRA_LAUNCHED=0
+    archon_runs_known() { return 1; }
+    lachesis_pick testproj
+    [[ "$SUMMARY_NOTE" == *"run list could not be read"* ]]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+}
+
+@test "a run seen in the process list and in the run DB counts once" {
+    mkdir -p "$BASE_DIR/testproj/.git"
+    pgrep() { echo "12 bun archon workflow run archon-ship --cwd $BASE_DIR/testproj fix #7"; }
+    runs 7
+    [ "$(ship_runs testproj)" = "fix #7" ]
 }
 
 @test "lachesis: the rate-limit hold still launches nothing" {
