@@ -973,7 +973,10 @@ app/specification disagreement as a `requirements-gap` issue, and adds behaviour
 requirement describes to the project's one open `enhancement` issue titled `Write down
 the existing behaviour no requirement describes (<n> items from the requirements
 audit)`; it regenerates `coverage.yaml` in a
-draft PR only with the yaml source (#430)); an offered kind with no workflow (`north-star`)
+draft PR only with the yaml source (#430)), and so is `archon-security-audit`, which on a
+repo that is not private files each unfixed MEDIUM/LOW finding with only its severity and
+weakness class, the detail staying in the run's `security-report.md` on the factory host
+(#487); an offered kind with no workflow (`north-star`)
 falls back to the oldest due workflow-backed audit in `read_audit_history`, in a repo
 with no open audit issue. An audit Lachesis names a non-Claude model for is not run
 (the workflows are pinned to Claude). Every run is reported with `report_audit_run`:

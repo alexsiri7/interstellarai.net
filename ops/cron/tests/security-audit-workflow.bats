@@ -1,0 +1,103 @@
+#!/usr/bin/env bats
+# Tests for ops/host/archon-user/workflows/archon-security-audit.yaml: its
+# repo-visibility node (run against a stub gh), and the label, title and
+# Severity line its issues keep so the pipeline still reads them while the
+# detail is withheld on a repo that is not private (#487).
+#
+# Run: npx bats@1.13.0 ops/cron/tests/security-audit-workflow.bats
+
+WORKFLOW="$BATS_TEST_DIRNAME/../../host/archon-user/workflows/archon-security-audit.yaml"
+
+# node_block <id> — the node's lines, up to the next node.
+node_block() {
+    awk -v id="  - id: $1" '$0 == id { n = 1; print; next } n && /^  - id: / { exit } n' "$WORKFLOW"
+}
+
+# node_bash <id> — the node's bash script, unindented.
+node_bash() {
+    node_block "$1" | awk '/^    bash: \|$/ { b = 1; next } b && !/^      / && !/^$/ { exit } b { sub(/^      /, ""); print }'
+}
+
+setup() {
+    REPO="$BATS_TEST_TMPDIR/repo"
+    git init -q "$REPO"
+    git -C "$REPO" remote add origin git@github.com:example/site.git
+}
+
+# repo_visibility <gh exit status> <gh output> — repo-visibility run in a
+# clone of example/site with a stub gh on PATH that records its arguments.
+repo_visibility() {
+    local bin="$BATS_TEST_TMPDIR/bin"
+    mkdir -p "$bin"
+    cat > "$bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$BATS_TEST_TMPDIR/gh-calls"
+printf '%s\n' "$2"
+exit $1
+EOF
+    chmod +x "$bin/gh"
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$(node_bash repo-visibility)")
+}
+
+# withheld_body — the body template create-pr files on a repo that is not private.
+withheld_body() {
+    node_block create-pr | awk '/withhold the detail/ { w = 1 } w && /^        ```$/ { if (b) exit; b = 1; next } b { sub(/^        /, ""); print }'
+}
+
+@test "repo-visibility reports the visibility gh gives for the origin repo" {
+    run repo_visibility 0 public
+    [ "$output" = public ]
+    grep -qF 'api repos/example/site' "$BATS_TEST_TMPDIR/gh-calls"
+    run repo_visibility 0 private
+    [ "$output" = private ]
+}
+
+@test "repo-visibility reports unknown when gh fails or answers anything else" {
+    run repo_visibility 1 private
+    [ "$output" = unknown ]
+    run repo_visibility 0 ""
+    [ "$output" = unknown ]
+    run repo_visibility 0 secret
+    [ "$output" = unknown ]
+}
+
+@test "create-pr runs after repo-visibility and is given its output" {
+    node_block create-pr | grep -q 'depends_on:.*repo-visibility'
+    node_block create-pr | grep -qF 'Repository visibility: $repo-visibility.output'
+}
+
+@test "only the private branch files a finding's file:line; the withheld body has none" {
+    local body
+    body=$(withheld_body)
+    [ -n "$body" ]
+    [[ "$body" != *"file:line"* ]]
+    [[ "$body" != *"suggested fix"* ]]
+    [ "$(node_block create-pr | grep -c 'file:line')" -eq 1 ]
+    node_block create-pr | grep -F 'file:line' | grep -qF '**Severity:** <LEVEL>'
+}
+
+# settle-ship-outcome.sh's accept-and-document path (#377) reads the severity
+# from the body's first **Severity:** line; this reads its regex out of that
+# file instead of typing it a second time.
+@test "the withheld body's first line is the Severity line settle-ship-outcome.sh matches" {
+    local regex first
+    regex=$(sed -n "s/.*accept_severity=\$(grep -m1 -oiE '\([^']*\)'.*/\1/p" "$BATS_TEST_DIRNAME/../lib/settle-ship-outcome.sh")
+    [ -n "$regex" ]
+    first=$(withheld_body | head -1)
+    [[ "$first" == '**Severity:** <MEDIUM|LOW>' ]]
+    grep -qiE "$regex" <<<"${first/<MEDIUM|LOW>/MEDIUM}"
+    grep -qiE "$regex" <<<"${first/<MEDIUM|LOW>/LOW}"
+}
+
+@test "issues are filed with the label and title prefix security_finding recognises" {
+    # shellcheck source=../lib/human-labels.sh
+    source "$BATS_TEST_DIRNAME/../lib/human-labels.sh"
+    # shellcheck source=../lib/severity.sh
+    source "$BATS_TEST_DIRNAME/../lib/severity.sh"
+    local block
+    block=$(node_block create-pr)
+    [ "$(grep -c "issue with label \"$SECURITY_FINDING_LABEL\"" <<<"$block")" -eq 2 ]
+    [ "$(grep -c 'Title: "\[Security\] FINDING_ID: ' <<<"$block")" -eq 2 ]
+    security_finding "" "[Security] SEC-01: missing authorization check"
+    security_finding "$SECURITY_FINDING_LABEL" "x"
+}
