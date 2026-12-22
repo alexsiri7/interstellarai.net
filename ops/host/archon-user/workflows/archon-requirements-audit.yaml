@@ -103,7 +103,7 @@ nodes:
   # ═══════════════════════════════════════════════════════════════
 
   - id: recheck
-    model: claude-opus-5-5
+    model: opus
     when: "$spec-source.output != 'none'"
     prompt: |
       You recheck the requirements-gap issues an earlier audit filed, against the
@@ -262,7 +262,7 @@ nodes:
       End with a tally: counts per verdict, plus the list of deprecated ids skipped.
     depends_on: [spec-source, load-spec, scan-structure]
     context: fresh
-    model: claude-opus-5-5
+    model: opus
     denied_tools: [Write, Edit]
 
   - id: trace-reverse
@@ -309,7 +309,7 @@ nodes:
       (is the specification tracking reality?).
     depends_on: [spec-source, load-spec, scan-structure]
     context: fresh
-    model: claude-opus-5-5
+    model: opus
     denied_tools: [Write, Edit]
 
   # ═══════════════════════════════════════════════════════════════
@@ -385,7 +385,7 @@ nodes:
     depends_on: [trace-forward, trace-reverse]
     trigger_rule: one_success
     context: fresh
-    model: claude-opus-5-5
+    model: opus
 
   # ═══════════════════════════════════════════════════════════════
   # PHASE 5: VALIDATE the regenerated coverage file
