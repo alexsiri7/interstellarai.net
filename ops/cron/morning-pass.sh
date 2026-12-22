@@ -145,13 +145,14 @@ fi
 log() { echo "$(date -Is) [morning-pass] $*"; }
 
 # notify <title> <priority> <tags> <message> [click-url] — one ntfy to
-# NTFY_TOPIC (the same curl the other ops scripts use). 0 when it went out.
+# NTFY_TOPIC. 0 when it went out. --data-raw, not -d: the message is the
+# session's own text, and -d would read a file for one starting with @.
 notify() {
   [ -n "${NTFY_TOPIC:-}" ] || { log "NTFY_TOPIC not set — not sent: $1"; return 1; }
   local -a click=()
   [ -n "${5:-}" ] && click=(-H "Click: $5")
   if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -m 20 -o /dev/null -H "Title: $1" -H "Priority: $2" -H "Tags: $3" \
-       "${click[@]}" -d "$4" 2>/dev/null; then
+       "${click[@]}" --data-raw "$4" 2>/dev/null; then
     return 0
   fi
   log "ntfy failed: $1"
