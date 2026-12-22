@@ -53,6 +53,7 @@ if [ "$(id -u)" -eq 0 ] && [ -n "${HOST_INSTALL_SUDOERS_D:-}" ]; then
     unset HOST_INSTALL_SUDOERS_D
 fi
 REPO_SUDOERS="$SCRIPT_DIR/sudoers-archon-cron"
+REPO_SNAP_PRUNE="$SCRIPT_DIR/snap-prune-disabled"
 REPO_SMARTD_NTFY="$SCRIPT_DIR/smartd-ntfy"
 REPO_SAFE_REBOOT="$SCRIPT_DIR/safe-reboot"
 REPO_OOMD_DROPIN="$SCRIPT_DIR/20-oomd-pressure-limit.conf"
@@ -72,6 +73,7 @@ JOURNALD_DROPIN=/etc/systemd/journald.conf.d/50-cap.conf
 APT_DROPIN=/etc/apt/apt.conf.d/52-archon-updates
 SMARTD_CONF=/etc/smartd.conf
 SMARTD_NTFY_DST=/usr/local/bin/smartd-ntfy
+SNAP_PRUNE_BIN=/usr/local/sbin/snap-prune-disabled      # also in sudoers-archon-cron and ops/cron/system-maintenance.sh
 NODESOURCE=/etc/apt/sources.list.d/nodesource.sources
 NODE_MAJOR=24   # current LTS line (Krypton); node 20 is EOL since 2026-04-30, 22 is maintenance-only
 JOURNAL_MAX=500M
@@ -284,12 +286,8 @@ if command -v snap >/dev/null; then
     else
         run snap set system refresh.retain="$SNAP_RETAIN" && did "set refresh.retain=$SNAP_RETAIN"
     fi
-    n=0
-    while read -r name rev; do
-        [ -n "$name" ] || continue
-        run snap remove --revision="$rev" "$name" && n=$((n + 1))
-    done < <(snap list --all 2>/dev/null | awk 'NR > 1 && $6 ~ /disabled/ {print $1, $3}')
-    if [ "$n" -eq 0 ]; then done_ "no disabled snap revisions — already done"; else did "removed $n disabled snap revision(s)"; fi
+    install_file "$REPO_SNAP_PRUNE" "$SNAP_PRUNE_BIN" 0755 || true
+    run "$SNAP_PRUNE_BIN" || done_ "$SNAP_PRUNE_BIN could not remove every disabled revision (see above) — the weekly job retries"
 else
     done_ "snap not installed — skipped"
 fi

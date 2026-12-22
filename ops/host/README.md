@@ -39,10 +39,10 @@ later step with its own script and cutover: [`archon-user/README.md`](archon-use
 
 | Step | Files | Effect |
 |---|---|---|
-| 1. sudoers | `/etc/sudoers.d/archon-cron` (0440) from [`sudoers-archon-cron`](sudoers-archon-cron) | `asiri` may run, NOPASSWD, exactly the twelve command shapes the weekly job uses (below). Validated with `visudo -c -f` before it is copied, with `visudo -c` on the whole existing sudoers set before it is installed (a pre-existing problem fails the step without installing, see Troubleshooting), and with `visudo -c` again after; rolled back if that last one fails. No `ALL`. |
+| 1. sudoers | `/etc/sudoers.d/archon-cron` (0440) from [`sudoers-archon-cron`](sudoers-archon-cron) | `asiri` may run, NOPASSWD, only the command shapes listed [below](#the-weekly-job). Validated with `visudo -c -f` before it is copied, with `visudo -c` on the whole existing sudoers set before it is installed (a pre-existing problem fails the step without installing, see Troubleshooting), and with `visudo -c` again after; rolled back if that last one fails. No `ALL`. |
 | 2. journald | `/etc/systemd/journald.conf.d/50-cap.conf` | `SystemMaxUse=500M` (was uncapped, 2.5G), then `systemctl restart systemd-journald`. |
 | 3. unattended-upgrades | `/etc/apt/apt.conf.d/52-archon-updates` | Adds `${distro_id}:${distro_codename}-updates` to `Allowed-Origins` (the stock `50unattended-upgrades` only takes `-security`, which is why 95 packages were sitting upgradable), `Remove-Unused-Dependencies "true"`, and `Automatic-Reboot "false"`: until 2026-09-27 this was `"true"` at 05:45, which rebooted on whatever day a reboot became pending, through live Claude sessions and jobs (2026-09-26). The safe-reboot gate (step 8) reboots instead. apt.conf lists merge across files, so `50unattended-upgrades` is left alone. Asserts with `apt-config dump` that `-updates` is allowed and `Automatic-Reboot` is off, and that `APT::Periodic::Unattended-Upgrade` is `1`. |
-| 4. snap | — | `snap set system refresh.retain=2` and `snap remove --revision=N name` for every revision `snap list --all` marks `disabled` (20 on 2026-09-19). |
+| 4. snap | `/usr/local/sbin/snap-prune-disabled` (0755) from [`snap-prune-disabled`](snap-prune-disabled) | `snap set system refresh.retain=2`, then installs and runs the helper: `snap remove --revision=N name` for every revision `snap list --all` marks `disabled` (20 on 2026-09-19). |
 | 5. smartmontools | `/etc/smartd.conf`, `/usr/local/bin/smartd-ntfy` (0755) from [`smartd-ntfy`](smartd-ntfy) | Installs the package, one `DEVICESCAN` line: all checks, offline testing and attribute autosave on, spun-down disks left alone (`-n standby,q`), short self-test daily 02:00 and long self-test Saturdays 03:00, every alert delivered through `smartd-ntfy` (`-m root -M exec`). `systemctl enable --now smartd`. |
 | 6. NodeSource | `/etc/apt/sources.list.d/nodesource.sources` (backup kept alongside) | Rewrites `node_20.x` (or any other line) to `node_24.x` in the Suites/URIs (Node 20 is EOL, 24 is the current LTS line), `apt-get update`, `apt-get install -y nodejs`. |
 | 7. reboot | — | Prints whether `/var/run/reboot-required` exists (and which packages set it), and the gate's current decision. |
@@ -79,21 +79,34 @@ logged as failed, the run ntfys and exits 1. The exact grants:
 /usr/bin/apt-get update
 /usr/bin/apt-get -y -o Dpkg::Options::=--force-confold full-upgrade
 /usr/bin/apt-get -y autoremove
-/usr/bin/journalctl --vacuum-size=*
-/usr/bin/snap remove --revision=* *
+/usr/bin/journalctl ^--vacuum-size=[0-9]+(\.[0-9]+)?[BKMGTPE]?$
+/usr/local/sbin/snap-prune-disabled ""
 /usr/bin/snap set system refresh.retain=2
-/usr/sbin/smartctl -H /dev/*
-/usr/sbin/smartctl -d sat -H /dev/*
-/usr/sbin/smartctl -d sntasmedia -H /dev/*
-/usr/sbin/smartctl -d sntjmicron -H /dev/*
-/usr/sbin/smartctl -d sntrealtek -H /dev/*
-/usr/sbin/smartctl -A /dev/*
+/usr/sbin/smartctl ^(-d (sat|sntasmedia|sntjmicron|sntrealtek) )?-H /dev/[a-z][a-z0-9]*$
+/usr/sbin/smartctl ^-A /dev/[a-z][a-z0-9]*$
 ```
 
-(sudoers `*` matches spaces too, so these are the narrowest useful shapes, not
-exact-argument matches. `-A` is granted for by-hand attribute dumps under the
-same rules; the job itself only runs `-H`. The `-d` types are spelled out
-rather than `-d * -H`, which would let the wildcard carry any smartctl option.)
+Arguments between `^` and `$` are a regular expression (sudo 1.9.10 or later)
+that must match the whole argument string, and `""` means no arguments. A `*`
+wildcard would match spaces and slashes too and so admit extra options
+(`smartctl -H /dev/sda -s off`); do not add one. The job runs neither
+`snap set` (step 4 above does, as root) nor `smartctl -A`, which is there for
+by-hand attribute dumps: use the short device name, `/dev/disk/by-id/...` does
+not match. What stays open to `asiri`: vacuuming the journal to any single size,
+and `-H` / `-A` on any `/dev/<name>`.
+
+Disabled snap revisions are removed by the root-owned
+[`snap-prune-disabled`](snap-prune-disabled), which finds them itself.
+`snap remove` is not granted: with `--revision=<n>` it removes the whole snap
+when that is its only revision, so no argument pattern would protect the
+installed snaps.
+
+**The wildcards were replaced 2026-12 (#504):** ops-self-update only refreshes
+the root-owned snapshot once the change is on main; it does not install the
+grant or the helper. Until someone runs
+`sudo -n /usr/local/sbin/archon-host-install`, the old wildcard grant stays in
+force and every weekly run fails its snap step (`sudo -n refused`, step `snap`
+failed, ntfy).
 
 **The smartctl `-d` shapes were added 2026-10 (#176):** the external USB NAS
 disk sits behind a bridge smartctl does not recognise ("Unknown USB bridge",
@@ -501,7 +514,7 @@ sudo rm /etc/sudoers.d/archon-cron
 That is the whole grant; the next weekly run then fails loud (`sudo -n refused`)
 and ntfys. The other pieces are plain config: delete
 `/etc/systemd/journald.conf.d/50-cap.conf`, `/etc/apt/apt.conf.d/52-archon-updates`,
-`/usr/local/bin/smartd-ntfy`, or `apt-get purge smartmontools`, as needed.
+`/usr/local/bin/smartd-ntfy`, `/usr/local/sbin/snap-prune-disabled`, or `apt-get purge smartmontools`, as needed.
 The safe reboot: `systemctl disable --now safe-reboot.timer && systemctl disable safe-reboot-restore.service`
 (then nothing reboots by itself: set `Automatic-Reboot "true"` in `52-archon-updates` if you
 want the old behaviour back). oomd / sysctl: delete
@@ -523,7 +536,7 @@ The NodeSource change is a one-way version bump; the pre-change file is kept as
 ```
 bunx bats ops/cron/tests/host-install.bats ops/cron/tests/system-maintenance.bats ops/cron/tests/pipeline-health-system-maintenance.bats ops/cron/tests/safe-reboot.bats ops/cron/tests/host-watchdog.bats
 systemd-analyze verify ops/host/tmp-on-nvme/tmp.mount ops/host/watchdog/itco-wdt.service
-shellcheck ops/host/install.sh ops/host/smartd-ntfy ops/host/safe-reboot/safe-reboot ops/host/watchdog/verify-host.sh ops/cron/system-maintenance.sh
+shellcheck ops/host/install.sh ops/host/smartd-ntfy ops/host/snap-prune-disabled ops/host/safe-reboot/safe-reboot ops/host/watchdog/verify-host.sh ops/cron/system-maintenance.sh
 visudo -c -f ops/host/sudoers-archon-cron
 ```
 

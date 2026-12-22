@@ -1007,7 +1007,8 @@ does not parse) and the account used in `~/.archon/sweep-state/last-sweep`, whic
 host upkeep as `asiri` through `sudo -n` and the fixed sudoers shapes in
 `ops/host/sudoers-archon-cron`: apt update/full-upgrade/autoremove (upgradable count
 logged before and after; packages still kept back are named in the log and in
-`last_run_kept_back=` of the status file), disabled snap revisions removed, `journalctl
+`last_run_kept_back=` of the status file), disabled snap revisions removed
+(`/usr/local/sbin/snap-prune-disabled`), `journalctl
 --vacuum-size=500M`, `smartctl -H` on every disk (ntfy on anything not PASSED; a disk
 behind a USB bridge plain `-H` does not recognise is retried with the USB `-d` types, or
 only the one `SYSTEM_MAINT_SMART_DEVTYPE` pins, and if none can query it is logged as

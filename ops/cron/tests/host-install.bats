@@ -61,6 +61,12 @@ STUB
 
 teardown() { rm -rf "$T"; }
 
+@test "the maintenance sudoers drop-in parses (real visudo)" {
+    [ -x /usr/sbin/visudo ] || skip "visudo not installed"   # by full path: setup stubs the one on PATH
+    run /usr/sbin/visudo -c -f "$HOST_DIR/sudoers-archon-cron"
+    [ "$status" -eq 0 ]
+}
+
 @test "baseline visudo -c fails: nothing installed, visudo output shown, offending file named" {
     echo "asiri ALL=(root) NOPASSWD: /usr/bin/true" > "$T/sudoers.d/gc-resize"
     chmod 0644 "$T/sudoers.d/gc-resize"
