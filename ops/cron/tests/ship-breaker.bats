@@ -202,9 +202,9 @@ run_row() {
     run_row failed 10 '{"error":"the factory token could not push for someone@example.com; password: hunter2"}'
     run ship_breaker_check testproj 5
     [ "$status" -eq 0 ]
-    ! grep -qE -- 'ghp_|github_pat_|sekrit|abcdefghijklmnopqrstu|hunter2|x-access-token|someone@' "$GH_ARGV"
     grep -q -- "https://\[redacted\]@github.com/a/b failed" "$GH_ARGV"
     grep -q -- "the factory token could not push for \[redacted\]; password: \[redacted\]" "$GH_ARGV"
+    ! grep -qE -- 'ghp_|github_pat_|sekrit|abcdefghijklmnopqrstu|hunter2|x-access-token|someone@' "$GH_ARGV"
 }
 
 @test "every secret shape the diagnosis can quote is redacted" {
