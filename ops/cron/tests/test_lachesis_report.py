@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -70,6 +72,25 @@ class FuelTest(unittest.TestCase):
         )
 
 
+class FuelActionsTest(unittest.TestCase):
+    def test_a_stale_episode_is_escalated_once_and_rearmed_by_a_current_reading(self) -> None:
+        first = lr.fuel_actions("main", None, escalated=False, hours=2, why="x")
+        self.assertIsNone(first.report)
+        self.assertIn("main", first.escalate)
+        self.assertIn("Probe: x", first.escalate)
+        # Only a delivered alert marks the episode, so an undelivered one is retried.
+        self.assertFalse(first.escalated)
+
+        self.assertEqual(
+            lr.fuel_actions("main", None, escalated=True, hours=2, why="x"), lr.FuelAction(escalated=True)
+        )
+
+        self.assertEqual(
+            lr.fuel_actions("main", {"weekly_used_percent": 40}, escalated=True, hours=2, why="x"),
+            lr.FuelAction(report={"account": "main", "weekly_used_percent": 40}),
+        )
+
+
 class FuelRefreshTest(unittest.TestCase):
     """report_fuel_sources: probe a reading older than the refresh threshold, escalate
     an account still stale after that once per episode."""
@@ -88,15 +109,15 @@ class FuelRefreshTest(unittest.TestCase):
     def _write(self, age: timedelta) -> None:
         _record(self.dir, "plan-usage.json", (NOW - age).isoformat(), 40, self.WEEK_END)
 
-    def probe(self, account: str) -> tuple[bool, str]:
+    def probe(self, account: str) -> str:
         self.probed.append(account)
         if self.probe_writes:
             self._write(timedelta(0))
-            return True, ""
-        return False, "x"
+            return ""
+        return "x"
 
-    def alert(self, title: str, message: str) -> bool:
-        self.alerts.append((title, message))
+    def alert(self, account: str, message: str) -> bool:
+        self.alerts.append((account, message))
         return self.alert_delivers
 
     def call(self, tool: str, arguments: dict) -> bool:
@@ -107,20 +128,17 @@ class FuelRefreshTest(unittest.TestCase):
         self,
         escalated: list[str],
         account: str = "factory",
-        dry_run: bool = False,
         may_probe: frozenset[str] = frozenset({"factory", "main"}),
+        effects: lr.FuelEffects | None = None,
     ) -> list[str]:
         return lr.report_fuel_sources(
             {account: [self.path]},
             NOW,
-            max_age=timedelta(hours=2),
-            refresh=timedelta(minutes=25),
-            call=self.call,
-            escalated=escalated,
-            dry_run=dry_run,
-            may_probe=set(may_probe),
-            probe=self.probe,
-            alert=self.alert,
+            lr.FuelPolicy(
+                max_age=timedelta(hours=2), refresh=timedelta(minutes=25), may_probe=set(may_probe)
+            ),
+            escalated,
+            effects or self,
         )
 
     def test_a_reading_past_the_refresh_threshold_is_probed_and_still_reported(self) -> None:
@@ -186,10 +204,37 @@ class FuelRefreshTest(unittest.TestCase):
         self.assertEqual(lr.probeable_accounts({"ARCHON_MAIN_ACCOUNT": "off"}), {"factory"})
         self.assertEqual(lr.probeable_accounts({"ARCHON_MAIN_ACCOUNT": "on"}), {"factory", "main"})
 
-    def test_dry_run_neither_probes_nor_alerts(self) -> None:
-        self.assertEqual(self.run_once([], dry_run=True), [])
-        self.assertEqual(self.probed, [])
-        self.assertEqual(self.alerts, [])
+    def test_dry_run_says_what_it_would_do_and_does_not_mark_the_episode(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_once([], effects=lr.DryRunEffects()), [])
+            self._write(timedelta(minutes=5))
+            self.run_once([], effects=lr.DryRunEffects())
+        self.assertIn("would probe factory\n", out.getvalue())
+        self.assertIn("would escalate factory: ", out.getvalue())
+        self.assertIn("would call report_fuel {", out.getvalue())
+
+
+class LiveEffectsTest(unittest.TestCase):
+    """What the live adapter passes on from the probe, ntfy and Lachesis."""
+
+    def test_a_failed_probes_reason_reaches_the_caller(self) -> None:
+        with mock.patch.object(lr, "probe_fuel", return_value=(False, "run the installer")):
+            self.assertEqual(lr.LiveEffects(mock.Mock()).probe("main"), "run the installer")
+
+    def test_an_alert_names_the_account_and_says_whether_it_was_delivered(self) -> None:
+        for delivered in (True, False):
+            with mock.patch.object(lr, "notify", return_value=delivered) as notify:
+                self.assertIs(lr.LiveEffects(mock.Mock()).alert("main", "stale"), delivered)
+            title, message = notify.call_args.args
+            self.assertIn("main", title)
+            self.assertEqual(message, "stale")
+
+    def test_a_call_says_whether_lachesis_accepted_it(self) -> None:
+        for accepted in (True, False):
+            lachesis = mock.Mock()
+            lachesis.call.return_value = (accepted, "text")
+            self.assertIs(lr.LiveEffects(lachesis).call("report_usage", {}), accepted)
 
 
 class ProbeFuelTest(unittest.TestCase):
