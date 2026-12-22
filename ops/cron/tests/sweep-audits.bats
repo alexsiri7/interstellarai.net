@@ -699,12 +699,16 @@ EOF
         '{"repo":"alexsiri7/../../reli","kind":"tests","capability":null,"model":"claude"}' \
         '{"repo":"alexsiri7/reli?per_page=1","kind":"tests","capability":null,"model":"claude"}' \
         '{"repo":"reli","kind":"tests","capability":null,"model":"claude"}' \
-        fallback; do
+        '{"repo":"alexsiri7/reli","capability":"../x"}' \
+        '{"repo":"alexsiri7/reli?per_page=1","capability":null}'; do
         rm -f "$HOME/lachesis-calls" "$HOME/.archon/sweep-state/last-sweep"
-        if [ "$audit" = fallback ]; then
-            offer '{"repo":"alexsiri7/reli","kind":"north-star","capability":null,"model":"claude"}'
-            echo '{"model":"claude","repos":[{"repo":"alexsiri7/reli","open_audit":null,"audits":[
-              {"kind":"tests","due":true,"capability":"../x","last_run":null}]}]}' > "$TEST_TMP/history.json"
+        if [ "$(jq 'has("kind")' <<<"$audit")" = false ]; then
+            # A due fallback candidate carrying the malformed value, behind a
+            # well-formed offer of a kind no workflow runs.
+            offer '{"repo":"alexsiri7/filmduel","kind":"north-star","capability":null,"model":"claude"}'
+            jq -n --argjson a "$audit" '{model: "claude", repos: [{repo: $a.repo, open_audit: null,
+              audits: [{kind: "tests", due: true, capability: $a.capability, last_run: null}]}]}' \
+              > "$TEST_TMP/history.json"
         else
             offer "$audit"
         fi
