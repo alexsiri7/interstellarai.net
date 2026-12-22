@@ -42,6 +42,8 @@ STUB
     LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../lib" && pwd)"
     # shellcheck source=../lib/ship-breaker.sh
     source "$LIB/ship-breaker.sh"
+    # shellcheck source=../lib/markdown.sh
+    source "$LIB/markdown.sh"
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
     # shellcheck disable=SC1090
     source <(awk '/^check_host_wide_failures\(\)/{p=1} /^escalate_host_wide_failure\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
@@ -96,6 +98,22 @@ markers() { find "$STATE_DIR" -name 'host-wide-failure-*' | wc -l; }
     run check_host_wide_failures
     [ "$(grep -c '^issue create' "$GH_ARGV")" -eq 1 ]
     [ "$(grep -c '' "$NTFY_LOG")" -eq 1 ]
+}
+
+@test "an error carrying a fence stays inside a longer fence, and a mention in a run line is inert" {
+    # shellcheck disable=SC2016 # backticks are the error's own
+    FORGE_ERR='forge-check: github.com/REPO: ``` broke'
+    fail_at a cb1 11 50
+    fail_at b cb2 22 40
+    fail_at c cb3 '33 cc @bob' 30
+    fail_at d cb1 12 20
+    run check_host_wide_failures
+    [ "$status" -eq 0 ]
+    create=$(grep -A 100 '^issue create' "$GH_ARGV")
+    # shellcheck disable=SC2016
+    [[ "$create" == *$'\n````\nforge-check: github.com/<repo>: ``` broke\n````\n'* ]]
+    [[ "$create" == *"- zoomies #33 cc @"$'\xe2\x80\x8d'"bob ("* ]]
+    [[ "$create" != *"@bob"* ]]
 }
 
 @test "a failed issue create leaves no marker and is retried next tick" {

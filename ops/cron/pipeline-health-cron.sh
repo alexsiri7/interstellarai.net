@@ -156,6 +156,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 [ "$MODE" = tick ] && archon_runs_snapshot
 # shellcheck source=lib/ci-skip.sh
 source "$SCRIPT_DIR/lib/ci-skip.sh"
+# shellcheck source=lib/markdown.sh
+source "$SCRIPT_DIR/lib/markdown.sh"
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
 # shellcheck source=lib/main-account.sh
@@ -3156,12 +3158,13 @@ escalate_failure_signature() {
     return 0
   fi
 
-  local mtime project f when list="" n=0 first=""
+  local mtime project f span when list="" n=0 first=""
   while read -r mtime project f; do
     [ -n "$f" ] && [ "$mtime" -gt "$closed_at" ] || continue
-    [[ "$thread" == *"\`$f\`"* ]] && continue
+    span=$(md_span "$f")
+    [[ "$thread" == *"$span"* ]] && continue
     when=$(date -u -d "@$mtime" '+%Y-%m-%d %H:%M UTC')
-    list+="- $project: \`$f\` ($when)"$'\n'
+    list+="- $project: $span ($when)"$'\n'
     n=$((n + 1))
     [ -n "$first" ] || first=$when
   done < <(printf '%s' "$failed_runs" | sort -n)
@@ -3188,12 +3191,10 @@ Added by \`pipeline-health-cron.sh\` (\`check_failure_signatures\`).
   local body url
   body="## Factory gap — $n runs failed with the same error
 
-**Failing node**: \`$node\`
+**Failing node**: $(md_span "$node")
 **First seen**: $first
 
-\`\`\`
-'$node': $error
-\`\`\`
+$(md_fence "'$node': $error")
 
 Runs, oldest first:
 
@@ -3235,7 +3236,7 @@ check_host_wide_failures() {
     key=$(printf '%s\t%s' "$node" "$err" | sha256sum | cut -c1-16)
     nodes[$key]="$node"
     errs[$key]="$err"
-    runs[$key]+="- $project #$issue ($started UTC)"$'\n'
+    runs[$key]+="- $project #$(md_inert "$issue") ($started UTC)"$'\n'
     repos[$key]+="$project"$'\n'
   done <<<"$rows"
   for key in "${!runs[@]}"; do
@@ -3254,22 +3255,22 @@ check_host_wide_failures() {
 
 # escalate_host_wide_failure <key> <node> <error> <repo count> <run lines>
 escalate_host_wide_failure() {
-  local key="$1" node="$2" err="$3" nrepos="$4" runs="$5" url body
+  local key="$1" node="$2" err="$3" nrepos="$4" runs="$5" url body node_span fence
   err=$(printf '%s\n' "$err" | ship_breaker_redact)
   log "host-wide: $node fails in $nrepos repo(s): ${err:0:160}"
   gh label create --repo "$SYSTEM_MAINT_REPO" manual-review \
     --color B60205 \
     --description "Factory escalation — needs human attention" \
     --force >/dev/null 2>&1 || true
+  node_span=$(md_span "$node")
+  fence=$(md_fence "$err")
   body=$(cat <<EOF
 ## Host-wide failure — archon-ship runs in several repos fail the same way
 
-**Node**: \`$node\`
+**Node**: $node_span
 **Error** (the repo's name replaced by \`<repo>\`):
 
-\`\`\`
-$err
-\`\`\`
+$fence
 
 **Runs** (oldest first):
 

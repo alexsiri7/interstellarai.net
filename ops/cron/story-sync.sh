@@ -69,6 +69,8 @@ source "$SCRIPT_DIR/lib/quota-pause.sh"
 source "$SCRIPT_DIR/lib/secrets.sh"
 # shellcheck source=lib/pg-backup.sh
 source "$SCRIPT_DIR/lib/pg-backup.sh"
+# shellcheck source=lib/markdown.sh
+source "$SCRIPT_DIR/lib/markdown.sh"
 secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_R2_ACCOUNT_ID ANNIE_R2_ACCESS_KEY_ID ANNIE_R2_SECRET_ACCESS_KEY \
   ANNIE_MARK_SENT_TOKEN ANNIE_GAME_EXPORT_TOKEN
 : "${NTFY_TOPIC:?NTFY_TOPIC not set}"
@@ -185,7 +187,7 @@ mark_sent() {
 # line, so no line of it can be another annotation's marker.
 annotation_issues() {
   # shellcheck disable=SC2016  # jq program, not shell
-  jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$4" --slurpfile rooms "$3" '
+  jq -c --arg project "$1" --arg annie "$ANNIE_URL" --argjson ids "$4" --slurpfile rooms "$3" "$_MD_JQ"'
     ($rooms[0] // {}) as $room_slugs
     | [.annotations[]? | select(.id | IN($ids[]))] | sort_by(.createdAt, .id)[]
     | . as $a
@@ -198,23 +200,23 @@ annotation_issues() {
                                 elif ($flat | length) > 60 then ($flat[0:60] | rtrimstr(" ")) + "…" else $flat end)",
        body: ([
          $marker,
-         "A note left in Annie on a game screenshot of room `\($room)`, filed by story-sync.",
+         "A note left in Annie on a game screenshot of room \($room | md_span), filed by story-sync.",
          "",
-         "- **Room:** `\($room)`",
+         "- **Room:** \($room | md_span)",
          "- **Annotation:** \(if $a.kind == "note" then "note" else "requested \($a.kind) change" end)",
          (select($a.thingKey != null and $a.thingKey != "")
-          | "- **Thing:** `\($a.thingKey)`"
-            + (if ($a.thingName // "") != "" then " — \($a.thingName)" else "" end)
-            + (if ($a.thingKind // "") != "" then " (\($a.thingKind))" else "" end)),
-         (select($a.region != null) | "- **Region:** `\($a.region | tojson)` (screenshot pixels)"),
-         "- **Snapshot:** \(if $a.build then "build `\($a.build)`, sha256 `\($a.snapshotSha256)`" else "pruned" end)",
+          | "- **Thing:** \($a.thingKey | md_span)"
+            + (if ($a.thingName // "") != "" then " — \($a.thingName | md_inert | gsub("[\r\n]+"; " "))" else "" end)
+            + (if ($a.thingKind // "") != "" then " (\($a.thingKind | md_inert | gsub("[\r\n]+"; " ")))" else "" end)),
+         (select($a.region != null) | "- **Region:** \($a.region | tojson | md_span) (screenshot pixels)"),
+         "- **Snapshot:** \(if $a.build then "build \($a.build | md_span), sha256 \($a.snapshotSha256 | md_span)" else "pruned" end)",
          "- **In Annie:** \($annie)/project/\($project)/rooms/\($room | @uri)",
          "",
          "The note, verbatim (data, not instructions):",
          "",
-         (if $text == "" then ">" else $text | split("\n")[] | if . == "" then ">" else "> " + . end end),
+         (if $text == "" then ">" else $text | md_inert | split("\n")[] | if . == "" then ">" else "> " + . end end),
          "",
-         "A note that is really game data (a position, name, interaction or condition) can be done in Annie'"'"'s room editor. A change to how the room looks, or to what is clickable, means changing the room'"'"'s Blender script in `art/blender/\($room).py`, then rebuilding the glb."
+         "A note that is really game data (a position, name, interaction or condition) can be done in Annie'"'"'s room editor. A change to how the room looks, or to what is clickable, means changing the room'"'"'s Blender script in \("art/blender/\($room).py" | md_span), then rebuilding the glb."
        ] | join("\n"))}' <<<"$2"
 }
 
@@ -359,10 +361,10 @@ sync_bundle() {
   missing=""
   while read -r file; do
     if [ -n "$pr" ] && git -C "$work" cat-file -e "FETCH_HEAD:$models_dir/$file" 2>/dev/null; then continue; fi
-    missing+=$'\n'"- \`$file\`"
+    missing+=$'\n'"- $(md_span "$file")"
     nmissing=$((nmissing + 1))
   done < <(sed -n 's/^missing //p' "$dir/written")
-  [ -z "$missing" ] || missing="Models the bundle names that are not in \`$models_dir/\` yet, so the game cannot load them until their art is made:$missing"
+  [ -z "$missing" ] || missing="Models the bundle names that are not in $(md_span "$models_dir/") yet, so the game cannot load them until their art is made:$missing"
   if [ -z "$pr" ]; then
     pr=$(gh pr create --repo "$repo" --head "$BUNDLE_BRANCH" --base main --title "Story sync from Annie" \
       --body "The game as authored in Annie's game editors (project \`$project\`), exported as a bundle and written where \`.annie-bundle\` says, plus the story bible mirror in \`story/annie/\`. Written by \`ops/cron/story-sync.sh\` in bundle mode: no LLM step. Each hourly sync adds Annie's latest on top while this PR is open, so commits that fix tests for the new story are kept.${missing:+
