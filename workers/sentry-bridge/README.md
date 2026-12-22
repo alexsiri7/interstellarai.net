@@ -76,16 +76,6 @@ Edit `PROJECT_REPO_MAP` in `src/issue.ts` to add a new app. Unknown Sentry
 project slugs are ignored with a `200 {status:"ignored"}` so Sentry does not
 retry forever.
 
-Current map:
-
-- `un-reminder` → `alexsiri7/un-reminder`
-- `cosmic-match` → `alexsiri7/cosmic-match`
-- `word-coach-annie` → `alexsiri7/word-coach-annie`
-- `filmduel` → `alexsiri7/filmduel`
-- `reli` → `alexsiri7/Reli`
-- `kindred` → `alexsiri7/kindred`
-- `interstellarai.net` → `alexsiri7/interstellarai.net`
-
 ## Endpoint
 
 - `POST https://sentry-bridge.alexsiri7.workers.dev/sentry`
