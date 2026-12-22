@@ -54,6 +54,9 @@
 #                                    --tmp-only: just the last (no gh calls, every tick);
 #                                    --cargo-orphans: just the workspace-gone build
 #                                    dirs (no gh calls, every tick)
+#   branch-release <project> <archon/task-*>
+#                                    detach the worktree of the finished run on that
+#                                    branch, so a later run can check the branch out
 #   bun-upgrade                      `bun upgrade` of archon's own bun
 #   claude-update                    `claude update` of archon's own Claude Code, then
 #                                    one opus request; the previous version is put
@@ -736,6 +739,21 @@ verb_worktree_trim() {
     return 0
 }
 
+# The engine keeps the worktree of a run launched with --branch, on its branch.
+# Only that run's own worktree (named after the branch) is detached, never a
+# later run's that has the branch checked out. The owner's side of this is
+# runas_release_branch (ops/cron/lib/run-as.sh), which knows the run is over.
+verb_branch_release() {
+    { [ "$#" -eq 2 ] && is_project "$1" && [[ "$2" =~ ^archon/task-[A-Za-z0-9._-]{1,120}$ ]]; } \
+        || refuse "branch-release <project> <archon/task-*>"
+    local repo="$REPOS_DIR/$1" wt
+    [ -d "$repo/.git" ] || return 0
+    wt=$(sub_in "$repo" git for-each-ref --format='%(worktreepath)' "refs/heads/$2")
+    case "$wt" in
+        */worktrees/"$2") sub_in "$wt" git switch -q --detach && echo "released $2 from $wt" ;;
+    esac
+}
+
 # trim_cargo_build_dirs <dry 0|1> <closed> <all|orphans> — Cargo build dirs
 # ($ARCHON_HOME_DIR/.cargo/config.toml, written by install.sh step 5:
 # build-dir = .cache/cargo-build/{workspace-path-hash}, laid out <2 hex>/<rest
@@ -1002,6 +1020,7 @@ case "$verb" in
     fuel-probe)           verb_fuel_probe "$@" ;;
     gh-probe)             verb_gh_probe "$@" ;;
     worktree-trim)        verb_worktree_trim "$@" ;;
+    branch-release)       verb_branch_release "$@" ;;
     bun-upgrade)          [ "$#" -eq 0 ] || refuse "bun-upgrade takes no arguments"
                           run_in "$ARCHON_HOME_DIR" bun upgrade ;;
     claude-update)        verb_claude_update "$@" ;;

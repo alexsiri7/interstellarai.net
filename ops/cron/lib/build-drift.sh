@@ -422,7 +422,6 @@ EOF
     local logf
     logf="$repo_dir/.archon-logs/health-ci-drift-${run_sha:0:8}-issue-${issue_num}-$(date +%Y%m%d-%H%M%S).log"
     fire_ship_and_settle "$project" "$issue_num" "$repo_dir" "$logf"
-    log "$project: archon fired for issue #$issue_num (log $logf)"
   fi
   return 0
 }

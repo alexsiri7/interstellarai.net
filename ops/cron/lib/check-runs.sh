@@ -43,3 +43,17 @@ failed_check_names() {
              | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"))
     | (.name // .context // "")' 2>/dev/null
 }
+
+# checks_but_scope <view-json> — every check other than unsafe-change (or the
+# legacy safe-change), which failed by definition on a PR that gate holds:
+# green (success, neutral or skipped), failed, pending, or none. Only a green
+# one can be reviewed by held-pr-review.sh, so pr-maintenance holds no other.
+checks_but_scope() {
+  printf '%s' "$1" | jq -r '
+    [.statusCheckRollup[]? | select((.name // .context // "") | IN("unsafe-change", "safe-change") | not)
+     | ((.conclusion // .state // "") | ascii_upcase)]
+    | if length == 0 then "none"
+      elif all(IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "green"
+      elif any(IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")) then "failed"
+      else "pending" end' 2>/dev/null
+}

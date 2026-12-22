@@ -245,21 +245,20 @@ To see what screening would decide, without writing to GitHub: `ops/cron/screen-
 
 - A *factory PR* is one whose head is `archon/*`, or whose author is in `TRUSTED_AUTHORS` but is not the owner. Its run writes the PR's text, so its source issue is read from the owner's record instead. Before `issue-pickup-cron.sh` or `pipeline-health-cron.sh` starts a ship run, it picks the run's branch (`archon/task-archon-ship-<uuid>`, passed as `--branch`) and appends time, issue and branch to `~/.archon/state/launches/<project>` (`TRUST_LAUNCH_DIR`). A launch that cannot be recorded does not start. The PR's source is the issue of the newest launch in that project when GitHub says the PR was created, and only if the PR's head is that launch's branch.
 - The issues a PR links (`closingIssuesReferences`, `closes/fixes/resolves #N` in its body) are judged too. On a factory PR they can only add an issue, never replace the recorded one.
-- On a factory PR the issue's label events count, not only its current labels: an `archon:approved` approves only when the owner added it, and a removed `archon:auto-approved` still counts as screened.
-- A factory PR with no matching launch has an unknown source and is held (`needs-owner-review`), so `held-pr-review.sh` reviews it. That covers ship runs started by hand, other workflows' PRs, PRs from before this rule, and a PR opened after a newer launch started in the same project.
+- On a factory PR the issue's label events decide, not its current labels: an `archon:approved` approves only when the owner added it, and a removed `archon:auto-approved` still counts as screened.
+- A factory PR with no matching launch has an unknown source and is held (`needs-owner-review`), so `held-pr-review.sh` reviews it. While a check other than `unsafe-change` is red it is not labelled, so `pr-maintenance` and `pipeline-health` still repair it. That covers ship runs started by hand, other workflows' PRs, PRs from before this rule, and a PR opened after a newer launch started in the same project.
 - Any other PR (the owner's, Dependabot's) is judged on its links and their current labels alone.
 
 Then, for a PR with a screened source issue:
 
-
 - Check pending: the PR waits.
-- Check passed, but its newest run started before a screened source issue's `archon:auto-approved` or `archon:approved` label last changed: the check read the issue's labels when it ran, so it judged other labels (a "not applicable" from before screening, or a pass from before the owner's approval was taken off). `pr-maintenance` re-runs it (`gh run rerun`) and the PR waits. If it cannot be re-run, the issue's label history cannot be read, or the re-run has not started by the next tick, the PR is held as for a failed check (#461).
+- Check passed, but its newest run started before a screened source issue's `archon:auto-approved` or `archon:approved` label last changed: the check read the issue's labels when it ran, so it judged other labels (a "not applicable" from before screening, or a pass from before the owner's approval was taken off). On a factory PR the PR's own `archon:source-vetted` label (below) counts the same way, and no pass counts while the PR still carries it. `pr-maintenance` re-runs it (`gh run rerun`) and the PR waits. If it cannot be re-run, a label history cannot be read, or the re-run has not started by the next tick, the PR is held as for a failed check (#461).
 - Check failed, or the repo has no `.github/unsafe-change.yml` (`UNSAFE_CHANGE_POLICY`): the PR gets `needs-owner-review`. From then on the PR is treated like `hold`: `pr-maintenance` leaves it alone in every phase, `pr-review` does not review it, and `pipeline-health` does not start archon-assist on its CI. The `unsafe-change` check (and the legacy `safe-change` name) never counts as red CI for that retry. Every step of this decision fails closed, and a rollup with several entries named `unsafe-change` passes only if all of them pass.
 - A held PR goes to `held-pr-review.sh` (below), not to the owner (#267). Its review either hands the PR back to the factory (approved: `pr-maintenance` merges it pinned to the reviewed head, without the scope check; blocked: a review report Phase 2 corrects, and the corrected head is held and reviewed again), or keeps it for the owner's queue when it weakens the factory's own checks or grants access.
 
 **What a project's `check.py` should read.** A check that decides for itself whether a PR is in scope must not decide it from the PR's links either. Each tick, before it merges anything, `pr-maintenance-cron.sh` puts `archon:source-vetted` (`TRUST_SOURCE_VETTED_LABEL`) on every factory PR, drafts and held ones included, whose source issues all need no check, and takes it off any other. The label and the merge gate use the same `pr_screened_issues`.
 
-- A factory PR, for `check.py`, is one with an `archon/*` head, or one opened by `alex-siri-ltd-factory[bot]` or `alexsiri7-factory`.
+- A factory PR, for `check.py`, is one with an `archon/*` head, or one opened by `alex-siri-ltd-factory[bot]` or `alexsiri7-factory`. Those two are the default `TRUSTED_AUTHORS` without the owner: a login added there, or in `~/.config/archon-cron/trust.env`, must be added to each `check.py` too.
 - Run the denylist on it unless it carries `archon:source-vetted` **and** the newest `labeled`/`unlabeled` event for that label is a `labeled` by `alexsiri7`. The factory can add labels too, so the label alone proves nothing. No label means "run the denylist", never "not applicable".
 - Trigger the workflow on `labeled` and `unlabeled` as well: the label arrives with a later `pr-maintenance` tick (every 15 minutes).
 - Judge every other PR as before.
@@ -498,7 +497,7 @@ everything, one section.
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
-| `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
+| `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
@@ -708,7 +707,11 @@ whose checks have failed on one head for 24h and holds the PR, fires
 `archon-pr-maintenance` on one dirty/behind PR per project. It merges a PR built from an
 issue only screening vetted once the repo's `unsafe-change` check passed, holds a factory
 PR whose source issue is unknown, and keeps the `archon:source-vetted` label on the
-factory PRs that need no such check (#462, see "Trust model"). A CLEAN PR it does not merge
+factory PRs that need no such check (#462, see "Trust model"). Each tick it also detaches
+the worktree of every completed ship run whose PR is open (`runas_release_branch`; in
+`archon` mode `archon-as-archon branch-release`): the engine keeps the worktree of a run
+launched with `--branch`, and git lets no other worktree check that branch out. A
+running, paused or failed run keeps its branch. A CLEAN PR it does not merge
 (an `ops/` PR held for the owner) whose latest trusted review report (`<!--
 archon-review-report -->`) on its current head says `ready: false`, `action: correct`
 gets an `archon-assist` correction run instead, at most once per head SHA
@@ -1256,7 +1259,9 @@ parked run, `review_pr_merged` (only a readable `MERGED` state counts) over
 `checks_green` / `failed_check_names` over `gh pr view --json statusCheckRollup`:
 groups runs by workflow and check name and judges each by its newest run only, so
 a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
-for the check (#414)
+for the check (#414). `checks_but_scope` is how the checks other than `unsafe-change`
+stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one that is
+not CLEAN, only when they are green
 
 ### `lib/secrets.sh`
 

@@ -590,6 +590,22 @@ stub_gh_issues() {
     assert_settle_parks_filed_body
 }
 
+@test "check_main_ci starts no run, and says so, when its launch cannot be recorded" {
+    setup_main_ci_env
+    : > "$STATE_DIR/not-a-dir"
+    TRUST_LAUNCH_DIR="$STATE_DIR/not-a-dir"
+    log() { echo "$*" >> "$STATE_DIR/log"; }
+    RUNS_FIXTURE='[{"databaseId":1,"conclusion":"failure","headSha":"aaa","workflowName":"CI"}]'
+    stub_gh_for_main_ci
+
+    check_main_ci "test-project"
+
+    [ -f "$ISSUE_SENTINEL" ]
+    [ ! -e "$STATE_DIR/nohup-argv" ]
+    run grep -c 'archon fired' "$STATE_DIR/log"
+    [ "$output" = 0 ]
+}
+
 @test "check_main_ci sees a red CI masked by a later green Release at the same SHA" {
     setup_main_ci_env
     # Newest-run-wins (the old --limit 1) would read "success" here.
