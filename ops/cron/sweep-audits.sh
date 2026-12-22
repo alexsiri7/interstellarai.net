@@ -131,7 +131,16 @@ audit_spec() {
 
 # audit_key <repo> <kind> <capability> — the audit's file name in $HOLD_DIR and
 # $STREAK_DIR.
-audit_key() { echo "${1//\//_}-$2${3:+-${3//\//_}}"; }
+audit_key() { echo "${1//\//_}-$2${3:+-$3}"; }
+
+# audit_shaped <repo> <capability> — the repo is one owner/name and the
+# capability empty or one specs/ directory name. Lachesis's repo and capability
+# go into GitHub API paths, clone paths, file names and the audit's prompt, so
+# an answer of any other shape is unreadable.
+audit_shaped() {
+  local segment='[A-Za-z0-9_-][A-Za-z0-9._-]*'
+  [[ "$1" =~ ^$segment/$segment$ ]] && [[ -z "$2" || "$2" =~ ^$segment$ ]]
+}
 audit_held() { [ -f "$HOLD_DIR/$(audit_key "$@")" ]; }
 
 # audit_listed <owner/repo> — the repo is one of the factory's projects
@@ -196,6 +205,10 @@ choose_audit() {
   repo=$(jq -r '.audit.repo' <<<"$offer")
   kind=$(jq -r '.audit.kind // ""' <<<"$offer")
   capability=$(jq -r '.audit.capability // ""' <<<"$offer")
+  if ! audit_shaped "$repo" "$capability"; then
+    log "Lachesis next_issue offers an audit of repo '$repo', capability '$capability' — not an owner/name and a specs/ directory name" >&2
+    return 2
+  fi
   if ! audit_spec "$kind"; then
     log "Lachesis offers a $kind audit, which no workflow here runs — falling back to the oldest due one that does" >&2
   elif ! audit_listed "$repo"; then
@@ -222,6 +235,11 @@ choose_audit() {
     return 2
   fi
   while IFS= read -r candidate; do
+    if [ -n "$candidate" ] && ! audit_shaped "$(jq -r .repo <<<"$candidate")" \
+        "$(jq -r '.capability // ""' <<<"$candidate")"; then
+      log "Lachesis read_audit_history names a due audit not of an owner/name repo and a specs/ directory capability: $candidate" >&2
+      return 2
+    fi
     if [ -n "$candidate" ] && audit_spec "$(jq -r .kind <<<"$candidate")" \
         && audit_listed "$(jq -r .repo <<<"$candidate")" \
         && ! audit_held "$(jq -r .repo <<<"$candidate")" "$(jq -r .kind <<<"$candidate")" \
