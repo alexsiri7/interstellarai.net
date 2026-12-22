@@ -22,7 +22,7 @@
 #     tool-less review over what it observed is final. A fact it could not
 #     check, or one only the second review named, is "not verified on the
 #     host" in the hold reason, or in the decision note when it merges. What
-#     the checks printed is withheld from every comment and weekly-question
+#     the checks printed is withheld from every comment and owner's-queue
 #     entry, and the review is told never to quote it.
 #       merge    squash-merge pinned to the reviewed head, then
 #                ops-self-update.sh --approve-reviewed <merge commit> makes
