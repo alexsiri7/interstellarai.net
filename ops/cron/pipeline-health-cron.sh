@@ -2513,8 +2513,8 @@ check_deadlines() {
   for project in "${REPOS[@]}"; do
     if json=$(gh issue list --repo "alexsiri7/$project" --state open --label needs-author --limit 100 \
           --json number,labels,createdAt,author,title,body 2>/dev/null); then
-      # The owner's weekly question (lib/owner-digest.sh) is asked once a week;
-      # a needs-author deadline would re-ntfy it every 24h.
+      # An owner-digest issue lists what waits for the owner (lib/owner-digest.sh
+      # filed one a week before ops-approve.sh); it needs no daily ntfy.
       while IFS=$'\t' read -r num title; do
         [ -n "$num" ] || continue
         deadline_mark needs-author "$project" "$num" - "" "waiting on its author: $title"

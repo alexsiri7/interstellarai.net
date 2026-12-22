@@ -268,7 +268,7 @@ Removing it entirely:
      is added to `DAILY_RELEASE_OPT_OUT`.
   2. Add the repo to the PAT (GitHub → the token → Edit). Not needed with an all-repositories token.
   3. Clone it where the owner's crons work: `git clone https://github.com/alexsiri7/<repo> /mnt/ext-fast/<repo>`. No cron does this; until it exists every cron skips the project and pipeline-health ntfys `No checkout: <repo>`.
-  4. Once the change is on main, ops-self-update fast-forwards to it (by itself for your own pull request, otherwise after `ops/cron/ops-self-update.sh --approve`) and then runs `sudo -n /usr/local/sbin/archon-ops-promote` and `sudo -n /usr/local/sbin/archon-user-install` itself, which rewrites `/etc/archon-user/projects`, the list the wrapper accepts, from the promoted snapshot. Nothing to type.
+  4. Once the change is on main, ops-self-update fast-forwards to it (after `ops/cron/ops-approve.sh`) and then runs `sudo -n /usr/local/sbin/archon-ops-promote` and `sudo -n /usr/local/sbin/archon-user-install` itself, which rewrites `/etc/archon-user/projects`, the list the wrapper accepts, from the promoted snapshot. Nothing to type.
   5. The wrapper clones its own copy for archon on first use.
 - **Moving a project to another owner** (filmduel to Alex-Siri-ltd, #424).
   1. Install the factory GitHub App on the new owner with the repo selected. Check: `sudo -n -u archon /usr/local/bin/archon-as-archon gh-probe` prints "writable through the factory GitHub App" for it.
@@ -292,7 +292,7 @@ gates apply:
 - `ops/cron/ops-self-update.sh`, the crontab's self-update, fast-forwards the live checkout as before unless the incoming range touches `ops/**`. In that case it holds the update and sends one ntfy per commit. Release it at the console as asiri:
 
   ```bash
-  ops/cron/ops-self-update.sh --approve    # shows the ops/ diff, asks y/N, records the sha, fast-forwards
+  ops/cron/ops-approve.sh    # shows the next change that waits, asks, merges it and makes it live
   ```
 
   After a fast-forward (either way) whose range changes `ops/host/**` or `ops/cron/archon-projects.txt`, it then runs `sudo -n /usr/local/sbin/archon-ops-promote` and, if that succeeded, `sudo -n /usr/local/sbin/archon-user-install` itself (#182). Each result goes to `ops-self-update.log`; a failure sends one ntfy with the command and exit code and leaves the checkout where it is, so run that command by hand. `--dry-run` prints what a tick would do without doing it. It does not restart `archon-serve`; the docker deny (#367, see Decisions) reaches the running server only after `sudo systemctl restart archon-serve.service`.

@@ -199,6 +199,12 @@ deadline_escalate() {
     salvaged=$(deadline_get "$f" salvaged)
     salvaged_at=$(deadline_get "$f" salvaged_at); [[ "$salvaged_at" =~ ^[0-9]+$ ]] || salvaged_at=0
 
+    # Already in the owner's queue: owner_queue_notify asks about it in its turn.
+    if [ "$kind" = ops-merge ] \
+       && [ -e "${OWNER_DIGEST_STATE:-$HOME/.local/state/archon-cron/owner-digest}/pending/$project-$num" ]; then
+      continue
+    fi
+
     if [ $((now - notified)) -ge "$DEADLINE_RENOTIFY_SECONDS" ]; then
       batch+=("$project $kind #$num, $((age / 3600))h: $reason $(_deadline_url "$project" "$kind" "$num")")
       batch_files+=("$f")
@@ -209,9 +215,9 @@ deadline_escalate() {
     case "$kind" in
       untrusted) continue ;;
       ops-merge)
-        if gh pr comment "$num" --repo "$DEADLINE_OWNER/$project" --body "This PR has waited over 24 hours for a human merge: $reason. The factory does not merge ops/ or .github/ changes on its own. Review and merge it, or close it." >/dev/null 2>&1; then
+        if gh pr comment "$num" --repo "$DEADLINE_OWNER/$project" --body "This PR has waited over 24 hours for ops-pr-review.sh, which merges it or leaves it for the owner: $reason. See ops-pr-review.log for why it has not." >/dev/null 2>&1; then
           _deadline_set "$f" salvaged "$sha"
-          log "deadline: $project PR #$num — commented that it needs a human merge"
+          log "deadline: $project PR #$num — commented that it still waits for ops-pr-review"
         else
           log "deadline: $project PR #$num — could not comment, retrying next tick"
         fi

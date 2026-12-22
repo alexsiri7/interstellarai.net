@@ -156,7 +156,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
         case "$f" in .github/*) continue ;; esac   # held-pr-review's own categories, on every repo
         [ "$held" = "$ops" ] || { echo "disagree on $f: held-pr-review $held, ops-pr-review $ops"; false; }
     done
-    for f in ops/cron/pr-maintenance-cron.sh ops/cron/archon-projects.txt ops/cron/lib/archon-shim/archon ops/cron/lib/owner-paths.sh; do
+    for f in ops/cron/ops-approve.sh ops/cron/archon-projects.txt ops/cron/lib/archon-shim/archon ops/cron/lib/owner-paths.sh; do
         files 1 "$f"
         run held_review_owner_hits "$GH/files-1" "$GH/diff-1" interstellarai.net
         [ "$status" -eq 0 ] || { echo "not flagged: $f"; false; }
@@ -208,7 +208,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 1 ]
 }
 
-@test "acceptance (b): a PR that edits workflow permissions waits for the week's single owner question" {
+@test "acceptance (b): a PR that edits workflow permissions waits for the owner, who gets one ntfy about it" {
     held word-coach-annie 1292 "$SHA1" hold
     printf '.github/workflows/deploy.yml\n' > "$GH/files-1292"
     printf 'diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml\n--- a/.github/workflows/deploy.yml\n+++ b/.github/workflows/deploy.yml\n@@ -1 +1,3 @@\n name: deploy\n+permissions:\n+  contents: write\n' > "$GH/diff-1292"
@@ -217,28 +217,19 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 0 ]
     [ "$(calls 'gh pr edit')" -eq 0 ]
     [ "$(calls 'gh pr comment')" -eq 1 ]
-    grep -q "Waiting for the owner's weekly review: .*deploy.yml (workflow permissions, secrets or tokens)" "$T/comments"
+    grep -q "Waiting for the owner: .*deploy.yml (workflow permissions, secrets or tokens)" "$T/comments"
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/word-coach-annie-1292")" = "owner hold" ]
-    # One issue, one question blocking only that issue, one ntfy.
-    [ "$(calls 'gh issue create')" -eq 1 ]
-    grep -q "^gh issue create --repo alexsiri7/interstellarai.net --title Owner review: 1 PRs waiting (2026-W46) --label human-needed --label owner-digest" "$T/argv"
-    grep -q "alexsiri7/word-coach-annie#1292 — Fix the header: it changes what only the owner approves" "$T/issue-901"
-    [ "$(calls 'lachesis ask_question')" -eq 1 ]
-    grep '^lachesis ask_question' "$T/argv" | sed 's/^lachesis ask_question //' | jq -e '.repo == "alexsiri7/interstellarai.net" and .blocks == [901] and .issue == 901'
+    [ "$(calls 'gh issue create')" -eq 0 ]
+    [ "$(calls 'lachesis ask_question')" -eq 0 ]
     [ "$(calls curl)" -eq 1 ]
-    # Same week: nothing more.
+    grep -q "^curl .*Needs your approval.*word-coach-annie#1292.*ops-approve.sh" "$T/argv"
+    # Same week: nothing more. The next week it still waits: one reminder.
     review
-    [ "$(calls 'gh issue create')" -eq 1 ]
-    [ "$(calls 'lachesis ask_question')" -eq 1 ]
     [ "$(calls curl)" -eq 1 ]
     [ "$(calls 'gh pr comment')" -eq 1 ]
-    # Next week: the PR still waits, so a new question lists it again and the old issue closes.
     export OWNER_DIGEST_WEEK=2026-W47
     review
-    [ "$(calls 'gh issue create')" -eq 2 ]
-    grep -q "alexsiri7/word-coach-annie#1292" "$T/issue-902"
-    grep -q "^gh issue close 901 --repo alexsiri7/interstellarai.net --comment Superseded by #902" "$T/argv"
-    [ "$(calls 'lachesis ask_question')" -eq 2 ]
+    [ "$(calls curl)" -eq 2 ]
 }
 
 @test "floor: a PR whose text or linked issue states a merge precondition is the owner's, with no Claude call (#325)" {
@@ -251,7 +242,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     review
     [ "$(calls claude)" -eq 0 ]
     [ "$(calls 'gh pr edit')" -eq 0 ]
-    [ "$(grep -c "Waiting for the owner's weekly review: its text names a precondition only the owner can meet before it merges" "$T/comments")" -eq 2 ]
+    [ "$(grep -c "Waiting for the owner: its text names a precondition only the owner can meet before it merges" "$T/comments")" -eq 2 ]
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/catscape-22")" = "owner hold" ]
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/catscape-23")" = "owner needs-owner-review" ]
 }
@@ -276,21 +267,24 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/catscape-23")" = "owner hold" ]
 }
 
-@test "digest: a PR that closed or moved drops out; a week with none sends nothing and closes the last issue" {
+@test "queue: a second waiting PR sends nothing until the first is gone; a closed one drops out; the old weekly issue is closed once" {
     held catscape 22 "$SHA1" hold
     files 22 .github/CODEOWNERS
+    mkdir -p "$OWNER_DIGEST_STATE"; echo "2026-W45 476" > "$OWNER_DIGEST_STATE/filed"
     export OWNER_DIGEST_WEEK=2026-W46
     review
-    [ "$(calls 'gh issue create')" -eq 1 ]
-    view_set 22 '.state = "MERGED"'
-    echo '[]' > "$GH/list-catscape.json"
-    export OWNER_DIGEST_WEEK=2026-W47
+    [ "$(calls curl)" -eq 1 ]
+    [ "$(calls 'gh issue close 476')" -eq 1 ]
+    held catscape 23 "$SHA2" hold
+    files 23 .github/CODEOWNERS
     review
-    [ "$(calls 'gh issue create')" -eq 1 ]
-    [ "$(calls 'lachesis ask_question')" -eq 1 ]
-    grep -q "^gh issue close 901 --repo alexsiri7/interstellarai.net" "$T/argv"
+    [ "$(calls curl)" -eq 1 ]
+    [ "$(calls 'gh issue close 476')" -eq 1 ]
+    view_set 22 '.state = "MERGED"'
+    review
     [ ! -e "$OWNER_DIGEST_STATE/pending/catscape-22" ]
-    [ ! -e "$HELD_REVIEW_STATE/catscape-22" ]
+    [ "$(calls curl)" -eq 2 ]
+    grep -q "^curl .*catscape#23" "$T/argv"
 }
 
 # ---------------------------------------------------------------- block
@@ -380,7 +374,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     review catscape
     [ "$(calls claude)" -eq 0 ]
     # None of this is a guardrail/access decision, so it is not the owner's:
-    # the label is dropped and nothing is queued for the weekly digest.
+    # the label is dropped and nothing is queued for the owner.
     [ "$(calls 'gh pr comment')" -eq 0 ]
     [ "$(calls 'gh issue create')" -eq 0 ]
     [ "$(calls curl)" -eq 0 ]

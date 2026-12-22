@@ -31,6 +31,9 @@ setup() {
     export OPS_CHECKOUT="$T/live"
     export LACHESIS_CALL_CMD="$T/lachesis"
     export PIPELINE_STATUS="$T/pipeline-status"
+    export OPS_APPROVE="$T/ops-approve"
+    printf '#!/usr/bin/env bash\nprintf "ops-approve %%s\\n" "$*" >> "%s/argv"\necho "https://github.com/alexsiri7/reli/pull/9 — Rotate the key"\n' "$T" > "$OPS_APPROVE"
+    chmod +x "$OPS_APPROVE"
     export NTFY_READ_CMD="$T/ntfy-read"
     export SESSION_MSG="All quiet: 2 landed, no security problem found."
     export SESSION_STATUS="needs_owner=no"
@@ -245,6 +248,14 @@ STUB
     [[ "$output" != *"alexsiri7/reli/issues/12"* ]]
     [[ "$output" != *"alexsiri7/reli/issues/7"* ]]
     [[ "$output" != *"no security finding accepted without asking"* ]]
+}
+
+@test "the snapshot lists what waits for the owner's approval, and never approves" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### what waits for the owner.s approval/,/^### last/p' <<<"$output")
+    [[ "$snap" == *"reli/pull/9 — Rotate the key"* ]]
+    [ "$(grep '^ops-approve' "$T/argv")" = "ops-approve --list" ]
 }
 
 @test "with no NTFY_READ_CMD override, the default path curls ntfy.sh for the last 12h" {

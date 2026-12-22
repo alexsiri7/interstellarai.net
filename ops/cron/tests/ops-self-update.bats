@@ -88,3 +88,14 @@ STUB
     [ "$(git -C "$OPS_CHECKOUT" rev-parse HEAD)" = "$TARGET" ]
     grep -qxF "$TARGET" "$OPS_APPROVED_FILE"
 }
+
+@test "ops-self-update: --approve <sha> releases exactly that commit, unasked, and no other" {
+    run "$SCRIPT" --approve "$LIVE_HEAD" </dev/null
+    [ "$status" -eq 1 ]
+    [ "$(git -C "$OPS_CHECKOUT" rev-parse HEAD)" = "$LIVE_HEAD" ]
+    run "$SCRIPT" --approve nonsense </dev/null
+    [ "$status" -eq 2 ]
+    run "$SCRIPT" --approve "$TARGET" </dev/null
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$OPS_CHECKOUT" rev-parse HEAD)" = "$TARGET" ]
+}
