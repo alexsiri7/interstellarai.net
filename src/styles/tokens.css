@@ -46,8 +46,8 @@
 
   /* -------- TYPE FAMILIES -------- */
   --font-display: 'Instrument Serif', 'Georgia', serif;
-  --font-body:    'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-  --font-mono:    'JetBrains Mono', ui-monospace, SFMono-Regular, 'Menlo', monospace;
+  --font-body:    'Geist Variable', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
+  --font-mono:    'JetBrains Mono Variable', ui-monospace, SFMono-Regular, 'Menlo', monospace;
 
   /* -------- TYPE SCALE -------- */
   /* Display (serif, italic-friendly) */
