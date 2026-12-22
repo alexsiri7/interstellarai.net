@@ -34,6 +34,8 @@ source "$SCRIPT_DIR/lib/ship-verdict.sh"
 source "$SCRIPT_DIR/lib/ship-workflow.sh"
 # shellcheck source=lib/quota-pause.sh
 source "$SCRIPT_DIR/lib/quota-pause.sh"
+# shellcheck source=lib/issue-pickup-log.sh
+source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
 # Checked once per tick: while the Claude account is rate limited no phase
 # below launches archon (label hygiene still runs). See lib/quota-pause.sh.
 QUOTA_HELD=0
@@ -702,7 +704,7 @@ unstick_stale() {
     # newest run log for this issue, pick_and_fire's or pipeline-health's; see
     # lib/settle-ship-outcome.sh.
     local last_log
-    last_log=$(ls -t "$repo_dir"/.archon-logs/cron-issue-"$num"-*.log \
+    last_log=$(ls -t "$repo_dir"/.archon-logs/$(issue_pickup_log_glob "$num") \
       "$repo_dir"/.archon-logs/health-*-issue-"$num"-*.log 2>/dev/null | head -1)
     if [ -n "$last_log" ] && "$SCRIPT_DIR/lib/settle-ship-outcome.sh" "$project" "$num" "$last_log"; then
       SUMMARY_STALE=$((SUMMARY_STALE + 1))
@@ -967,7 +969,7 @@ fire_ship() {
 
   cd "$repo_dir"
   mkdir -p .archon-logs
-  local logf=".archon-logs/cron-issue-$issue-$(date +%Y%m%d-%H%M%S).log"
+  local logf=".archon-logs/$(issue_pickup_log_name "$issue")"
   # The wrapper settles a no-PR verdict on the issue as soon as the run exits
   # (lib/settle-ship-outcome.sh); its own output lands in this cron's log.
   # Only the archon child may look like a live run to the pgrep guards: the

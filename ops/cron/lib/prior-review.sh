@@ -26,19 +26,21 @@ _prior_review_archon_dir() {
 
 # prior_review_stamp <project> <pr> — "<sha> <ready|not-ready> <archon|owner>"
 # from the PR's newest trusted review report (by updated_at: a run rewrites its
-# one comment each round). Only the stamp the publisher writes on the first
-# lines counts, never the report's prose. `archon` is archon-review's own report
+# one comment each round). Only the stamp the publisher writes in the first
+# lines counts, never the report's prose: archon-review's marker is line 1, a
+# block report's is line 3, under its heading (#471). `archon` is archon-review's own report
 # (it alone stamps "Contract:"); `owner` is a block report by ops-pr-review.sh
 # or held-pr-review.sh, which no published artifact holds. Exit 1 without one.
 prior_review_stamp() {
   local rows login type b64 body sha verdict by
   rows=$(gh api --paginate "repos/alexsiri7/$1/issues/$2/comments" \
-    --jq '.[] | select((.body // "") | startswith("<!-- archon-review-report -->")) | [(.updated_at // .created_at // ""), (.user.login // ""), (.user.type // ""), (.body | @base64)] | @tsv' \
+    --jq '.[] | select((.body // "") | split("\n")[:3] | any(startswith("<!-- archon-review-report -->"))) | [(.updated_at // .created_at // ""), (.user.login // ""), (.user.type // ""), (.body | @base64)] | @tsv' \
     2>/dev/null) || return 1
   while IFS=$'\t' read -r _ login type b64; do
     [ -n "$b64" ] || continue
     trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r') || return 1
+    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r' \
+      | sed -n '/^<!-- archon-review-report -->/,$p') || return 1
     sha=$(sed -nE '2s/^Reviewed commit: `([0-9a-f]{40})`$/\1/p' <<<"$body")
     verdict=$(sed -nE '3s/^Verdict: (ready|not ready)$/\1/p' <<<"$body")
     [ -n "$sha" ] && [ -n "$verdict" ] || return 1

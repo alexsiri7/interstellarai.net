@@ -15,9 +15,12 @@
 #      a host snapshot: pipeline-status, the tails of the cron logs, the
 #      archon user's gh auth status, archon run logs of the last 24h, main CI of
 #      every project in archon-projects.txt, Lachesis read_fuel, the reference
-#      crontab lines the live crontab lacks, the security findings settle
-#      accepted without asking in the last 24h, and the requirements-gap
-#      issues the requirements audit closed in the last 24h;
+#      crontab lines the live crontab lacks, the factory's ntfy alerts of the
+#      last 24h (the local copy --collect-alerts keeps, and a live read), the
+#      security findings settle accepted without asking in the last 24h, the
+#      requirements-gap issues waiting for the owner's vetting and the ones the
+#      requirements audit closed in the last 24h, and each project's last
+#      issue pickup;
 #   4. writes the prompt (prompts/morning-pass.md, then the briefing, then the
 #      snapshot fenced as untrusted data) into a fresh run directory and starts
 #      the session on it:
@@ -54,6 +57,10 @@
 #   --report-only  a real session told to make no fix and write nothing outside
 #                  its run directory; its message is logged, not sent
 #   --print        use `claude -p` instead of Remote Control
+#   --collect-alerts  only read the topic's last 12h into the local copy of the
+#                  alerts (MORNING_PASS_STATE/ntfy) and exit: no Claude call,
+#                  no ntfy, not under the pass's lock (crontab, 30 1,13,19 * * *,
+#                  so with the 07:30 pass's own read the topic is read every 6h)
 #
 # Env: OPS_CHECKOUT (the live checkout; default the repo this script lives in),
 # MORNING_PASS_STATE (default ~/.local/state/archon-cron/morning-pass),
@@ -64,7 +71,8 @@
 # instructions; default prompts/morning-pass.md), ARCHON_CRON_LOG_DIR,
 # PIPELINE_STATUS (default ops/bin/pipeline-status in this checkout),
 # MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live), NTFY_READ_CMD
-# (prints the topic's last 12h as ntfy JSON lines; default curl).
+# (prints the topic's last 12h as ntfy JSON lines; default curl). The local
+# copy of the alerts lives in MORNING_PASS_STATE/ntfy.
 set -uo pipefail
 
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -87,9 +95,12 @@ source "$SCRIPT_DIR/lib/human-labels.sh"
 # comment counts as the requirements audit's own evidence, #430).
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/issue-pickup-log.sh
+source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 STATE="${MORNING_PASS_STATE:-$HOME/.local/state/archon-cron/morning-pass}"
+NTFY_DIR="$STATE/ntfy"
 LOG_DIR="${ARCHON_CRON_LOG_DIR:-$HOME/.local/state/archon-cron/logs}"
 PROMPT_FILE="${MORNING_PASS_PROMPT:-$SCRIPT_DIR/prompts/morning-pass.md}"
 MORNING_PASS_CWD="${MORNING_PASS_CWD:-$REPO}"
@@ -108,15 +119,23 @@ PROJECTS_ROOT="${MORNING_PASS_PROJECTS_ROOT:-/mnt/ext-fast}"
 # (ops/host/archon-user/workflows/archon-requirements-audit.yaml) writes.
 REQUIREMENTS_AUDIT_SETTLED_MARKER='<!-- requirements-audit:settled -->'
 
-DRY_RUN=0 REPORT_ONLY=0
+DRY_RUN=0 REPORT_ONLY=0 COLLECT_ALERTS=0 PRINT_FLAG=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --report-only) REPORT_ONLY=1 ;;
-    --print) MORNING_PASS_MODE=print ;;
-    *) echo "usage: $0 [--dry-run] [--report-only] [--print]" >&2; exit 2 ;;
+    --print) MORNING_PASS_MODE=print; PRINT_FLAG=1 ;;
+    --collect-alerts) COLLECT_ALERTS=1 ;;
+    *) echo "usage: $0 [--dry-run] [--report-only] [--print] | --collect-alerts" >&2; exit 2 ;;
   esac
 done
+# --collect-alerts is its own mode (see the flag's doc comment above): it
+# never shares a run with --dry-run, --report-only or --print, so none of
+# their guarantees (dry-run's "no state written" included) has to hold inside it.
+if [ "$COLLECT_ALERTS" -eq 1 ] && { [ "$DRY_RUN" -eq 1 ] || [ "$REPORT_ONLY" -eq 1 ] || [ "$PRINT_FLAG" -eq 1 ]; }; then
+  echo "usage: $0 [--dry-run] [--report-only] [--print] | --collect-alerts" >&2
+  exit 2
+fi
 
 log() { echo "$(date -Is) [morning-pass] $*"; }
 
@@ -201,7 +220,7 @@ snap_failed_runs() {
       [ "$n" -le 30 ] || continue
       { echo "== $f"; cut -c1-240 <<<"$tail3"; } >> "$TMP/runs"
     fi
-  done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name 'cron-issue-*.log' -mmin -1440 2>/dev/null \
+  done < <(find "$PROJECTS_ROOT"/*/.archon-logs -maxdepth 1 -name "$(issue_pickup_log_glob_all)" -mmin -1440 2>/dev/null \
            | xargs -r ls -t 2>/dev/null)
   echo "$total run logs written in the last 24h, $failed ended in a failure${n:+ (the newest $(( n < 30 ? n : 30 )) below)}"
   cat "$TMP/runs"
@@ -252,29 +271,125 @@ snap_crontab() {
   [ -z "$variants" ] || printf '%s' "$variants"
 }
 
-# The factory's own ntfy alerts of the last 12h (ntfy.sh's anonymous-tier
-# message retention — later alerts cannot be read, since the server has
-# already deleted them), one line per title: how many, first and last time,
-# and the newest body (titles differing only in numbers, like "Disk warning:
-# 85%" and "94%", are one line, with the first and the newest title). The
-# morning pass's own are left out.
+# ntfy_read — the topic's last 12h as ntfy JSON lines (ntfy.sh's anonymous-tier
+# message retention: older alerts are already deleted on the server). 1, with
+# the reason on stderr, when it could not read.
+ntfy_read() {
+  if [ -n "${NTFY_READ_CMD:-}" ]; then "$NTFY_READ_CMD"
+  elif [ -z "${NTFY_TOPIC:-}" ]; then echo "NTFY_TOPIC not set: could not read" >&2; return 1
+  else curl -K <(printf 'url = "https://ntfy.sh/%s/json?poll=1&since=12h"\n' "$NTFY_TOPIC") -s --fail -m 30 \
+         || { echo "could not read the ntfy topic" >&2; return 1; }
+  fi
+}
+
+NTFY_JQ_DEDUP='def dedup: unique_by(.id) | sort_by(.time);'
+
+# ntfy_keep <raw-file> <now> — merges a read's messages into the local copy
+# (NTFY_DIR/alerts.jsonl) and records the read's time (NTFY_DIR/reads), both
+# kept 48h. Under its own lock, not the pass's: a kept-open session holds that
+# one for hours.
+ntfy_keep() {
+  local cut=$(( $2 - 172800 ))
+  mkdir -p "$NTFY_DIR" || return 1
+  (
+    flock -w 30 9 || exit 1
+    { [ ! -e "$NTFY_DIR/alerts.jsonl" ] || cat "$NTFY_DIR/alerts.jsonl" 2>/dev/null || exit 1; cat "$1"; } \
+      | jq -cs --argjson cut "$cut" "$NTFY_JQ_DEDUP"'
+          [ .[] | select(.event == "message" and .time >= $cut) ] | dedup | .[]' \
+        > "$NTFY_DIR/alerts.jsonl.new" \
+      && mv "$NTFY_DIR/alerts.jsonl.new" "$NTFY_DIR/alerts.jsonl" || exit 1
+    { awk -v cut="$cut" '$1 >= cut' "$NTFY_DIR/reads" 2>/dev/null; echo "$2"; } > "$NTFY_DIR/reads.new" \
+      && mv "$NTFY_DIR/reads.new" "$NTFY_DIR/reads"
+  ) 9>"$NTFY_DIR/lock"
+}
+
+# The factory's own ntfy alerts of the last 24h: the local copy's, and a live
+# read's (kept into the copy unless --dry-run). The first line says which hours
+# the reads covered (a read covers the 12h before it). Then one line per title:
+# how many, first and last time, and the newest body (titles differing only in
+# numbers, like "Disk warning: 85%" and "94%", are one line, with the first and
+# the newest title). The morning pass's own are left out.
 # Repeats show a problem that nothing fixed (disk 85% -> 94% over a day of
 # half-hourly "Disk warning"s on 2026-12-16, which no one read until the owner did).
 snap_ntfy() {
-  local raw
-  if [ -n "${NTFY_READ_CMD:-}" ]; then raw=$("$NTFY_READ_CMD")
-  elif [ -z "${NTFY_TOPIC:-}" ]; then echo "NTFY_TOPIC not set: could not read"; return
-  else raw=$(curl -K <(printf 'url = "https://ntfy.sh/%s/json?poll=1&since=12h"\n' "$NTFY_TOPIC") -s --fail -m 30) \
-         || { echo "could not read the ntfy topic"; return; }
+  local now store="$NTFY_DIR/alerts.jsonl" live_read="" reads
+  now=$(date +%s)
+  if ntfy_read > "$TMP/ntfy-raw"; then
+    if [ "$DRY_RUN" -eq 0 ]; then
+      ntfy_keep "$TMP/ntfy-raw" "$now" || echo "could not update the local copy of the alerts"
+    fi
+    live_read=$now
+  else
+    : > "$TMP/ntfy-raw"
   fi
-  jq -rs '
-    [ .[] | select(.event == "message") | select((.title // "") | startswith("Morning pass") | not) ]
-    | if length == 0 then "no factory alerts in the last 12h"
-      else "\(length) factory alerts in the last 12h",
+  [ -f "$store" ] || store=/dev/null
+  reads=$( { grep -xE '[0-9]+' "$NTFY_DIR/reads" 2>/dev/null; echo "$live_read"; } | jq -cs .)
+  jq -rn --argjson now "$now" --argjson reads "$reads" --slurpfile store "$store" --slurpfile live "$TMP/ntfy-raw" \
+    "$NTFY_JQ_DEDUP"'
+    def fmt: strftime("%d %b %H:%MZ");
+    ($now - 86400) as $lo
+    | ( [ $reads[] | select(. > $lo and . <= $now) | [ ([. - 43200, $lo] | max), . ] ] | sort
+        | reduce .[] as $i ([]; if length > 0 and $i[0] <= .[-1][1] then .[-1][1] = ([.[-1][1], $i[1]] | max) else . + [$i] end)
+      ) as $cov
+    | ( [ $lo ] + [ $cov[] | .[0], .[1] ] + [ $now ] ) as $pts
+    | [ range(0; $pts | length; 2) | [ $pts[.], $pts[. + 1] ] | select(.[1] - .[0] > 60) ] as $gaps
+    | ( if ($cov | length) == 0 then "covered: nothing in the last 24h"
+        elif ($gaps | length) == 0 then "covered: \($lo | fmt)..\($now | fmt), the full 24h"
+        else "covered: \($cov | map("\(.[0] | fmt)..\(.[1] | fmt)") | join(", ")); not covered: \($gaps | map("\(.[0] | fmt)..\(.[1] | fmt)") | join(", "))"
+        end ) as $coverage
+    | [ ([ $store[] | select(.time >= $lo) ] + $live)[] | select(.event == "message") ] | dedup
+    | [ .[] | select((.title // "") | startswith("Morning pass") | not) ]
+    | if length == 0 then "no factory alerts in the last 24h (\($coverage))"
+      else "\(length) factory alerts in the last 24h (\($coverage))",
         ( group_by(.title // "" | gsub("[0-9]+"; "N")) | sort_by(-length) | .[]
           | (sort_by(.time)) as $g
           | "\($g | length)x \($g[-1].title // "(no title)")\(if ($g | length) > 1 and $g[0].title != $g[-1].title then " (first: \($g[0].title))" else "" end) [\($g[0].time | strftime("%H:%MZ"))..\($g[-1].time | strftime("%H:%MZ"))]: \($g[-1].message // "" | gsub("\n"; " ") | .[0:240])" )
-      end' <<<"$raw" 2>/dev/null || echo "could not parse the ntfy topic"
+      end' 2>/dev/null || echo "could not parse the ntfy alerts"
+}
+
+# The open requirements-gap issues of every project in archon-projects.txt:
+# filed by the requirements-audit sweep, never claimed by the factory until the
+# owner has vetted them. A count by project, then the oldest ten.
+snap_vetting() {
+  local p
+  while IFS= read -r p; do
+    timeout 30 gh issue list --repo "alexsiri7/$p" --label "$REQUIREMENTS_GAP_LABEL" --state open --limit 500 \
+      --json number,title,url,createdAt 2>/dev/null \
+      | jq -c --arg p "$p" '.[] | . + {project: $p}' 2>/dev/null \
+      || jq -cn --arg p "$p" '{failed: $p}'
+  done < <(projects) \
+    | jq -rs '
+        [ .[] | select(.failed) | "\(.failed): could not read" ] as $failed
+        | [ .[] | select(.failed | not) ] as $issues
+        | if ($issues | length) == 0 then
+            (if ($failed | length) == 0 then "nothing waits for vetting"
+             else "vetting count unknown: could not read every project" end)
+          else "\($issues | length) issues wait for vetting: \($issues | group_by(.project) | sort_by(-length) | map("\(.[0].project) \(length)") | join(", "))",
+            "oldest first:",
+            ( $issues | sort_by(.createdAt) | .[0:10][] | "\(.project): \(.title) (since \(.createdAt[0:10])) \(.url)" )
+          end,
+          $failed[]'
+}
+
+# Each project's newest issue pickup: the launch time issue-pickup-cron.sh
+# writes into its run log's name (cron-issue-<n>-<YYYYmmdd-HHMMSS>.log).
+snap_pickup_ages() {
+  local p newest ts now find_rc
+  now=$(date +%s)
+  while IFS= read -r p; do
+    if [ ! -d "$PROJECTS_ROOT/$p/.archon-logs" ]; then echo "$p: no run logs"; continue; fi
+    newest=$(find "$PROJECTS_ROOT/$p/.archon-logs" -maxdepth 1 -name "$(issue_pickup_log_glob_all)" -printf '%f\n' 2>/dev/null \
+      | while IFS= read -r f; do issue_pickup_log_parse "$f"; done | sort | tail -n 1)
+    find_rc=${PIPESTATUS[0]}
+    if [ -z "$newest" ]; then
+      if [ "$find_rc" -ne 0 ]; then echo "$p: could not check"; else echo "$p: no run logs"; fi
+      continue
+    fi
+    ts=${newest% *}
+    printf '%s: last pickup %sh ago (#%s, %s-%s-%s %s:%s)\n' "$p" \
+      $(( (now - $(date -d "${ts:0:8} ${ts:8:2}:${ts:10:2}:${ts:12:2}" +%s)) / 3600 )) "${newest#* }" \
+      "${ts:0:4}" "${ts:4:2}" "${ts:6:2}" "${ts:8:2}" "${ts:10:2}"
+  done < <(projects)
 }
 
 # The security findings settle accepted without asking the owner in the last
@@ -427,6 +542,17 @@ run_print() {
 # ---------------------------------------------------------------------------
 
 mkdir -p "$STATE" || exit 1
+
+if [ "$COLLECT_ALERTS" -eq 1 ]; then
+  secrets_load NTFY_TOPIC
+  TMP=$(mktemp -d) || exit 1
+  trap 'rm -rf "$TMP"' EXIT
+  if ! ntfy_read > "$TMP/ntfy-raw"; then log "alerts not collected"; exit 1; fi
+  ntfy_keep "$TMP/ntfy-raw" "$(date +%s)" || { log "could not update the local copy of the alerts in $NTFY_DIR"; exit 1; }
+  log "alerts collected: $(wc -l < "$NTFY_DIR/alerts.jsonl") in the local copy (last 48h)"
+  exit 0
+fi
+
 exec 9>"$STATE/lock"
 if ! flock -n 9; then
   log "another morning pass is running — exiting"
@@ -466,7 +592,9 @@ fi
   snap_fuel 2>&1 | section "Lachesis read_fuel"
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
-  snap_ntfy 2>&1 | section "factory ntfy alerts of the last 12h (grouped by title)"
+  snap_ntfy 2>&1 | section "factory ntfy alerts of the last 24h (grouped by title; the local copy and a live read)"
+  snap_vetting 2>&1 | section "requirements-gap issues waiting for the owner's vetting (per project in archon-projects.txt)"
+  snap_pickup_ages 2>&1 | section "last issue pickup per project (newest cron-issue run log)"
   snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
   snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"
 } > "$TMP/snapshot"

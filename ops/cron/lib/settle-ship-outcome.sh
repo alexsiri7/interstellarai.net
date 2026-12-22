@@ -908,13 +908,19 @@ accept_risk=0
 # record shows the value (fc_setting_reading). Otherwise logs why (not under
 # --recheck, which runs every tick) and returns.
 settle_setting_read() {
-  local setting="$1" want="$2" prs="$3" pr merged=() why
+  local setting="$1" want="$2" prs="$3" pr merged_at merged=() why
   if grep -qiE "$FC_SECRET_SETTING_RE" <<<"$setting"; then
     why="\`$setting\` names a secret"
   else
     while read -r pr; do
-      [ "$(gh api "repos/$repo/issues/$pr" --jq '.pull_request.merged_at // empty' 2>/dev/null)" ] \
-        || { why="#$pr is not a merged pull request"; break; }
+      # gh api prints an HTTP error's body to stdout, past --jq: only a success
+      # whose output is a date is a merge.
+      merged_at=$(gh api "repos/$repo/issues/$pr" --jq '.pull_request.merged_at // empty' 2>/dev/null) \
+        || merged_at=""
+      if [[ ! "$merged_at" =~ ^[0-9]{4}- ]]; then
+        why="#$pr is not a merged pull request"
+        break
+      fi
       merged+=("#$pr")
     done < <(grep -oE '[0-9]+' <<<"$prs")
     if [ -z "${why:-}" ] && why=$(fc_setting_reading "$repo" "$issue" "$setting" "$want"); then

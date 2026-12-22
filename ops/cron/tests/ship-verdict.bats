@@ -163,3 +163,19 @@ stop() {
     run shellcheck -x lib/ship-verdict.sh lib/ship-breaker.sh
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }
+
+@test "a production-setting reason that owes more after its own period does not read as the whole reason (#455)" {
+    source "$BATS_TEST_DIRNAME/../lib/ship-verdict.sh"
+    source "$BATS_TEST_DIRNAME/../lib/factory-close.sh"
+    form='a confirmed production setting: `HOPS` = `1`; merged: #510'
+    result='{"delivered":false,"reason":"blocked","summary":"Nothing else is owed."}'
+    for more in '. Also blocked on X' $'.\nAlso blocked on X' '.Also blocked on X'; do
+        line=$(ship_verdict_line "$result" "$(jq -nc --arg r "$form$more" '{blocked_reason:$r}')")
+        [[ ! "$line" =~ $FC_SETTING_RE ]] || { echo "$line"; return 1; }
+        [[ "$line" == *"Also blocked on X"* ]]
+    done
+    for whole in '' '.'; do
+        line=$(ship_verdict_line "$result" "$(jq -nc --arg r "$form$whole" '{blocked_reason:$r}')")
+        [[ "$line" =~ $FC_SETTING_RE ]] || { echo "$line"; return 1; }
+    done
+}

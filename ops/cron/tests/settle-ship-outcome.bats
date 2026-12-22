@@ -4623,6 +4623,14 @@ ${lines}
     assert_parked 505
     [[ "$output" == *"#510 is not a merged pull request"* ]]
 
+    # GitHub cannot say: real gh prints the error's body to stdout.
+    : > "$GH_ARGV"
+    rm -f "$T/fixtures/ref-510"
+    GH_ISSUES_REAL_404=1 run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"#510 is not a merged pull request"* ]]
+
     # The setting is a secret: its record is never even read.
     : > "$GH_ARGV"
     setting_issue SESSION_SECRET

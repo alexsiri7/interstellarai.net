@@ -89,6 +89,10 @@ SHIP_UNSTATED_BLOCKER='a blocker the run did not record'
 # issue and asks the owner (lib/settle-ship-outcome.sh), never re-queues it.
 SHIP_UNREAD_RESULT='Not done: settle could not read this run'\''s result'
 
+# A production-setting reason that goes on after the form's own period.
+# shellcheck disable=SC2016  # literal backticks
+SHIP_SETTING_MORE_RE='^(a confirmed production setting: `[^`]+` = `[^`]+`; merged: #[0-9]+(, #[0-9]+)*)\.[[:space:]]*([^[:space:]].*)$'
+
 # ship_verdict_line <result-json> [<triage-decision-json>] [<open-questions-json>] [<report-dir>]
 # The no-PR verdict an archon-ship result stands for, printed as the v0.14
 # outcome.ts line (it may run onto further lines, then "Report: <path>" when
@@ -130,6 +134,12 @@ ship_verdict_line() {
         blocked=$(jq -r 'if type == "object" then (.blocked_reason // "" | tostring) else "" end' \
           <<<"${decision:-null}" 2>/dev/null)
         [[ "$blocked" =~ [^[:space:]] ]] || blocked="$SHIP_UNSTATED_BLOCKER"
+        # Settle reads the production-setting form (#455, FC_SETTING_RE) as the
+        # whole reason when a period follows it: that period is the one added
+        # below. More text after the form's own period is another blocker, so
+        # join it with a semicolon, which that form does not accept.
+        [[ "$blocked" =~ $SHIP_SETTING_MORE_RE ]] \
+          && blocked="${BASH_REMATCH[1]}; ${BASH_REMATCH[3]}"
         line="${VERDICT_BLOCKED}${blocked}. $summary" ;;
       needs_contract) line="Not done: the work item needs contract work before a run can start. $summary" ;;
       split) line="Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. $summary" ;;
