@@ -247,7 +247,9 @@ process_project() {
     # head rather than main (#227). --branch <head> would collide with the
     # ship run's registered worktree for that branch, and --from <sha> needs a
     # commit archon's clone may not have fetched.
-    (
+    local fire_out fire_rc=0
+    fire_out=$(
+      exec 2>&1
       cd "$repo_dir" || exit 1
       mkdir -p .archon-logs
       local logf=".archon-logs/pr-review-${pr_num}-$(date +%Y%m%d-%H%M%S).log"
@@ -256,11 +258,7 @@ process_project() {
       disown
       echo "$!:$sha" > "$STATE_DIR/${project}-${pr_num}.pid"
       echo "LAUNCHED pid=$! log=$logf"
-    ) > /tmp/.pr-review-fire.$$ 2>&1
-    local fire_rc=$?
-    local fire_out
-    fire_out=$(cat /tmp/.pr-review-fire.$$ 2>/dev/null || true)
-    rm -f /tmp/.pr-review-fire.$$
+    ) || fire_rc=$?
     if [ "$fire_rc" -eq 0 ] && echo "$fire_out" | grep -q '^LAUNCHED '; then
       fired=$((fired + 1))
       log "$project: PR #$pr_num — fired archon-review at SHA ${sha:0:10} from ${head_ref}, ${plan:-full} (${fire_out#LAUNCHED })"

@@ -130,9 +130,8 @@ make_tmp_root() {
     # Regular files, all old: never removed by rule 2.
     echo log > "$t/pipeline-health.log"
     echo state > "$t/.archon-active-runs.json"
-    echo fire > "$t/.pr-review-fire.reli.42"
     echo tar > "$t/node-v22.14.0-linux-x64.tar.xz"
-    touch -d "$old" "$t/pipeline-health.log" "$t/.archon-active-runs.json" "$t/.pr-review-fire.reli.42" "$t/node-v22.14.0-linux-x64.tar.xz"
+    touch -d "$old" "$t/pipeline-health.log" "$t/.archon-active-runs.json" "$t/node-v22.14.0-linux-x64.tar.xz"
     # Old symlink to a dir: not a directory to find, kept.
     ln -s "$t/venv_fresh" "$t/old-link"
     touch -h -d "$old" "$t/old-link"
@@ -170,7 +169,6 @@ make_tmp_root() {
     local t="$PIPELINE_HEALTH_TMP_ROOT"
     [ -f "$t/pipeline-health.log" ]
     [ -f "$t/.archon-active-runs.json" ]
-    [ -f "$t/.pr-review-fire.reli.42" ]
     [ -f "$t/node-v22.14.0-linux-x64.tar.xz" ]
     [ -L "$t/old-link" ]
 }

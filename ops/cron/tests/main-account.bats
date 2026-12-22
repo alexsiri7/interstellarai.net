@@ -196,6 +196,20 @@ hold_factory() {
     grep -q "^sudo -n -u archon /usr/local/bin/archon-as-archon workflow run archon-ship fix #12$" "$T/argv"
 }
 
+@test "shim: mktemp failing — a held factory still refuses, a free one still launches" {
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/mktemp"
+    chmod +x "$T/bin/mktemp"
+    hold_factory
+    usage "$T/main/plan-usage.json" 5 64 $((2 * DAY))
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
+    [ "$status" -eq 75 ]
+    [ "$(grep -c archon-as-archon "$T/argv")" -eq 0 ]
+    export ARCHON_DB="$T/missing.db"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
+    [ "$status" -eq 0 ]
+    grep -q "archon-as-archon workflow run archon-ship fix #12$" "$T/argv"
+}
+
 # ── Lachesis route (LACHESIS_ROUTE=on, #156) ─────────────────────────────────
 
 # Lachesis stands in as a stub answering route_run with ROUTE_JSON (or failing

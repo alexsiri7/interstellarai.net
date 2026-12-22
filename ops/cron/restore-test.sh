@@ -10,11 +10,11 @@
 # project's PG_BACKUP_EVERY_HOURS interval when it backs up less often — and
 # restores it into a throwaway PostgreSQL cluster (initdb + pg_ctl from the
 # user-level PostgreSQL 17 in ~/.local/opt/postgresql-17, unix socket only,
-# random port, temp dir removed on exit). The restore runs under
-# `psql -v ON_ERROR_STOP=1`, so any statement the archive cannot replay is a
-# failure. It then checks that the project's schema and sanity table exist
-# and that the table holds exactly the row count backup-dbs.sh recorded for
-# that archive (the `<archive>.meta` sidecar, or the OK: line in the
+# random port, temp dir removed on exit, or by the next run after a SIGKILL).
+# The restore runs under `psql -v ON_ERROR_STOP=1`, so any statement the
+# archive cannot replay is a failure. It then checks that the project's schema
+# and sanity table exist and that the table holds exactly the row count
+# backup-dbs.sh recorded for that archive (the `<archive>.meta` sidecar, or the OK: line in the
 # db-backup log for archives made before the sidecar existed).
 #
 # Nothing here connects to the real databases: the secrets are read only for
@@ -94,17 +94,39 @@ notify() {
 CLUSTER_DIR=""
 CLUSTER_PORT=""
 
+# remove_cluster DIR — stops the server if one runs there, then deletes DIR.
+remove_cluster() {
+    if [ -f "$1/data/postmaster.pid" ]; then
+        pg_ctl -D "$1/data" -m immediate -s stop >/dev/null 2>&1 || true
+    fi
+    rm -rf "$1"
+}
+
 cleanup() {
     local rc=$?
-    if [ -n "$CLUSTER_DIR" ]; then
-        if [ -f "$CLUSTER_DIR/data/postmaster.pid" ]; then
-            pg_ctl -D "$CLUSTER_DIR/data" -m immediate -s stop >/dev/null 2>&1 || true
-        fi
-        rm -rf "$CLUSTER_DIR"
-    fi
+    [ -z "$CLUSTER_DIR" ] || remove_cluster "$CLUSTER_DIR"
     exit "$rc"
 }
 trap cleanup EXIT
+
+# No trap runs on SIGKILL, so a killed run leaves its decrypted data (and
+# perhaps its server) behind; the next run removes them. A live run holds a
+# flock on its directory. The age limit covers the moment between a live run's
+# mktemp and its flock.
+sweep_killed_runs() {
+    local dir pid
+    while IFS= read -r dir; do
+        (
+            flock -n 9 || exit 0
+            # pg_ctl signals whatever pid the file names; drop the file when
+            # that pid is no longer this directory's server.
+            pid=$(head -n 1 "$dir/data/postmaster.pid" 2>/dev/null) || pid=""
+            [ "/proc/$pid/cwd" -ef "$dir/data" ] || rm -f "$dir/data/postmaster.pid"
+            remove_cluster "$dir" && log "Removed $dir, left by a killed run"
+        ) 9<"$dir" || log "WARNING: could not remove $dir, left by a killed run"
+    done < <(find "$TMP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name 'restore-test.??????' \
+        -user "$(id -un)" -mmin +1 2>/dev/null)
+}
 
 # psql against the throwaway cluster. Every option is explicit so no PG*
 # variable from the environment can redirect it.
@@ -120,6 +142,9 @@ start_cluster() {
         fi
     done
     CLUSTER_DIR=$(mktemp -d "$TMP_ROOT/restore-test.XXXXXX")
+    # Held until this script exits: tells sweep_killed_runs the run is alive.
+    exec 9<"$CLUSTER_DIR"
+    flock -n 9
     if [ "${#CLUSTER_DIR}" -gt 90 ]; then
         log "ERROR: $CLUSTER_DIR is too long for a unix socket path — set RESTORE_TEST_TMP_ROOT to a short directory"
         return 1
@@ -131,10 +156,11 @@ start_cluster() {
         return 1
     fi
     # Socket only (listen_addresses=''), durability off: the cluster is
-    # thrown away the moment this script exits.
+    # thrown away the moment this script exits. It must not inherit the lock:
+    # a server that outlives a killed run would keep the run looking alive.
     if ! pg_ctl -D "$CLUSTER_DIR/data" -w -s -l "$CLUSTER_DIR/postgres.log" \
             -o "-k $CLUSTER_DIR -c listen_addresses='' -p $CLUSTER_PORT -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
-            start > "$CLUSTER_DIR/pg_ctl.log" 2>&1; then
+            start > "$CLUSTER_DIR/pg_ctl.log" 2>&1 9<&-; then
         log "ERROR: pg_ctl start failed: $(tail -3 "$CLUSTER_DIR/postgres.log" 2>/dev/null | tr '\n' ' ')"
         return 1
     fi
@@ -328,6 +354,7 @@ restore_project() {
 
 # ---------------------------------------------------------------------------
 log "=== restore test ==="
+sweep_killed_runs
 if start_cluster; then
     for entry in "${PROJECTS[@]}"; do
         IFS='|' read -r name url_var schema table <<< "$entry"

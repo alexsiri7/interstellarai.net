@@ -2097,8 +2097,7 @@ autoclean_cargo_build_dirs() {
 #      venvs, JDK extracts, node tarballs and review checkouts behind under
 #      arbitrary names — 300 of them held 6.6 GB by 2026-09.
 # Rule 2 never removes a regular file: the per-tick state files
-# (/tmp/.archon-active-runs.*, /tmp/.pr-review-fire.*) live here, and so did
-# the cron logs until they moved to ~/.local/state/archon-cron/logs.
+# (/tmp/.archon-active-runs.*) live here, and so did the cron logs until they moved to ~/.local/state/archon-cron/logs.
 autoclean_tmp() {
   local tmp_root="${PIPELINE_HEALTH_TMP_ROOT:-/tmp}"
   [ -n "$tmp_root" ] && [ -d "$tmp_root" ] || return 0
