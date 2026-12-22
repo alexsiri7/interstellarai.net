@@ -59,7 +59,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -339,9 +339,8 @@ def report_fuel_sources(
 # ---------------------------------------------------------------------------
 
 
-def finished_runs(db: str, since: str) -> list[dict[str, Any]]:
-    """Runs that finished after *since* (archon's UTC 'YYYY-MM-DD HH:MM:SS'), oldest first,
-    each with its token totals and the model that used the most tokens."""
+def _read_runs(db: str, since: str) -> Iterator[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Each run that finished after *since*, oldest first, with its node_completed events."""
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     conn.row_factory = sqlite3.Row
     try:
@@ -356,40 +355,48 @@ def finished_runs(db: str, since: str) -> list[dict[str, Any]]:
             """,
             (since,),
         ).fetchall()
-        result = []
         for run in runs:
-            tokens_in = tokens_out = 0
-            by_model: dict[str, int] = {}
-            for (data,) in conn.execute(
+            events = conn.execute(
                 """
                 SELECT data FROM remote_agent_workflow_events
                 WHERE workflow_run_id = ? AND event_type = 'node_completed'
                 """,
                 (run["id"],),
-            ):
-                event = json.loads(data or "{}")
-                tokens = event.get("tokens") or {}
-                used_in, used_out = int(tokens.get("input") or 0), int(tokens.get("output") or 0)
-                tokens_in += used_in
-                tokens_out += used_out
-                model = (event.get("model_usage") or {}).get("resolved")
-                # Lachesis tells an Antigravity model by its prefix (route_run, #358);
-                # Archon records the agy model id bare, with the provider beside it.
-                if model and event.get("provider") == ANTIGRAVITY_PROVIDER:
-                    model = f"{ANTIGRAVITY_PROVIDER}/{model}"
-                if model:
-                    by_model[model] = by_model.get(model, 0) + used_in + used_out
-            result.append(
-                {
-                    **dict(run),
-                    "tokens_in": tokens_in,
-                    "tokens_out": tokens_out,
-                    "model": max(by_model, key=by_model.__getitem__) if by_model else None,
-                }
             )
-        return result
+            yield dict(run), [json.loads(data or "{}") for (data,) in events]
     finally:
         conn.close()
+
+
+def summarise_run(run: dict[str, Any], events: list[dict[str, Any]]) -> dict[str, Any]:
+    """*run* with the token totals of its node_completed *events* and the model that used
+    the most tokens."""
+    tokens_in = tokens_out = 0
+    by_model: dict[str, int] = {}
+    for event in events:
+        tokens = event.get("tokens") or {}
+        used_in, used_out = int(tokens.get("input") or 0), int(tokens.get("output") or 0)
+        tokens_in += used_in
+        tokens_out += used_out
+        model = (event.get("model_usage") or {}).get("resolved")
+        # Lachesis tells an Antigravity model by its prefix (route_run, #358);
+        # Archon records the agy model id bare, with the provider beside it.
+        if model and event.get("provider") == ANTIGRAVITY_PROVIDER:
+            model = f"{ANTIGRAVITY_PROVIDER}/{model}"
+        if model:
+            by_model[model] = by_model.get(model, 0) + used_in + used_out
+    return {
+        **run,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "model": max(by_model, key=by_model.__getitem__) if by_model else None,
+    }
+
+
+def finished_runs(db: str, since: str) -> list[dict[str, Any]]:
+    """Runs that finished after *since* (archon's UTC 'YYYY-MM-DD HH:MM:SS'), oldest first,
+    each with its token totals and the model that used the most tokens."""
+    return [summarise_run(run, events) for run, events in _read_runs(db, since)]
 
 
 def read_ledger(path: str) -> list[tuple[int, str, str, str]]:
@@ -445,6 +452,37 @@ def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:
     }
 
 
+def plan_usage(
+    runs: list[dict[str, Any]],
+    ledger: list[tuple[int, str, str, str]],
+    default_account: str,
+    failed: dict[str, bool],
+    since: str,
+) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, bool], str]:
+    """The Lachesis calls that report *runs* (oldest first), in order, with the new *failed*
+    (whether the last run of each issue and workflow failed) and *since* (the newest
+    completed_at, counting runs that cannot be reported)."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    failed = dict(failed)
+    for run in runs:
+        since = max(since, run["completed_at"])
+        report = usage_report(run, run_account(run, ledger, default_account))
+        if report is None:
+            continue
+        key = f"{report['repo']}#{report['issue']}:{run['workflow_name']}"
+        if failed.get(key):
+            retry = {
+                "repo": report["repo"],
+                "issue": report["issue"],
+                "kind": report["kind"],
+                "outcome": "retry",
+            }
+            calls.append(("report_run_outcome", retry))
+        calls.append(("report_usage", report))
+        failed[key] = run["status"] == "failed"
+    return calls, failed, since
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -495,28 +533,14 @@ def main(argv: list[str]) -> int:
         os.environ.get("LACHESIS_RUN_LEDGER")
         or str(Path.home() / ".local/state/archon-cron/run-accounts.tsv")
     )
-    failed: dict[str, bool] = state.get("failed", {})
-    since = state["since"]
+    runs = finished_runs(os.environ.get("ARCHON_DB", DEFAULT_DB), state["since"])
+    calls, failed, since = plan_usage(
+        runs, ledger, default_account, state.get("failed", {}), state["since"]
+    )
     reported = 0
-    for run in finished_runs(os.environ.get("ARCHON_DB", DEFAULT_DB), since):
-        since = max(since, run["completed_at"])
-        report = usage_report(run, run_account(run, ledger, default_account))
-        if report is None:
-            continue
-        key = f"{report['repo']}#{report['issue']}:{run['workflow_name']}"
-        if failed.get(key):
-            call(
-                "report_run_outcome",
-                {
-                    "repo": report["repo"],
-                    "issue": report["issue"],
-                    "kind": report["kind"],
-                    "outcome": "retry",
-                },
-            )
-        if call("report_usage", report):
+    for tool, arguments in calls:
+        if call(tool, arguments) and tool == "report_usage":
             reported += 1
-        failed[key] = run["status"] == "failed"
     log(f"usage: {reported} run(s) reported")
 
     if not dry_run:
