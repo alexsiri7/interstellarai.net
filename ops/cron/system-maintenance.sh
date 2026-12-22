@@ -15,7 +15,7 @@
 #      splitting into sub-packages, fwupd 1.9 -> 2.0 needing libfwupd3) stays
 #      "kept back" forever. Ubuntu phased updates are left alone by apt's default
 #      (APT::Get::Always-Include-Phased-Updates is unset), as they should be.
-#   2. remove every disabled snap revision
+#   2. remove every disabled snap revision (ops/host/snap-prune-disabled)
 #   3. journalctl --vacuum-size=500M
 #   4. smartctl -H on every disk lsblk reports; ntfy anything not PASSED. A disk
 #      behind a USB bridge plain -H does not recognise is retried with the USB
@@ -45,15 +45,15 @@ REBOOT_REQUIRED="${SYSTEM_MAINT_REBOOT_REQUIRED:-/var/run/reboot-required}"
 JOURNAL_MAX="${SYSTEM_MAINT_JOURNAL_MAX:-500M}"
 # The -d types tried, in order, on a disk behind a USB bridge plain
 # `smartctl -H` does not recognise: SAT (most USB-SATA bridges), then the
-# NVMe-over-USB bridges. Each one is a shape in ops/host/sudoers-archon-cron;
-# keep the two lists equal.
+# NVMe-over-USB bridges. Each one is in the `smartctl -H` pattern in
+# ops/host/sudoers-archon-cron; keep the two lists equal.
 SMART_USB_TYPES="sat sntasmedia sntjmicron sntrealtek"
 
 # Full paths for every `sudo -n` call: they are what the sudoers entries match,
 # independent of cron's PATH. Read-only calls (snap list, apt list, lsblk,
 # journalctl --disk-usage) go through PATH like any other command.
 APT_GET=/usr/bin/apt-get
-SNAP=/usr/bin/snap
+SNAP_PRUNE=/usr/local/sbin/snap-prune-disabled
 JOURNALCTL=/usr/bin/journalctl
 SMARTCTL=/usr/sbin/smartctl
 
@@ -109,6 +109,8 @@ root() {
 }
 
 upgradable_count() { apt list --upgradable 2>/dev/null | grep -c '\[upgradable from:' || true; }
+
+disabled_snaps() { snap list --all 2>/dev/null | awk 'NR > 1 && $6 ~ /disabled/ {n++} END {print n + 0}'; }
 
 # apt_sim_section <heading regex>: the package names listed under that heading
 # in a `apt-get -s full-upgrade` simulation (needs no root; `-s` is not one of
@@ -231,10 +233,11 @@ fi
 
 # --- 2. snap ----------------------------------------------------------------
 removed=0
-while read -r name rev; do
-    [ -n "$name" ] || continue
-    root snap "$SNAP" remove --revision="$rev" "$name" && removed=$((removed + 1))
-done < <(snap list --all 2>/dev/null | awk 'NR > 1 && $6 ~ /disabled/ {print $1, $3}')
+disabled=$(disabled_snaps)
+if [ "$disabled" -gt 0 ]; then
+    root snap "$SNAP_PRUNE"
+    removed=$((disabled - $(disabled_snaps)))
+fi
 log "snap: removed $removed disabled revision(s)"
 
 # --- 3. journal ---------------------------------------------------------------

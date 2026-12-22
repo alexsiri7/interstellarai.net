@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# snap-prune-disabled — remove every disabled snap revision.
+#
+# Installed root-owned to /usr/local/sbin by ops/host/install.sh. Run as root by
+# ops/cron/system-maintenance.sh through `sudo -n` (ops/host/sudoers-archon-cron).
+# It takes no arguments and finds the revisions itself, so the caller cannot
+# choose what is removed.
+#
+# Exit: 0 done (or nothing to do), 1 snap list or a removal failed, 2 usage.
+
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+SNAP=/usr/bin/snap
+
+[ $# -eq 0 ] || { echo "snap-prune-disabled: takes no arguments" >&2; exit 2; }
+list=$("$SNAP" list --all) || { echo "snap-prune-disabled: snap list --all failed" >&2; exit 1; }
+disabled=$(awk 'NR > 1 && $6 ~ /disabled/ {print $1, $3}' <<<"$list")
+[ -n "$disabled" ] || { echo "no disabled snap revisions"; exit 0; }
+
+rc=0
+while read -r name rev; do
+    echo "removing $name revision $rev"
+    "$SNAP" remove --revision="$rev" "$name" </dev/null || rc=1
+done <<<"$disabled"
+exit "$rc"

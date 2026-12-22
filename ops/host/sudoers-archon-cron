@@ -1,14 +1,21 @@
 # /etc/sudoers.d/archon-cron — installed by ops/host/install.sh (mode 0440).
 #
-# Exactly the privileged commands ops/cron/system-maintenance.sh runs, each
-# via `sudo -n`, so a command that drifts away from these shapes fails loud
-# ("sudo: a password is required") instead of hanging on a prompt. No ALL.
+# The privileged commands ops/cron/system-maintenance.sh runs, each via
+# `sudo -n`, so a command that drifts away from these shapes fails loud
+# ("sudo: a password is required") instead of hanging on a prompt. Two more the
+# job does not run: `snap set system refresh.retain=2`, and `smartctl -A` for
+# by-hand attribute dumps. No ALL.
 # Revoke: sudo rm /etc/sudoers.d/archon-cron
 #
-# sudoers wildcards: `*` matches any string, spaces included, so the patterns
-# below are the narrowest shapes the job needs, not exact-argument matches.
-# The smartctl -d types are listed one by one (not `-d * -H`) so the wildcard
-# cannot carry other smartctl options; they are SMART_USB_TYPES in the script.
+# Arguments between `^` and `$` are a regular expression (sudo 1.9.10 or later)
+# that must match the whole argument string. Do not use a `*` wildcard here: it
+# matches spaces and slashes, so it admits extra options and other paths.
+# The smartctl -d types are SMART_USB_TYPES in the script; keep the two equal.
+# snap-prune-disabled takes no arguments (`""`) and picks the revisions itself:
+# `snap remove --revision=<n> <name>` removes the whole snap when <n> is its
+# only revision, so no pattern on its arguments would protect installed snaps.
+# Still open: any single journal size, and -H / -A on any /dev/<name>.
+#
 # `:` is a sudoers separator, so the Dpkg option is written with `\:` escapes;
 # it still matches the literal `Dpkg::Options::=--force-confold` argument.
 
@@ -16,15 +23,11 @@ Cmnd_Alias ARCHON_MAINT = \
     /usr/bin/apt-get update, \
     /usr/bin/apt-get -y -o Dpkg\:\:Options\:\:=--force-confold full-upgrade, \
     /usr/bin/apt-get -y autoremove, \
-    /usr/bin/journalctl --vacuum-size=*, \
-    /usr/bin/snap remove --revision=* *, \
+    /usr/bin/journalctl ^--vacuum-size=[0-9]+(\.[0-9]+)?[BKMGTPE]?$, \
+    /usr/local/sbin/snap-prune-disabled "", \
     /usr/bin/snap set system refresh.retain=2, \
-    /usr/sbin/smartctl -H /dev/*, \
-    /usr/sbin/smartctl -d sat -H /dev/*, \
-    /usr/sbin/smartctl -d sntasmedia -H /dev/*, \
-    /usr/sbin/smartctl -d sntjmicron -H /dev/*, \
-    /usr/sbin/smartctl -d sntrealtek -H /dev/*, \
-    /usr/sbin/smartctl -A /dev/*
+    /usr/sbin/smartctl ^(-d (sat|sntasmedia|sntjmicron|sntrealtek) )?-H /dev/[a-z][a-z0-9]*$, \
+    /usr/sbin/smartctl ^-A /dev/[a-z][a-z0-9]*$
 
 # apt-get runs unattended: keep debconf from ever trying to ask.
 Defaults!ARCHON_MAINT env_keep += "DEBIAN_FRONTEND"
