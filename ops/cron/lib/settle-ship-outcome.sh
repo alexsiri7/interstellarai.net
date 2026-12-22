@@ -1429,7 +1429,7 @@ settle_route_split() {
     echo "$(date -Is) [issue-pickup] $project: #$issue — ${drifted} in the live engine checkout no longer matches this script's copy; asking the owner"
     return 0
   fi
-  local lock_fd bodies published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist link_err link_note="" unlinked_list
+  local lock_fd bodies marked published kind listing filed_lines="" key n state piece_title prompt answer="" rc piece url id numlist link_err link_note="" unlinked_list
   local -a nums=() lines=() unlinked=()
   local -A filed=()
   if ! { mkdir -p "$ROUTE_SPLIT_LOCK_DIR" && exec {lock_fd}>"$ROUTE_SPLIT_LOCK_DIR/$project-$issue.lock"; } 2>/dev/null; then
@@ -1444,11 +1444,13 @@ settle_route_split() {
     echo "$(date -Is) [issue-pickup] $project: #$issue — its comments are not (all) trusted; not splitting from them, asking the owner"
     return 0
   fi
-  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
+  # bodies feeds the model; only marked may say a split is already filed.
+  if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null) \
+      || ! marked=$(trusted_comments); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already filed; not split"
     return 0
   fi
-  published=$(this_runs_comments "$bodies" \
+  published=$(this_runs_comments "$marked" \
     | grep -oE '<!-- archon-settle-route-split: [a-z]+( [0-9]+)* -->' | tail -n 1)
   if [ -n "$published" ]; then
     published=${published#<!-- archon-settle-route-split: } published=${published% -->}

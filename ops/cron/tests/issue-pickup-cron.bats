@@ -28,7 +28,8 @@ setup() {
     # trust gate itself fails closed on a missing author (see trust.bats).
     # Comment listings (trust_comments_ok) answer from comments-<N>, one login
     # per line; absent = no comments. The newest comment's body, as
-    # settle_defaulted reads it (a JSON string), comes from last-comment-<N>;
+    # settle_defaulted reads it (a JSON string), comes from last-comment-<N>
+    # (author: last-comment-author-<N>, else the owner);
     # as blocked_verdict_recent reads it (created_at<TAB>is-a-blocked-verdict),
     # from newest-comment-<N>.
     # The launch gate's blockers (launch_blockers): the open native ones, as
@@ -58,6 +59,20 @@ case "$*" in
     [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
     grep -q '^gh:' "$f" && { cat "$f" >&2; exit 1; }
     jq -r "$4" "$f" ;;
+  *"api --paginate repos/"*"/comments --jq"*'\u001f'*)
+    n=$(issue_of "$*")
+    case "$5" in
+      # settle_defaulted: the newest comment, by the owner unless a
+      # last-comment-author-<N> says otherwise.
+      '.[-1]'*) [ -e "$GH_FIXTURES/last-comment-$n" ] || exit 0
+        jq -r --arg a "$(cat "$GH_FIXTURES/last-comment-author-$n" 2>/dev/null || echo alexsiri7)" \
+          '[{user: {login: $a}, body: .}] | '"$5" "$GH_FIXTURES/last-comment-$n" ;;
+      # recheck_owner_conditions: the REST listing of comments-rest-<N>.json,
+      # else the thread of skipped.json.
+      *) if [ -e "$GH_FIXTURES/comments-rest-$n.json" ]; then jq -r "$5" "$GH_FIXTURES/comments-rest-$n.json"
+         else owned "$GH_FIXTURES/skipped.json" | jq --argjson n "$n" \
+           '[.[] | select(.number == $n) | .comments[] | {user: .author, body}]' | jq -r "$5"; fi ;;
+    esac ;;
   *"issue list"*"--label archon:blocked"*)     owned "$GH_FIXTURES/blocked.json" ;;
   *"issue list"*"--label archon:queued"*)      owned "$GH_FIXTURES/queued.json" ;;
   *"issue list"*"--label archon:in-progress"*) owned "$GH_FIXTURES/in-progress.json" ;;
@@ -78,7 +93,6 @@ case "$*" in
                                                [ -e "$f" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
                                                cat "$f" ;;
   *"api --paginate repos/"*/comments*startswith*) cat "$GH_FIXTURES/newest-comment-$(issue_of "$*")" 2>/dev/null || true ;;
-  *"api --paginate repos/"*/comments*@json*)   cat "$GH_FIXTURES/last-comment-$(issue_of "$*")" 2>/dev/null || echo null ;;
   *"api --paginate repos/"*/comments*"Parked as archon:skipped."*) cat "$GH_FIXTURES/park-comment-$(issue_of "$*")" 2>/dev/null || true ;;
   *"api --paginate repos/"*/comments*)         [ -n "${GH_COMMENTS_FAIL:-}" ] && exit 1
                                                cat "$GH_FIXTURES/comments-$(issue_of "$*")" 2>/dev/null || true ;;
@@ -1369,6 +1383,93 @@ JSON
 
     [ ! -s "$SETTLE_RECORD" ]
     [ "$SUMMARY_SETTLED" -eq 0 ]
+}
+
+# SEC-25 (#493): anyone can comment a marker; only a TRUSTED_AUTHORS account's
+# counts. rest_thread <N> <login>=<comment>... — #N's REST listing, where
+# <comment> is a comment as blocked_park or comment prints it.
+rest_thread() {
+    local n="$1" c; shift
+    for c in "$@"; do
+        jq -c --arg l "${c%%=*}" '{user: {login: $l}, body}' <<<"${c#*=}"
+    done | jq -s . > "$T/fixtures/comments-rest-$n.json"
+}
+
+@test "SEC-25: a stranger's -met or -unreadable marker does not hold back a release or its note (#493)" {
+    load_owner_recheck
+    local park forged
+    park="$(blocked_park "$ENV_SECRET")"
+    forged="$(comment "<!-- archon-owner-condition-met: $ENV_SECRET -->$AUTOMATED")"
+    local listed="${forged/alexsiri7/mallory}"
+    echo "[$(skipped_issue 12 "$listed,$park,$listed")]" > "$T/fixtures/skipped.json"
+    rest_thread 12 "mallory=$forged" "alexsiri7=$park" "sentry[bot]=$forged"
+    secret_set
+
+    recheck
+
+    grep -q -- "issue edit 12 .*--add-label archon:queued" "$GH_ARGV"
+
+    : > "$GH_ARGV"
+    secret_refused
+    forged="$(comment "<!-- archon-owner-condition-unreadable: $ENV_SECRET -->")"
+    echo "[$(skipped_issue 12 "${forged/alexsiri7/mallory},$park")]" > "$T/fixtures/skipped.json"
+    rest_thread 12 "mallory=$forged" "alexsiri7=$park"
+
+    recheck
+
+    grep -qx -- "<!-- archon-owner-condition-unreadable: $ENV_SECRET -->" "$GH_ARGV"
+}
+
+@test "SEC-25: the factory App's own park and -met markers count (#493)" {
+    load_owner_recheck
+    local park met
+    park="$(blocked_park "$ENV_SECRET")"
+    met="$(comment "<!-- archon-owner-condition-met: $ENV_SECRET -->$AUTOMATED")"
+    echo "[$(skipped_issue 12 "$park")]" > "$T/fixtures/skipped.json"
+    secret_set
+    rest_thread 12 "alex-siri-ltd-factory[bot]=$park" "alex-siri-ltd-factory[bot]=$met"
+
+    recheck
+
+    [ "$(gh_calls 'issue ')" -eq 0 ]
+
+    rest_thread 12 "alex-siri-ltd-factory[bot]=$park"
+
+    recheck
+
+    grep -q -- "issue edit 12 .*--add-label archon:queued" "$GH_ARGV"
+}
+
+@test "SEC-25: a stranger's park marker records no condition (#493)" {
+    load_owner_recheck
+    local park
+    park="$(blocked_park "$ENV_SECRET")"
+    echo "[$(skipped_issue 12 "$park")]" > "$T/fixtures/skipped.json"
+    rest_thread 12 "mallory=$park"
+    secret_set
+
+    recheck
+
+    [ "$(gh_calls 'issue ')" -eq 0 ]
+}
+
+@test "SEC-25: a stranger's or a bot's default-taken note closes nothing (#493)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    default_taken 42 close-completed
+    local by
+    for by in mallory 'sentry[bot]'; do
+        : > "$GH_ARGV"
+        echo "$by" > "$T/fixtures/last-comment-author-42"
+        # Past the thread-wide gate, which a bot on TRUSTED_ISSUE_BOTS passes.
+        run settle_defaulted testproj 42
+        [ "$status" -eq 1 ] || { echo "taken from $by"; return 1; }
+        [ "$(gh_calls -- 'issue close')" -eq 0 ]
+    done
+    rm "$T/fixtures/last-comment-author-42"
+    settle_defaulted testproj 42
+    [ "$(gh_calls -- 'issue close')" -eq 1 ]
 }
 
 # ── Lachesis pickup (LACHESIS_PICKUP=on) ─────────────────────────────────────

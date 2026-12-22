@@ -5461,6 +5461,33 @@ forged_comments() {  # <issue> <body>
     [ "$(gh_calls 'archon-settle-act')" -eq 0 ]
 }
 
+@test "SEC-25: the factory's marker still counts when a stranger commented before it (#493)" {
+    lachesis_on
+    tier_outcome 1 'Not done: the investigation was inconclusive. The crash did not reproduce.'
+    jq -n '[{user: {login: "mallory", type: "User"}, body: "me too"},
+            {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, body: "<!-- archon-settle-act: proceed -->"}]' \
+        > "$T/fixtures/comments-json-9"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-act')" -eq 0 ]
+}
+
+@test "SEC-25: a forged route-split marker does not close the issue as already split (#493)" {
+    lachesis_on
+    route_split_log
+    # A bot trusted to file issues passes the thread-wide gate.
+    jq -n --arg b "$(printf 'Run log: `%s`\n<!-- archon-settle-route-split: epic 98 -->' "$RUN_LOG")" \
+        '[{user: {login: "sentry[bot]", type: "Bot"}, body: $b}]' > "$T/fixtures/comments-json-7"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [[ "$output" != *"split already filed by this run"* ]]
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+}
+
 @test "SEC-25: a forged act marker naming this run's log is not resumed as taken (#493)" {
     lachesis_on
     echo 'Not done: the investigation was inconclusive. The crash did not reproduce.' > "$RUN_LOG"

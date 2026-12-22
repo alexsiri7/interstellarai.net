@@ -530,7 +530,9 @@ settle_parked() {
 # factory (lib/owner-conditions.sh, #356). Nothing told the factory when the
 # owner did them: reli #1803 waited nine days after both secrets were set. Every
 # tick this tests the conditions on each issue whose newest park carries them
-# and where only automated comments came since. Once all of them hold, it
+# and where only automated comments came since. The park and the -met and
+# -unreadable markers count only from a TRUSTED_AUTHORS account (SEC-25, #493).
+# Once all of them hold, it
 # answers the issue's settle question with the evidence (pickup on: Lachesis
 # then drops needs-author and next_issue offers it again), or re-queues it as
 # archon:queued (pickup off), once per condition (a -met marker). A condition
@@ -538,13 +540,35 @@ settle_parked() {
 # still tested every tick, so a permission granted later just works. An unmet
 # condition, or a lookup that failed, waits for the next tick without a word.
 recheck_owner_conditions() {
-  local project="$1" issues="$2" repo="alexsiri7/$1" row n by park all labels
+  local project="$1" issues="$2" repo="alexsiri7/$1" row n park all labels
+  local rows login body trusted thread picked
   local c ev rc held evidence unreadable_note ids id answered
   local -a conditions unreadable
   while IFS= read -r row; do
-    n=$(jq -r .number <<<"$row") by=$(jq -r .by <<<"$row")
-    park=$(jq -r .park <<<"$row") all=$(jq -r .all <<<"$row") labels=$(jq -r .labels <<<"$row")
-    trust_commenter_ok "$by" || continue
+    n=$(jq -r .number <<<"$row") labels=$(jq -r .labels <<<"$row")
+    # Authors come from REST: the listing's GraphQL form names the factory App
+    # without its [bot], which TRUSTED_AUTHORS does not match.
+    rows=$(gh api --paginate "repos/$repo/issues/$n/comments" \
+      --jq '.[] | "\(.user.login // "")\u001f\(.body // "" | @json)"' 2>/dev/null) || continue
+    thread=$(while IFS=$'\x1f' read -r login body; do
+      [ -n "$body" ] || continue
+      trusted=false
+      _trust_in_list "$login" "$TRUSTED_AUTHORS" && trusted=true
+      printf '{"trusted":%s,"body":%s}\n' "$trusted" "$body"
+    done <<<"$rows")
+    picked=$(jq -sc --arg marker "<!-- $OC_MARKER: " --arg met "<!-- $OC_MARKER-met: " '. as $c
+      | ([range(0; $c | length)
+          | select($c[.].trusted and ($c[.].body
+                   | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'")
+                     and contains("\n\nParked as archon:skipped.") and contains($marker)))]
+         | last) as $i
+      | select($i != null)
+      | select(all($c[$i + 1:][]; .trusted as $t | .body
+          | contains("<!-- lachesis:automated -->")
+            and (startswith("archon-ship finished") | not) and (($t and contains($met)) | not)))
+      | {park: $c[$i].body, all: ([$c[] | select(.trusted) | .body] | join("\n"))}' <<<"$thread" 2>/dev/null)
+    [ -n "$picked" ] || continue
+    park=$(jq -r .park <<<"$picked") all=$(jq -r .all <<<"$picked")
     conditions=() unreadable=() evidence=""
     while IFS= read -r c; do
       c=${c#"<!-- $OC_MARKER: "} c=${c%" -->"}
@@ -616,20 +640,27 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
     fi
     SUMMARY_SETTLED=$((SUMMARY_SETTLED + 1))
     log "$project: #$n — owner-step conditions hold; released (#356)"
-  done < <(jq -c --arg marker "<!-- $OC_MARKER: " --arg met "<!-- $OC_MARKER-met: " '.[]
+  # The pre-filter spares the REST read for a thread with nothing to release.
+  # It decides no trust: it takes the App's login without its [bot] too.
+  done < <(jq -c --arg marker "<!-- $OC_MARKER: " --arg met "<!-- $OC_MARKER-met: " \
+      --arg trusted "${TRUSTED_AUTHORS,,}" '
+    ($trusted | [splits("\\s+")]) as $exact
+    | ($exact + map(rtrimstr("[bot]"))) as $loose
+    | .[]
     | select((.comments // []) | length < 100)
     | (.comments // []) as $c
     | ([range(0; $c | length)
-        | select(($c[.].body // "") as $b
-                 | ($b | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'"))
-                   and ($b | contains("\n\nParked as archon:skipped.")) and ($b | contains($marker)))]
+        | select((($c[.].author.login // "") | ascii_downcase | IN($loose[]))
+                 and (($c[.].body // "")
+                   | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'")
+                     and contains("\n\nParked as archon:skipped.") and contains($marker)))]
        | last) as $i
     | select($i != null)
-    | select(all($c[$i + 1:][]; (.body // "") as $b
-        | ($b | contains("<!-- lachesis:automated -->"))
-          and ($b | startswith("archon-ship finished") | not) and ($b | contains($met) | not)))
-    | {number, by: ($c[$i].author.login // ""), park: $c[$i].body,
-       labels: ([.labels[]?.name] | tojson), all: ([$c[].body // ""] | join("\n"))}' <<<"$issues" 2>/dev/null)
+    | select(all($c[$i + 1:][];
+        ((.author.login // "") | ascii_downcase | IN($exact[])) as $t | (.body // "")
+        | contains("<!-- lachesis:automated -->")
+          and (startswith("archon-ship finished") | not) and (($t and contains($met)) | not)))
+    | {number, labels: ([.labels[]?.name] | tojson)}' <<<"$issues" 2>/dev/null)
 }
 
 # --- Phase 0: un-stick stale archon:in-progress issues ---
@@ -1622,13 +1653,18 @@ lachesis_hold_blocked() {
 # within the wait, so the default was taken: <default>" and releasing the
 # issue; for a close or a dependency, launching would only pay for a run that
 # reaches the same verdict. Only when that note is the newest comment: any
-# later one is a person speaking. A default to run it again needs nothing here.
+# later one is a person speaking. Only from a TRUSTED_AUTHORS account: anyone
+# can comment the note (SEC-25, #493). A default to run it again needs nothing here.
 # A close or dependency that fails launches nothing either; tried next tick.
 settle_defaulted() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" body action blocker
+  local project="$1" issue="$2" repo="alexsiri7/$1" newest by body action blocker
   local re="<!-- archon-settle-default: ($SETTLE_DEFAULT_ACTION_RE) -->"
-  body=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[-1].body | @json' 2>/dev/null \
-    | tail -n 1 | jq -r . 2>/dev/null) || return 1
+  newest=$(gh api --paginate "repos/$repo/issues/$issue/comments" \
+    --jq '.[-1] // empty | "\(.user.login // "")\u001f\(.body | @json)"' 2>/dev/null \
+    | tail -n 1) || return 1
+  IFS=$'\x1f' read -r by body <<<"$newest"
+  _trust_in_list "$by" "$TRUSTED_AUTHORS" || return 1
+  body=$(jq -r . <<<"$body" 2>/dev/null) || return 1
   [[ "$body" == "No answer came within the wait, so the default was taken: "* && "$body" =~ $re ]] || return 1
   action="${BASH_REMATCH[1]}"
   case "$action" in
