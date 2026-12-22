@@ -44,7 +44,9 @@ if [ "$1 $2" = "pr list" ]; then
   for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
   if [ -n "$jqf" ]; then printf '%s' "$GH_PR_LIST" | jq -r "$jqf"; else printf '%s' "$GH_PR_LIST"; fi
 fi
-[ "$1 $2" = "pr view" ] && printf '%s' "$GH_PR_VIEW"
+if [ "$1 $2" = "pr view" ]; then
+  case "$*" in *"--json state "*) echo "${GH_PR_STATE:-OPEN}" ;; *) printf '%s' "$GH_PR_VIEW" ;; esac
+fi
 [ "$1 $2" = "pr merge" ] && [ -n "${GH_MERGE_FAILS:-}" ] && exit 1
 # issue view <n> --json labels: the linked issue's labels (fixture: names).
 if [ "$1 $2" = "issue view" ]; then
@@ -512,7 +514,7 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     scoped_pr_at FAILURE
     held_record "$SHA700" approve
     run "$CRON_DIR/pr-maintenance-cron.sh"
-    gh_called "^pr merge 700 --squash --auto --delete-branch --match-head-commit $SHA700 "
+    gh_called "^pr merge 700 --squash --delete-branch --match-head-commit $SHA700 "
     ! gh_called '^pr edit'
     [ ! -e "$HOME/.archon/state/held-review/proj-700" ]
 }
@@ -537,6 +539,16 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     [[ "$output" == *"PR #700 — could not merge, skipping"* ]]
     [ "$(ntfys)" -eq 1 ]
     [ -e "$HOME/.archon/state/held-review/proj-700" ]
+}
+
+@test "scope: a held PR whose merge landed before gh failed counts as merged" {
+    scoped_pr_at FAILURE
+    held_record "$SHA700" approve
+    GH_MERGE_FAILS=1 GH_PR_STATE=MERGED run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    [[ "$output" != *"could not merge"* ]]
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/held-review/proj-700" ]
 }
 
 @test "scope: an UNSTABLE or BLOCKED PR with no held-pr-review record is not merged, but is labelled for held-pr-review" {

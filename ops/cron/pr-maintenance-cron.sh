@@ -848,6 +848,14 @@ held_review_merge_gate() {
   esac
 }
 
+# merge_landed <number> — exit 0, with a log line, when GitHub reads the PR as
+# merged although `gh pr merge` failed: gh deletes the branch after merging, and
+# an error there fails the whole command. An unreadable state is not merged.
+merge_landed() {
+  [ "$(gh_pr_state "$PROJECT" "$1")" = MERGED ] || return 1
+  log "$PROJECT: PR #$1 — is merged, although gh pr merge failed"
+}
+
 # pr_checks_green <number> — exit 0 when the PR has at least one check and
 # the newest run of every one concluded success, neutral or skipped: the rule
 # the deliver tail's check-ci applies, so a run resumed on it concludes instead
@@ -1129,12 +1137,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # once the repo's unsafe-change scope check passed, or held-pr-review
     # approved its head.
     SCOPE=ok
-    PIN=()
-    if [ "$HELD_APPROVED" = 1 ]; then
-      PIN=(--match-head-commit "$SHA")
-    else
-      SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD")
-    fi
+    [ "$HELD_APPROVED" = 1 ] || SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD")
     case "$SCOPE" in
       ok) ;;
       wait)
@@ -1154,12 +1157,10 @@ for PROJECT in "${PROJECTS[@]}"; do
     MERGE_BODY=$(strip_ci_skip_tokens "$(jq -r '.body // ""' <<<"$MERGE_JSON" || echo "")")
     # Surface stderr to the cron log so actual failures (permissions, branch
     # protection, etc.) are diagnosable on the next tick instead of vanishing.
-    # Auto-merge would wait for ever on a failed required unsafe-change
-    # check, so a PR that is not CLEAN merges now or not at all.
-    if { [ "$STATE" = CLEAN ] && gh pr merge "$PR" --squash --auto --delete-branch "${PIN[@]}" \
-           --subject "$MERGE_SUBJECT" --body "$MERGE_BODY" 2>&1; } \
-       || gh pr merge "$PR" --squash --delete-branch "${PIN[@]}" \
-            --subject "$MERGE_SUBJECT" --body "$MERGE_BODY" 2>&1; then
+    # Never --auto: GitHub checks the pinned head only when auto-merge is
+    # enabled, so a queued merge would take whatever is pushed later (#503).
+    if gh pr merge "$PR" --squash --delete-branch --match-head-commit "$SHA" \
+         --subject "$MERGE_SUBJECT" --body "$MERGE_BODY" 2>&1 || merge_landed "$PR"; then
       [ "$HELD_APPROVED" = 0 ] || held_review_forget "$PROJECT" "$PR"
       abandon_reviews "$REPO_DIR" "$PROJECT" "$PR" || :
     else
