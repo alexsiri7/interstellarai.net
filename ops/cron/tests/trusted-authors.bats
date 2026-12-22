@@ -67,6 +67,7 @@ exit 0
 STUB
     cat > "$STUB_BIN/curl" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf '%s\n' "$*" >> "$STUB_CURL_ARGV"
 exit "${CURL_RC:-0}"
 STUB

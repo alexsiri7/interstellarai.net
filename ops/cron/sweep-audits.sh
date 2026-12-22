@@ -87,9 +87,9 @@ log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
 notify() {
   local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -s -o /dev/null \
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
     -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null || true
+    -d "$msg" 2>/dev/null || true
 }
 
 # Args: outcome (ok|failed), reason (empty when ok), account dir.

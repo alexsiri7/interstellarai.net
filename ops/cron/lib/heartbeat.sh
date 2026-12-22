@@ -103,10 +103,9 @@ _heartbeat_judge() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if curl -s --fail -o /dev/null -H "Title: Factory cron silent: $name" \
+  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: Factory cron silent: $name" \
        -H "Priority: high" -H "Tags: skull" \
-       -d "$problem. Check ~/.local/state/archon-cron/logs/$name.log and \`crontab -l\`." \
-       "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+       -d "$problem. Check ~/.local/state/archon-cron/logs/$name.log and \`crontab -l\`." 2>/dev/null; then
     touch "$marker" 2>/dev/null || true
   else
     _heartbeat_log "$name: ntfy failed, retrying next tick"

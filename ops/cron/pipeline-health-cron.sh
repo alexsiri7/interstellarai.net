@@ -297,9 +297,9 @@ log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 # archon run): they must not mark an alert delivered that never went out.
 notify_checked() {
   local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -s --fail -o /dev/null \
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null \
     -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null
+    -d "$msg" 2>/dev/null
 }
 
 notify() { notify_checked "$@" || true; }

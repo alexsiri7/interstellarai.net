@@ -70,6 +70,7 @@ STUB
     # curl: one ntfy; argv and the -d body recorded.
     cat > "$STUB_BIN/curl" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$T/argv"
 while [ $# -gt 0 ]; do
   case "$1" in -H) printf '%s\n' "$2" >> "$T/ntfy-headers" ;; -d) printf '%s\n' "$2" >> "$T/ntfy-body" ;; esac

@@ -241,8 +241,8 @@ _gh_factory_notify() {
     echo "$(date -Is) [gh-factory] NTFY_TOPIC not set — logged only"
     return 1
   fi
-  if curl -s --fail -o /dev/null -H "Title: $1" -H "Priority: high" -H "Tags: arrows_counterclockwise" \
-      -d "$2" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: $1" -H "Priority: high" -H "Tags: arrows_counterclockwise" \
+      -d "$2" 2>/dev/null; then
     return 0
   fi
   echo "$(date -Is) [gh-factory] ntfy not delivered"
