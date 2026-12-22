@@ -22,6 +22,7 @@ setup() {
     export OPS_SELF_UPDATE_STATE="$T/state"
     export OPS_PROMOTE="$T/promote"
     export OPS_USER_INSTALL="$T/user-install"
+    export OPS_HOST_INSTALL="$T/host-install"
     export NTFY_TOPIC=""
 
     # gh: would answer repos/*/commits/*/pulls with the owner's login, were
@@ -33,7 +34,8 @@ echo alexsiri7
 STUB
     printf '#!/usr/bin/env bash\nprintf "promote %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$OPS_PROMOTE"
     printf '#!/usr/bin/env bash\nprintf "user-install %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$OPS_USER_INSTALL"
-    chmod +x "$STUB_BIN/gh" "$OPS_PROMOTE" "$OPS_USER_INSTALL"
+    printf '#!/usr/bin/env bash\nprintf "host-install %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$OPS_HOST_INSTALL"
+    chmod +x "$STUB_BIN/gh" "$OPS_PROMOTE" "$OPS_USER_INSTALL" "$OPS_HOST_INSTALL"
     export PATH="$STUB_BIN:$PATH"
     : > "$T/argv"
     : > "$T/gh-argv"
@@ -98,4 +100,24 @@ STUB
     run "$SCRIPT" --approve "$TARGET" </dev/null
     [ "$status" -eq 0 ]
     [ "$(git -C "$OPS_CHECKOUT" rev-parse HEAD)" = "$TARGET" ]
+}
+
+@test "ops-self-update: the host installer runs last, and only for what only it installs" {
+    printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$STUB_BIN/sudo"   # sudo -n <cmd>
+    chmod +x "$STUB_BIN/sudo"
+    push() { # push <path>
+        mkdir -p "$T/work/$(dirname "$1")"; echo "$RANDOM" > "$T/work/$1"
+        git -C "$T/work" add -A; git -C "$T/work" commit -q -m x; git -C "$T/work" push -q origin main
+        : > "$T/argv"
+        run "$SCRIPT" --approve "$(git -C "$T/work" rev-parse HEAD)"
+        [ "$status" -eq 0 ]
+    }
+    push ops/host/archon-user/install.sh
+    [ "$(tr '\n' ' ' < "$T/argv")" = "promote  user-install  " ]
+    push ops/host/README.md
+    [ "$(tr '\n' ' ' < "$T/argv")" = "promote  user-install  " ]
+    push ops/host/sudoers-archon-cron
+    [ "$(tr '\n' ' ' < "$T/argv")" = "promote  user-install  host-install  " ]
+    push ops/cron/x.sh
+    [ ! -s "$T/argv" ]
 }

@@ -36,7 +36,9 @@
 #   After such a fast-forward (a tick, --approve or --approve-reviewed) whose range changes
 #   ops/host/** (or ops/cron/archon-projects.txt), the script installs it itself, as the owner did by hand
 #   (#182): `sudo -n archon-ops-promote`, then, only if that succeeded,
-#   `sudo -n archon-user-install` (asiri's NOPASSWD rules allow exactly these).
+#   `sudo -n archon-user-install`, then, when it changed anything only
+#   ops/host/install.sh installs (HOST_INSTALL_PATHS), `sudo -n archon-host-install`
+#   (asiri's NOPASSWD rules allow exactly these).
 #   Each command and its exit status go to the log; a failure sends one ntfy
 #   and leaves the checkout where it is. This trusts nothing new: only commits
 #   this script has already let in get installed. Asiri mode installs nothing
@@ -44,7 +46,7 @@
 #
 # Env: OPS_CHECKOUT (default: the repo this script lives in), OPS_APPROVED_FILE,
 # OPS_SELF_UPDATE_STATE (held-notice markers, the tick's last-tick heartbeat), NTFY_TOPIC via lib/secrets.sh,
-# OPS_PROMOTE / OPS_USER_INSTALL (the two sudo entrypoints; tests point them elsewhere).
+# OPS_PROMOTE / OPS_USER_INSTALL / OPS_HOST_INSTALL (the sudo entrypoints; tests point them elsewhere).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,6 +63,9 @@ GUARDED_PATHS=(ops/)
 HOST_PATHS=(ops/host/ ops/cron/archon-projects.txt)
 OPS_PROMOTE="${OPS_PROMOTE:-/usr/local/sbin/archon-ops-promote}"
 OPS_USER_INSTALL="${OPS_USER_INSTALL:-/usr/local/sbin/archon-user-install}"
+# What only ops/host/install.sh installs (sudoers, systemd units, sshd, ...).
+HOST_INSTALL_PATHS=(ops/host/ ':!ops/host/archon-user' ':!ops/host/archon-ops' ':!*.md')
+OPS_HOST_INSTALL="${OPS_HOST_INSTALL:-/usr/local/sbin/archon-host-install}"
 DRY_RUN=0
 APPROVE_REVIEWED="" APPROVE_SHA=""
 case "${1:-}" in
@@ -115,8 +120,10 @@ guarded=$(git -C "$REPO" diff --name-only "$head" "$target" -- "${GUARDED_PATHS[
 # at the first failure (one ntfy naming it). 0 when nothing failed.
 install_host() {
   local cmd out rc
+  local -a cmds=("$OPS_PROMOTE" "$OPS_USER_INSTALL")
   [ -n "$(git -C "$REPO" diff --name-only "$head" "$target" -- "${HOST_PATHS[@]}")" ] || return 0
-  for cmd in "$OPS_PROMOTE" "$OPS_USER_INSTALL"; do
+  [ -z "$(git -C "$REPO" diff --name-only "$head" "$target" -- "${HOST_INSTALL_PATHS[@]}")" ] || cmds+=("$OPS_HOST_INSTALL")
+  for cmd in "${cmds[@]}"; do
     if [ "$DRY_RUN" -eq 1 ]; then echo "DRY-RUN: would run: sudo -n $cmd"; continue; fi
     log "ops/host changed: + sudo -n $cmd"
     out=$(sudo -n "$cmd" 2>&1); rc=$?

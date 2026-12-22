@@ -254,7 +254,7 @@ Then, for a PR with a screened source issue:
 - Check pending: the PR waits.
 - Check passed, but its newest run started before a screened source issue's `archon:auto-approved` or `archon:approved` label last changed: the check read the issue's labels when it ran, so it judged other labels (a "not applicable" from before screening, or a pass from before the owner's approval was taken off). On a factory PR the PR's own `archon:source-vetted` label (below) counts the same way, and no pass counts while the PR still carries it. `pr-maintenance` re-runs it (`gh run rerun`) and the PR waits. If it cannot be re-run, a label history cannot be read, or the re-run has not started by the next tick, the PR is held as for a failed check (#461).
 - Check failed, or the repo has no `.github/unsafe-change.yml` (`UNSAFE_CHANGE_POLICY`): the PR gets `needs-owner-review`, as does any other PR this gate holds, once its other checks are green (by the newest run of each). Until then it is neither merged nor labelled, so `pr-maintenance` and `pipeline-health` still repair it. Once labelled, the PR is treated like `hold`: `pr-maintenance` leaves it alone in every phase, `pr-review` does not review it, and `pipeline-health` does not start archon-assist on its CI. The `unsafe-change` check (and the legacy `safe-change` name) never counts as red CI for that retry. Every step of this decision fails closed, and a rollup with several entries named `unsafe-change` passes only if all of them pass.
-- A held PR goes to `held-pr-review.sh` (below), not to the owner (#267). Its review either hands the PR back to the factory (approved: `pr-maintenance` merges it pinned to the reviewed head, without the scope check; blocked: a review report Phase 2 corrects, and the corrected head is held and reviewed again), or keeps it for the owner's queue when it weakens the factory's own checks or grants access.
+- A held PR goes to `held-pr-review.sh` (below), not to the owner (#267). Its review either hands the PR back to the factory (approved: `pr-maintenance` merges it pinned to the reviewed head, without the scope check; blocked: a review report Phase 2 corrects, and the corrected head is held and reviewed again), or keeps it for the owner's queue when the access review says it weakens the factory's own checks or grants access.
 
 **What a project's `check.py` should read.** A check that decides for itself whether a PR is in scope must not decide it from the PR's links either. Each tick, before it merges anything, `pr-maintenance-cron.sh` puts `archon:source-vetted` (`TRUST_SOURCE_VETTED_LABEL`) on every factory PR, drafts and held ones included, whose source issues all need no check, and takes it off any other. The label and the merge gate use the same `pr_screened_issues`.
 
@@ -309,8 +309,8 @@ With `archon`:
 - the stale-worktree trim also runs as archon over its own layout;
 - `archon-update.sh` installs the required plugins as archon with `sudo -n -u archon setpriv --no-new-privs -- env -i … archon plugin …`, outside the wrapper, which has no `plugin` verb: the same no_new_privs and fresh environment, but no fixed verb grammar, and the plugin's own code runs as archon;
 - `pr-maintenance-cron.sh` never auto-merges an interstellarai.net PR that touches `ops/**` or `.github/**`;
-- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`, unless a PR touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `ops-approve.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh` and `lib/owner-paths.sh`), adds a network host main does not name, or closes an issue only screening vetted: those wait for the owner's `ops-approve.sh` (one comment, and the PR goes into the owner's queue). `pr-maintenance-cron.sh` is not on that list: most of it is upkeep, and the review escalates a change to the gates inside it. `.env.example` and its like hold names, not values, so they are not on it either;
-- `ops-self-update.sh` holds any update touching `ops/**` for `ops-approve.sh` (unless `--approve-reviewed` releases the one commit `ops-pr-review.sh` or `ops-approve.sh` just merged), and after a fast-forward that changes `ops/host/**` runs `archon-ops-promote` and `archon-user-install` itself.
+- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`. A PR that touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, `archon-projects.txt`, and the merge and approval gates `ops-approve.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh` and `lib/merge-precondition.sh`) or adds a network host main does not name, and one the review escalates, takes the access review as well (see "Held PRs") and waits for the owner's `ops-approve.sh` only when that says it loosens something. A PR that closes an issue only screening vetted always waits for the owner (one comment, and the PR goes into the owner's queue). `pr-maintenance-cron.sh` is not on that list: most of it is upkeep, and the review escalates a change to the gates inside it. `.env.example` and its like hold names, not values, so they are not on it either;
+- `ops-self-update.sh` holds any update touching `ops/**` for `ops-approve.sh` (unless `--approve-reviewed` releases the one commit `ops-pr-review.sh` or `ops-approve.sh` just merged), and after a fast-forward that changes `ops/host/**` runs `archon-ops-promote` and `archon-user-install` itself, and `archon-host-install` when it changed what only `ops/host/install.sh` installs.
 
 Setup, cutover, verification and the one-step rollback: [`../host/archon-user/README.md`](../host/archon-user/README.md).
 
@@ -328,8 +328,9 @@ Since #267 `hold` means "needs a review", not "never merge": `held-pr-review.sh`
 
 - GitHub reports a PR whose `unsafe-change` check failed as `UNSTABLE` (`BLOCKED` where that check is required), never `CLEAN`, so those states are reviewed. A PR that cannot be reviewed while it stays held — `BEHIND` or `DIRTY` (nothing updates a held PR), a check other than `unsafe-change` failed, or no other check at all — goes back to the factory (the label is dropped) under `needs-owner-review`, and is skipped under `hold`. Pending checks are waited for.
 
-- A deterministic floor runs first, with no Claude call (`held_review_owner_hits`): the unsafe-change checker and its denylist, `CODEOWNERS`, `.github/settings.yml` and `.github/rulesets/`, a deleted workflow, an added or removed workflow line about `permissions:`, secrets, `GITHUB_TOKEN`, `id-token`, `pull_request_target` or `write-all`, `.env*` and secret, credential or Doppler files, and on interstellarai.net the factory's own gates (the list `ops-pr-review.sh` uses, `lib/owner-paths.sh`). A hit, a diff over `HELD_REVIEW_MAX_DIFF_BYTES`, or a PR whose text or linked issue states a merge precondition (`lib/merge-precondition.sh`, as above), keeps the label, posts one comment and puts the PR in the owner's queue.
-- Otherwise a tool-less `claude -p` reviews the PR text, its linked issues (a restated issue's restatement only; none on record: the PR waits) and the diff, and answers `approve`, `block` or `owner`. `approve` adds `archon:approved`, removes the hold label and records the verdict at that head; `block` posts a review report (`Verdict: not ready`, action `correct`) and removes the label, and Phase 2 corrects it as it does a CLEAN PR's report; `owner` is the floor's path.
+- `held_review_owner_hits` marks a PR as touching access, with no Claude call: the unsafe-change checker and its denylist, `CODEOWNERS`, `.github/settings.yml` and `.github/rulesets/`, a deleted workflow, an added or removed workflow line about `permissions:`, secrets, `GITHUB_TOKEN`, `id-token`, `pull_request_target` or `write-all`, `.env*` and secret, credential or Doppler files, and on interstellarai.net the factory's own gates (the list `ops-pr-review.sh` uses, `lib/owner-paths.sh`). A hit takes the access review below. A hit on a PR from an issue only screening vetted, a diff over `HELD_REVIEW_MAX_DIFF_BYTES` even with recorded test data left out, or a PR whose text or linked issue states a merge precondition (`lib/merge-precondition.sh`, as above), keeps the label, posts one comment and puts the PR in the owner's queue.
+- Otherwise a tool-less `claude -p` reviews the PR text, its linked issues (a restated issue's restatement only; none on record: the PR waits) and the diff, and answers `approve`, `block` or `owner`. `approve` adds `archon:approved`, removes the hold label and records the verdict at that head; `block` posts a review report (`Verdict: not ready`, action `correct`) and removes the label, and Phase 2 corrects it as it does a CLEAN PR's report; `owner`, for a PR that says it must stay unmerged, puts it in the owner's queue.
+- **The access review** (`lib/access-review.sh`, both reviewers) is a second, independent `claude -p` on a PR the first one passed that touches access or the factory's own gates. It answers one question from the diff: does anyone or anything get more access, or does any check get weaker? No: the PR merges without the owner, one line goes to `~/.local/state/archon-cron/access-review.log`, and the morning pass lists it. Yes, unsure, or text that argues with its reviewer: the owner's queue. A failed call merges nothing. It is a model's judgement, not a fixed rule: a loosening both reviews miss goes live, as root for `ops/host`.
 - The record (`~/.archon/state/held-review/<project>-<PR>`, `lib/held-review.sh`) is the approval, not the label: `pr-maintenance` Phase 1 merges only at the recorded head, with `--match-head-commit`, an `UNSTABLE` or `BLOCKED` PR included (directly, never by auto-merge; a merge that fails sends one ntfy), and re-adds the hold label (dropping `archon:approved`) when the head moved. `pr-review-cron.sh` fires no review at a head that has a record.
 - At most `HELD_REVIEW_MAX` (6) reviews a run; `HELD_REVIEW_ATTEMPTS` (2) failed calls at one head send one ntfy. Every decision is logged and written as a Lachesis note.
 
@@ -508,7 +509,7 @@ everything, one section.
 | `morning-pass.sh` | 07:30 daily, as asiri on `~/.claude`; alerts kept at 01:30, 13:30, 19:30 | the owner's morning pass |
 | `held-pr-review.sh` | every 30 min (`20,50`), as asiri on `~/.claude` | reviews the PRs labelled `hold` or `needs-owner-review` |
 | `lib/prior-review.sh` | sourced by `pr-review-cron.sh` | what a PR's last review report lets the next review skip or continue from |
-| `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
+| `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
 | `lib/run-as.sh`, `lib/archon-shim/archon` | sourced by the archon-calling scripts | the `ARCHON_RUN_AS` flag (see "Factory user") and the owner-side `archon` that forwards to the factory user |
 
 ## Scripts
@@ -1289,7 +1290,8 @@ an update touching `ops/**` waits for the owner's `ops-approve.sh`, which calls
 script that just merged it (`ops-pr-review.sh`, `ops-approve.sh`), which approves only
 when `<sha>` is the one `ops/**` commit pending;
 after a fast-forward that changes `ops/host/**` it runs `sudo -n archon-ops-promote`
-then `archon-user-install` itself (one ntfy on failure)
+then `archon-user-install` itself, then `archon-host-install` when a file only
+`ops/host/install.sh` installs changed (one ntfy on failure)
 
 ### `ops-approve.sh`
 
@@ -1302,8 +1304,7 @@ release. See "Held PRs"
 
 under `ARCHON_RUN_AS=archon`, works the current `ops-merge` marks oldest first (none: no
 gh or Claude call). A PR still at its marked head, open, trusted, unlabelled, CLEAN and
-green is checked against the sensitive set and for new network hosts (hit: one comment
-and the owner's queue, never merged), then reviewed by a tool-less `claude -p`
+green is reviewed by a tool-less `claude -p`
 over its text, its linked issues and its diff; an `escalate` that rests on live-host
 facts names them, the script checks each read-only as asiri (`sudo -n -l`,
 `command -v`, `id`, `systemctl --user cat`, `stat`, at most 8) and a second review over
@@ -1318,7 +1319,9 @@ told never to quote it, and a `~/` path is named unexpanded. `merge`: squash-mer
 the reviewed head, then made live with `ops-self-update.sh --approve-reviewed`. While a
 refused release or other `ops/**` commits wait on main it merges nothing but keeps
 reviewing, and what passed merges once they clear (#546); `block`: a review-report
-comment Phase 2 corrects; `escalate`: one comment and the owner's queue.
+comment Phase 2 corrects. An `escalate`, and a passed PR that touches the sensitive set
+or a new network host, takes the access review (`lib/access-review.sh`): merged when it
+loosens nothing, else one comment and the owner's queue.
 Every decision is logged and written as a Lachesis note; `pipeline-status` shows "ops
 PRs awaiting review"
 
@@ -1344,13 +1347,14 @@ reviews the PRs labelled `hold` or `needs-owner-review` in every registered repo
 no Claude call) and hands them back approved or blocked, or keeps them for the owner;
 ends every run by telling the owner what is next for `ops-approve.sh` (see "Held PRs")
 
-### `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`
+### `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh`
 
 `lib/held-review.sh` (sourced by `held-pr-review.sh`, `pr-maintenance-cron.sh`,
 `pr-review-cron.sh`): the held-PR review record pinned to a head. `lib/owner-digest.sh`
 (sourced by `held-pr-review.sh`, `ops-pr-review.sh`, `ops-approve.sh`): the owner's queue.
-`lib/owner-paths.sh` (sourced by `held-pr-review.sh`, `ops-pr-review.sh`): the paths only
-the owner may approve a change to.
+`lib/owner-paths.sh` (sourced by `held-pr-review.sh`, `ops-pr-review.sh`): the paths a
+change to which takes the access review. `lib/access-review.sh` (sourced by the same two):
+that review.
 
 ## Morning pass
 
