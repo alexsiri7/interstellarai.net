@@ -479,6 +479,7 @@ everything, one section.
 | `ops-pr-review.sh` | every 30 min (`5,35`), as asiri on `~/.claude` | reviews the PRs marked `ops-merge` |
 | `morning-pass.sh` | 07:30 daily, as asiri on `~/.claude` | the owner's morning pass |
 | `held-pr-review.sh` | every 30 min (`20,50`), as asiri on `~/.claude` | reviews the PRs labelled `hold` or `needs-owner-review` |
+| `lib/prior-review.sh` | sourced by `pr-review-cron.sh` | what a PR's last review report lets the next review skip or continue from |
 | `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
 | `lib/run-as.sh`, `lib/archon-shim/archon` | sourced by the archon-calling scripts | the `ARCHON_RUN_AS` flag (see "Factory user") and the owner-side `archon` that forwards to the factory user |
 
@@ -702,9 +703,27 @@ so the review sees the PR's head rather than `main`. A CLEAN PR on an
 `archon/task-archon-ship-*` head is skipped: its ship run reviewed it and
 `pr-maintenance` merges it on its next tick. Once `pr-maintenance` has launched a review
 correction for the PR at an earlier head (`<project>-<PR>.corrected`), the head is
-reviewed like any other. Each tick it also abandons (`archon workflow abandon`) every
+reviewed like any other. A PR that already has a review report is not reviewed from
+scratch (`lib/prior-review.sh`). Each tick it also abandons (`archon workflow abandon`) every
 running or paused `archon-review`/`archon-smart-pr-review` run whose PR GitHub reads as
 merged, whatever merged it (`lib/merged-reviews.sh`)
+
+### `lib/prior-review.sh`
+
+`prior_review_plan <project> <pr> <head> <base branch> <head branch>`: what the PR's
+newest trusted review report saves `pr-review-cron.sh`, as one of three answers.
+
+`skip` when the report is on this head, whatever its verdict, or says ready and the PR's
+diff is the same as at the reviewed commit (only the base moved); the head is recorded as
+reviewed. A PR a failed run left is not skipped for an unchanged diff: `pr-maintenance`
+merges it only on a report at its current head.
+
+`continue` when the head builds on the reviewed commit and archon still has the published
+report (`artifacts/runs/<run>/review/published/`): `archon-review` gets it as
+`prior_report`, checks its findings and reviews only what changed since.
+
+`full` for anything else: a rebased head, a report by `ops-pr-review.sh` or
+`held-pr-review.sh`, a retired report, or a failed lookup.
 
 ### `pipeline-health-cron.sh`
 
