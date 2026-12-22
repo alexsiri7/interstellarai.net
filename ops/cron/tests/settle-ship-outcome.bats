@@ -2699,6 +2699,17 @@ feedback_issue() {
     assert_parked 700
 }
 
+@test "reason: a cited spec path with a .. segment is neither looked up nor closes" {
+    printf 'Not done: blocked on nothing: requirements/../../../other/contents/spec.md:3 already states it on purpose.\nReport: /x\n' > "$RUN_LOG"
+    touch "$T/fixtures/file-requirements_.._.._.._other_contents_spec.md"
+
+    run "$SCRIPT" testproj 700 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 700
+    [ "$(gh_calls '/contents/requirements/\.\.')" -eq 0 ]
+}
+
 # The negative case: closing would change what the project should be.
 @test "negative: a verdict leaving a spec decision to the owner still asks the owner" {
     lachesis_on

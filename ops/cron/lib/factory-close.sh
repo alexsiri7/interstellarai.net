@@ -299,12 +299,14 @@ fc_setting_reading() {
 
 # fc_spec_paths <repo> <verdict text> — echoes the spec files the verdict
 # cites (path[:line], at most three checked) that exist on the default branch.
-# A spec file is one whose path names a spec or requirements document.
+# A spec file is one whose path names a spec or requirements document. A path
+# with a ".." segment is never looked up: it could address another API endpoint.
 fc_spec_paths() {
   local repo="$1" cite path found=""
   while IFS= read -r cite; do
     path="${cite%%:*}"
     [[ "$path" =~ (^|/)(open)?specs?(/|\.|-)|(^|/)requirements(/|\.)|(^|/)SPEC ]] || continue
+    [[ "/$path/" != */../* ]] || continue
     [ "$(gh api "repos/$repo/contents/$path" --jq '.type' 2>/dev/null)" = file ] || continue
     found+="${found:+, }\`$cite\`"
   done < <(grep -oE '[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*\.(md|ya?ml)(:[0-9]+)?' <<<"$2" \
