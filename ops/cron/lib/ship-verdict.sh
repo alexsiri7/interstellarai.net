@@ -31,6 +31,9 @@ VERDICT_RE='^(No delivery (needed|started)|Not done|No work owed in this reposit
 VERDICT_BLOCKED='Not done: blocked on '
 # outcome.ts's plan-level stop: planning stopped on a call it would not make.
 PLAN_STOP='Not done: planning stopped on calls only a person can make'
+# outcome.ts's split stop: triage routed the item `split`. Settle files its
+# pieces itself (settle_route_split, #421).
+SHIP_SPLIT_STOP='Not done: triage judged that the item cannot be built as one work item'
 
 SHIP_VERDICT_STOCK_WORDS='test|tests|testing|todo|tbd|fixme|placeholder|dummy|lorem|ipsum|xxx|foo|bar|baz|null|none|undefined|n|a|na'
 
@@ -56,6 +59,7 @@ verdict_is_placeholder() {
   reason=${reason#the work item needs contract work before a run can start.}
   reason=${reason#the investigation was inconclusive.}
   reason=${reason#"${PLAN_STOP#Not done: }".}
+  reason=${reason#"${SHIP_SPLIT_STOP#Not done: }, so the factory files its current pieces as sub-issues."}
   [[ "$reason" =~ \#[0-9] ]] && return 1
   words=$(tr '[:upper:]' '[:lower:]' <<<"$reason" | tr -cs 'a-z0-9' '\n' \
     | grep -vxE "$SHIP_VERDICT_STOCK_WORDS" | sort -u | grep -c .)
@@ -142,7 +146,7 @@ ship_verdict_line() {
           && blocked="${BASH_REMATCH[1]}; ${BASH_REMATCH[3]}"
         line="${VERDICT_BLOCKED}${blocked}. $summary" ;;
       needs_contract) line="Not done: the work item needs contract work before a run can start. $summary" ;;
-      split) line="Not done: triage judged that the item cannot be built as one work item, so archon-split files its pieces as separate issues. $summary" ;;
+      split) line="${SHIP_SPLIT_STOP}, so the factory files its current pieces as sub-issues. $summary" ;;
       refuted) line="No work owed in this repository: $summary" report=investigation.md ;;
       not_rooted) line="Not done: the investigation was inconclusive. $summary" report=investigation.md ;;
       ask)

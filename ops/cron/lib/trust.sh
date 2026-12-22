@@ -207,6 +207,31 @@ _TRUST_SOURCE_JQ='
       elif ($l | index("scraper-broken")) or ($b | test("_Filed automatically by musenmingle-ingest\\._")) then "musenmingle-health"
       else "" end;'
 
+# trust_bridge_sourced_or_restated <view> — true (rc 0) when $view (a single
+# issue's JSON, as returned by `gh issue view --json`) is a bridge's raw,
+# attacker-influenced text (Sentry, feedback, Annie, musenmingle — see
+# bridge_source above) or carries only screening's restatement
+# ($SCREEN_RESTATED_LABEL/$TRUST_SCREENED_LABEL, lib/screen.sh must already
+# be sourced): the one SEC-05 condition that must never be copied verbatim
+# into a new, trusted issue or model prompt. Sets src_source (the bridge
+# name, or "") and restated (1 or 0) in the caller's scope — the caller must
+# declare them `local` first. Fails closed: a source lookup that cannot run
+# (missing/renamed lib/trust.sh, a jq hiccup) reads as bridge-sourced (rc 0),
+# never as "not bridge-sourced" — the opposite direction would silently
+# disable this gate at the one moment it matters.
+trust_bridge_sourced_or_restated() {
+  local view="$1"
+  if ! src_source=$(jq -r "$_TRUST_SOURCE_JQ"' bridge_source' <<<"$view" 2>/dev/null); then
+    src_source=""
+    restated=1
+    return 0
+  fi
+  restated=0
+  jq -e --arg r "$SCREEN_RESTATED_LABEL" --arg s "$TRUST_SCREENED_LABEL" \
+    'any(.labels[]?.name; . == $r or . == $s)' <<<"$view" >/dev/null 2>&1 && restated=1
+  [ -n "$src_source" ] || [ "$restated" = 1 ]
+}
+
 # _trust_rows <json> — one row per item, fields separated by US (0x1f, not a
 # tab: read collapses runs of whitespace IFS, which would shift an empty field
 # into the next): number, author, isCrossRepository ("missing" when absent),
