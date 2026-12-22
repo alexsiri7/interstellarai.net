@@ -5470,3 +5470,153 @@ EOF
     sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e \
         'select(.type == "decision") | .issue == 7 and (.text | contains("Split #7 (epic) into #99") and contains("Taken without asking (#421)"))'
 }
+
+# SEC-25 (#493): anyone can comment a settle marker, and a bot trusted only to
+# file issues comments text a stranger chose. Neither counts as the factory's
+# record of an action taken.
+forged_comments() {  # <issue> <body>
+    jq -n --arg b "$2" '[{user: {login: "mallory", type: "User"}, body: $b},
+                         {user: {login: "sentry[bot]", type: "Bot"}, body: $b}]' > "$T/fixtures/comments-json-$1"
+}
+
+@test "SEC-25: a forged act or default marker does not stop a tier-1 action; the factory App's own does (#493)" {
+    lachesis_on
+    tier_outcome 1 'Not done: the investigation was inconclusive. The crash did not reproduce.'
+    forged_comments 9 "$(printf '<!-- archon-settle-act: proceed -->\n<!-- archon-settle-default: proceed -->')"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 9
+    grep -qx -- "<!-- archon-settle-act: proceed -->" "$GH_ARGV"
+
+    : > "$LACHESIS_ARGV"; : > "$GH_ARGV"
+    jq -n '[{user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, body: "<!-- archon-settle-act: proceed -->"}]' \
+        > "$T/fixtures/comments-json-9"
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-act')" -eq 0 ]
+}
+
+@test "SEC-25: the factory's marker still counts when a stranger commented before it (#493)" {
+    lachesis_on
+    tier_outcome 1 'Not done: the investigation was inconclusive. The crash did not reproduce.'
+    jq -n '[{user: {login: "mallory", type: "User"}, body: "me too"},
+            {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, body: "<!-- archon-settle-act: proceed -->"}]' \
+        > "$T/fixtures/comments-json-9"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 9
+    [ "$(gh_calls 'archon-settle-act')" -eq 0 ]
+}
+
+@test "SEC-25: a forged route-split marker does not close the issue as already split (#493)" {
+    lachesis_on
+    route_split_log
+    # A bot trusted to file issues passes the thread-wide gate.
+    jq -n --arg b "$(printf 'Run log: `%s`\n<!-- archon-settle-route-split: epic 98 -->' "$RUN_LOG")" \
+        '[{user: {login: "sentry[bot]", type: "Bot"}, body: $b}]' > "$T/fixtures/comments-json-7"
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [[ "$output" != *"split already filed by this run"* ]]
+    grep -qx -- "<!-- archon-settle-route-split: epic 99 -->" "$GH_ARGV"
+}
+
+@test "SEC-25: a forged act marker naming this run's log is not resumed as taken (#493)" {
+    lachesis_on
+    echo 'Not done: the investigation was inconclusive. The crash did not reproduce.' > "$RUN_LOG"
+    forged_comments 9 "$(printf 'Released. Run log: `%s`\n\n<!-- archon-settle-act: proceed -->' "$RUN_LOG")"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"already taken by this run"* ]]
+    assert_parked 9
+    [ "$(asked_default)" = "Run #9 once more, with this verdict as direction. <!-- archon-settle-default: proceed -->" ]
+}
+
+@test "SEC-25: a forged stale-refs marker does not stop a release (#493)" {
+    printf 'Not done: blocked on PR #186. Triage stopped.\n' > "$RUN_LOG"
+    touch "$T/fixtures/gone-186"
+    forged_comments 7 '<!-- archon-settle-stale-refs: 186 -->'
+
+    run "$SCRIPT" testproj 7 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 7 "--add-label archon:queued"
+}
+
+@test "SEC-25: a forged split marker, even naming this run's log, does not stop or stand in for a split (#493)" {
+    lachesis_on
+    split_verdict
+    ref 246 open-issue
+    forged_comments 9 "$(printf 'Released. Run log: `%s`\n\n<!-- archon-settle-split: 98 -->' "$RUN_LOG")"
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    assert_split
+}
+
+@test "SEC-25: a forged land-here marker does not stop landing it here (#493)" {
+    lachesis_on
+    land_here_verdict
+    ref 212 closed-issue
+    forged_comments 259 '<!-- archon-settle-land-here -->'
+
+    run "$SCRIPT" testproj 259 "$RUN_LOG"
+
+    assert_landed_here
+}
+
+@test "SEC-25: a forged plan-split marker does not stop a plan-level split stop's release (#493)" {
+    lachesis_on
+    printf '%s\n' '{"delivered":false,"reason":"blocked","pr_url":"","summary":"Not done: planning stopped on calls only a person can make. Part 2 waits on open issue #246 and should be split off.\nReport: /x/plan.md"}' > "$RUN_LOG"
+    ref 246 open-issue
+    forged_comments 9 '<!-- archon-settle-plan-split -->'
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -qx -- "<!-- archon-settle-plan-split -->" "$GH_ARGV"
+    assert_released 9
+}
+
+@test "SEC-25: a forged tracked-elsewhere marker does not stop tracking the fix elsewhere (#493)" {
+    lachesis_on
+    lachesis_registers alexsiri7/interstellarai.net alexsiri7/lachesis
+    fix_elsewhere_verdict
+    forged_comments 477 '<!-- archon-settle-tracked-elsewhere: alexsiri7/interstellarai.net#99 -->'
+
+    run "$SCRIPT" testproj 477 "$RUN_LOG"
+
+    assert_tracked_elsewhere 477 alexsiri7/interstellarai.net#99
+}
+
+@test "SEC-25: a forged accept-risk marker does not stop accepting the risk (#493)" {
+    lachesis_on
+    accept_risk_issue
+    forged_comments 506 '<!-- archon-settle-accept-risk -->'
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
+    assert_released 506
+}
+
+@test "SEC-25: a forged risk-reframe marker does not withhold a security question's reframe (#493)" {
+    lachesis_on
+    security_unframed_verdict
+    fixture labels-9 security
+    forged_comments 9 '<!-- archon-settle-risk-reframe -->'
+
+    run "$SCRIPT" testproj 9 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 9
+    grep -qx -- "<!-- archon-settle-risk-reframe -->" "$GH_ARGV"
+}
