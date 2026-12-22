@@ -100,7 +100,6 @@ async function uploadScreenshot(
   const form = new FormData();
   form.append("file", blob, `feedback-${Date.now()}.png`);
   form.append("repository_id", await getRepoId(token, repo));
-  form.append("authenticity_token", token);
 
   const res = await fetch(
     `https://uploads.github.com/repos/${repo}/issues/uploads`,
