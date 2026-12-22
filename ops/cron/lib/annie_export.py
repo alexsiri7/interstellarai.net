@@ -238,21 +238,41 @@ def review_file(name: str, annotations: list[dict], links: dict[str, tuple[str, 
     return "\n".join(lines)
 
 
-def main() -> None:
-    out, cache = Path(sys.argv[1]), Path(sys.argv[2])
-    rooms_path = Path(sys.argv[3]) if len(sys.argv) > 3 else None
-    data = json.load(sys.stdin)
-    objects = data.get("objects") or []
-    nodes = data.get("nodes") or []
-    rels = data.get("relationships") or []
-    images = data.get("images") or []
-    maps = {m["storyObjectId"]: m for m in data.get("maps") or []}
+def group_in_order(rows: list[dict], group_key: str, order_key: str) -> dict[str | None, list[dict]]:
+    """The rows by their `group_key`, each group in `order_key` order with ties broken by id."""
+    groups: dict[str | None, list[dict]] = {}
+    for row in sorted(rows, key=lambda r: (r[order_key], r["id"])):
+        groups.setdefault(row[group_key], []).append(row)
+    return groups
 
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    (out / "README.md").write_text(README)
 
+def assign_paths(objects: list[dict]) -> dict[str, Path]:
+    """Each object's file, relative to the output directory, by object id.
+
+    Objects of one type whose names share a slug are told apart by a `-2`, `-3`, ...
+    suffix. A location's file name without `.md` is its room id.
+    """
+    paths: dict[str, Path] = {}
+    used: set[Path] = set()
+    for obj in sorted(objects, key=lambda o: (o["type"], o["name"].lower(), o["id"])):
+        folder, stem = Path(slug(obj["type"])), slug(obj["name"])
+        path = folder / f"{stem}.md"
+        n = 2
+        while path in used:
+            path = folder / f"{stem}-{n}.md"
+            n += 1
+        used.add(path)
+        paths[obj["id"]] = path
+    return paths
+
+
+def rooms_json(objects: list[dict], paths: dict[str, Path]) -> str:
+    rooms = {o["id"]: paths[o["id"]].stem for o in objects if o["type"] == "LOCATION"}
+    return json.dumps(rooms, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def relationship_lines(objects: list[dict], rels: list[dict]) -> dict[str, list[str]]:
+    """Each related object's relationship sentences by object id, skipping a relationship with an unknown end."""
     names = {o["id"]: o["name"] for o in objects}
     related: dict[str, list[str]] = {}
     for r in rels:
@@ -262,80 +282,100 @@ def main() -> None:
         label = (r.get("label") or r.get("type") or "related").strip()
         related.setdefault(r["fromObjectId"], []).append(f"{label} → {b}")
         related.setdefault(r["toObjectId"], []).append(f"{a} → {label} (this)")
+    return related
 
-    paths: dict[str, Path] = {}
-    used: set[Path] = set()
-    for obj in sorted(objects, key=lambda o: (o["type"], o["name"].lower(), o["id"])):
-        path = out / slug(obj["type"]) / f"{slug(obj['name'])}.md"
-        n = 2
-        while path in used:
-            path = out / slug(obj["type"]) / f"{slug(obj['name'])}-{n}.md"
-            n += 1
-        used.add(path)
-        paths[obj["id"]] = path
-    links = {oid: (names[oid], path.relative_to(out).with_suffix("").as_posix()) for oid, path in paths.items()}
-    if rooms_path is not None:
-        rooms = {o["id"]: paths[o["id"]].with_suffix("").name for o in objects if o["type"] == "LOCATION"}
-        rooms_path.write_text(json.dumps(rooms, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
 
-    by_object: dict[str, list[dict]] = {}
-    for image in sorted(images, key=lambda i: (i["orderIndex"], i["id"])):
-        by_object.setdefault(image["storyObjectId"], []).append(image)
+def export_images(by_object: dict[str, list[dict]], paths: dict[str, Path], out: Path, cache: Path) -> dict[str, str]:
+    """Write every image under `out`, drop cached images no longer exported, and return each image's path by id."""
     image_paths: dict[str, str] = {}
     kept: set[str] = set()
     for oid, object_images in by_object.items():
         folder = paths[oid].with_suffix("")
-        folder.mkdir(parents=True, exist_ok=True)
+        (out / folder).mkdir(parents=True, exist_ok=True)
         for i, image in enumerate(object_images, 1):
             file = folder / f"{i:02d}-{slug(image['kind'])}.webp"
-            file.write_bytes(image_bytes(image, cache))
+            (out / file).write_bytes(image_bytes(image, cache))
             kept.add(f"{image['sha256']}.webp")
-            image_paths[image["id"]] = file.relative_to(out).as_posix()
+            image_paths[image["id"]] = file.as_posix()
     if cache.exists():
         for stale in cache.iterdir():
             if stale.name not in kept:
                 stale.unlink()
+    return image_paths
 
-    annotations: dict[str, list[dict]] = {}
-    for a in sorted(data.get("annotations") or [], key=lambda a: (a["createdAt"], a["id"])):
-        annotations.setdefault(a["locationId"], []).append(a)
 
+def object_files(data: dict, paths: dict[str, Path], images: dict[str, list[dict]],
+                 image_paths: dict[str, str]) -> dict[Path, str]:
+    """The text files of every story object, by path relative to the output directory."""
+    objects = data.get("objects") or []
+    links = {o["id"]: (o["name"], paths[o["id"]].with_suffix("").as_posix()) for o in objects}
+    related = relationship_lines(objects, data.get("relationships") or [])
+    maps = {m["storyObjectId"]: m for m in data.get("maps") or []}
+    annotations = group_in_order(data.get("annotations") or [], "locationId", "createdAt")
+    files: dict[Path, str] = {}
     for obj in objects:
         oid, path = obj["id"], paths[obj["id"]]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        object_images = [((out / image_paths[i["id"]]).relative_to(path.parent).as_posix(), i)
-                         for i in by_object.get(oid, [])]
+        object_images = [(Path(image_paths[i["id"]]).relative_to(path.parent).as_posix(), i)
+                         for i in images.get(oid, [])]
         map_file = None
         if oid in maps:
             map_path = path.with_suffix(".map.json")
-            map_path.write_text(map_json(maps[oid], links, image_paths))
+            files[map_path] = map_json(maps[oid], links, image_paths)
             map_file = map_path.name
         if oid in annotations:
-            path.with_suffix(".review.md").write_text(review_file(obj["name"], annotations[oid], links))
-        path.write_text(object_file(obj, related.get(oid, []), object_images, map_file))
+            files[path.with_suffix(".review.md")] = review_file(obj["name"], annotations[oid], links)
+        files[path] = object_file(obj, related.get(oid, []), object_images, map_file)
+    return files
 
-    # Outline: depth-first in orderIndex order, numbered so `ls` shows manuscript order.
-    children: dict[str | None, list[dict]] = {}
-    for node in nodes:
-        children.setdefault(node.get("parentId"), []).append(node)
+
+def outline_order(nodes: list[dict]) -> list[tuple[int, dict]]:
+    """The nodes in manuscript order (depth-first, siblings by orderIndex), each with its depth."""
+    children = group_in_order(nodes, "parentId", "orderIndex")
     order: list[tuple[int, dict]] = []
+    pending = [(0, node) for node in reversed(children.get(None, []))]
+    while pending:
+        depth, node = pending.pop()
+        order.append((depth, node))
+        pending += [(depth + 1, child) for child in reversed(children.get(node["id"], []))]
+    return order
 
-    def walk(parent: str | None, depth: int) -> None:
-        for node in sorted(children.get(parent, []), key=lambda n: (n["orderIndex"], n["id"])):
-            order.append((depth, node))
-            walk(node["id"], depth + 1)
 
-    walk(None, 0)
-    for i, (depth, node) in enumerate(order, 1):
-        path = out / "outline" / f"{i:03d}-{slug(node['title'])}.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        body = [f"# {node['title']}", "", f"- **Kind:** {node['type'].lower()}",
-                f"- **Depth:** {depth}", f"- **Status:** {node.get('status', '').lower()}", ""]
-        if node.get("synopsis"):
-            body += ["## Synopsis", "", node["synopsis"].rstrip(), ""]
-        if node.get("content"):
-            body += ["## Text", "", html_to_text(node["content"]), ""]
-        path.write_text("\n".join(body))
+def outline_file(depth: int, node: dict) -> str:
+    lines = [f"# {node['title']}", "", f"- **Kind:** {node['type'].lower()}",
+             f"- **Depth:** {depth}", f"- **Status:** {node.get('status', '').lower()}", ""]
+    if node.get("synopsis"):
+        lines += ["## Synopsis", "", node["synopsis"].rstrip(), ""]
+    if node.get("content"):
+        lines += ["## Text", "", html_to_text(node["content"]), ""]
+    return "\n".join(lines)
+
+
+def outline_files(nodes: list[dict]) -> dict[Path, str]:
+    """The outline's files by path relative to the output directory, numbered so `ls` shows manuscript order."""
+    return {Path("outline") / f"{i:03d}-{slug(node['title'])}.md": outline_file(depth, node)
+            for i, (depth, node) in enumerate(outline_order(nodes), 1)}
+
+
+def main() -> None:
+    out, cache = Path(sys.argv[1]), Path(sys.argv[2])
+    rooms_path = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+    data = json.load(sys.stdin)
+    objects = data.get("objects") or []
+
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    (out / "README.md").write_text(README)
+
+    paths = assign_paths(objects)
+    if rooms_path is not None:
+        rooms_path.write_text(rooms_json(objects, paths))
+    images = group_in_order(data.get("images") or [], "storyObjectId", "orderIndex")
+    image_paths = export_images(images, paths, out, cache)
+    files = object_files(data, paths, images, image_paths) | outline_files(data.get("nodes") or [])
+    for path, text in files.items():
+        (out / path).parent.mkdir(parents=True, exist_ok=True)
+        (out / path).write_text(text)
 
 
 if __name__ == "__main__":
