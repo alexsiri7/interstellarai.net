@@ -201,9 +201,9 @@ log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 notify() {
     local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if ! curl -s --fail -o /dev/null --max-time 20 \
+    if ! curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
         -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+        -d "$msg" 2>/dev/null; then
         log "WARNING: ntfy undelivered: $title"
     fi
 }
@@ -319,42 +319,12 @@ run_step() {
     return "$rc"
 }
 
-# _TEST_NAME_LEADING_WS / _TEST_NAME_TRAILING_TIME: the two ERE patterns that
-# strip a "(fail) <name>" line down to its bare name — leading whitespace,
-# the trailing bun timing. test_failures's sed pipeline and step_tail's awk
-# filter must agree on exactly this text, so both consume these same
-# variables instead of each carrying its own copy of the regex.
-_TEST_NAME_LEADING_WS='^[[:space:]]+'
-_TEST_NAME_TRAILING_TIME=' \[[0-9.]+m?s\]$'
-
-# step_tail: last 30 lines of the current step's raw log, indented. When
-# EXCUSED_NAMED_FAILURES names failures a baseline run already excused (see
-# baseline_tests), their own "(fail) <name>" lines are dropped first — the
-# issue already names only the genuinely new regressions, and re-including an
-# excused failure's own text here would re-leak it back into the issue body.
-# Each raw line is normalized the same way test_failures() builds the excused
-# names (leading whitespace and the trailing timing dropped) before the
-# excused-set lookup, so a new failure whose name merely starts with an
-# excused name's text — a longer, unrelated "(fail) ..." entry — keeps its own
-# line instead of being dropped by an unanchored substring match.
-step_tail() {
-    if [ -n "$EXCUSED_NAMED_FAILURES" ]; then
-        awk -v excused="$EXCUSED_NAMED_FAILURES" -v lead="$_TEST_NAME_LEADING_WS" -v trail="$_TEST_NAME_TRAILING_TIME" '
-            BEGIN { n = split(excused, list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1 }
-            { norm = $0
-              sub(lead, "", norm)
-              sub(trail, "", norm)
-              if (!(norm in seen)) print }
-        ' "$STEP_LOG" 2>/dev/null | tail -n 30 | sed 's/^/    /'
-    else
-        tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'
-    fi
-}
+step_tail() { tail -n 30 "$STEP_LOG" 2>/dev/null | sed 's/^/    /'; }
 
 # test_failures <log>: the named failures of a bun test log — "(fail) <name>"
 # lines with the package prefix kept and the timing dropped — sorted, unique.
 test_failures() {
-    grep -E '\(fail\) ' "$1" 2>/dev/null | sed -E "s/$_TEST_NAME_LEADING_WS//; s/$_TEST_NAME_TRAILING_TIME//" | sort -u
+    grep -E '\(fail\) ' "$1" 2>/dev/null | sed -E 's/^[[:space:]]+//; s/ \[[0-9.]+m?s\]$//' | sort -u
 }
 
 # unnamed_failure_count <log>: failures bun counted in its own per-package "N
@@ -592,13 +562,11 @@ group_counts() {
 PRISTINE=""
 TEST_REGRESSIONS=""
 PRISTINE_BUILD_FAILED=""
-EXCUSED_NAMED_FAILURES=""
 baseline_tests() {
     local step="$1"; shift
     local merged_log="$STEP_LOG" pristine_log after before after_unnamed before_unnamed new_unnamed new_unnamed_pkgs new_crashed_pkgs
     TEST_REGRESSIONS=""
     PRISTINE_BUILD_FAILED=""
-    EXCUSED_NAMED_FAILURES=""
     after=$(test_failures "$merged_log")
     [ -n "$after" ] || return 1
     if [ -z "$PRISTINE" ]; then
@@ -617,7 +585,6 @@ baseline_tests() {
     before_unnamed=$(unnamed_failure_count "$pristine_log")
     STEP_LOG="$merged_log"
     TEST_REGRESSIONS=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
-    EXCUSED_NAMED_FAILURES=$(comm -12 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -v '^$' || true)
     new_unnamed=$(comm -13 <(unnamed_failure_packages "$pristine_log" | tree_relative "$PRISTINE") \
         <(unnamed_failure_packages "$merged_log" | tree_relative "$WORKTREE") | grep -v '^$' || true)
     if [ -n "$new_unnamed" ]; then
@@ -663,18 +630,19 @@ drop_pristine() {
 }
 
 # test_fail_detail: the issue text for a failed test step — the regressions when a
-# baseline ran, else every failure, then the log's tail.
+# baseline ran, else every failure followed by the log's tail. The tail is left
+# out alongside the regressions: it would name the failures pristine excused.
 test_fail_detail() {
     if [ -n "$TEST_REGRESSIONS" ]; then
         printf 'Failing under the merge and not on pristine %s:\n\n' "$TAG"
         printf '%s\n' "$TEST_REGRESSIONS" | head -n 40 | sed 's/^/    /'
-    else
-        if [ -n "$PRISTINE_BUILD_FAILED" ]; then
-            printf 'Could not build pristine %s to compare against — see %s. Every current failure, not yet compared to pristine:\n\n' \
-                "$TAG" "$PRISTINE_BUILD_FAILED"
-        fi
-        test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
+        return
     fi
+    if [ -n "$PRISTINE_BUILD_FAILED" ]; then
+        printf 'Could not build pristine %s to compare against — see %s. Every current failure, not yet compared to pristine:\n\n' \
+            "$TAG" "$PRISTINE_BUILD_FAILED"
+    fi
+    test_failures "$STEP_LOG" | head -n 40 | sed 's/^/    /'
     step_tail
 }
 
@@ -1016,16 +984,6 @@ if ! run_step test-scripts "$WORKTREE" bun test --timeout 30000 ./scripts/ \
     fail_run test-scripts "scripts/ tests failed" "$(test_fail_detail)"
 fi
 drop_pristine
-# EXCUSED_NAMED_FAILURES is scoped to the test/test-scripts steps above —
-# both have now either passed or excused every named failure (any
-# non-excused failure already exited via fail_run, above). Clearing it here,
-# not inside drop_pristine itself, matters: drop_pristine also runs ahead of
-# fail_run's own test_fail_detail() in the two branches above, and clearing
-# it there would blank the step's own excused-failure filtering before
-# test_fail_detail ever reads it. A later step's own step_tail
-# (generate-bundled, push, the forge-check rollback) must never filter its
-# raw log through these two steps' excused names.
-EXCUSED_NAMED_FAILURES=""
 if grep -q '"generate:bundled"' "$WORKTREE/package.json" 2>/dev/null; then
     if ! run_step generate-bundled "$WORKTREE" bun run generate:bundled; then
         fail_run generate-bundled "bun run generate:bundled failed" "$(step_tail)"

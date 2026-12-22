@@ -116,11 +116,33 @@
 # skips the owner on a security decision, the other keeps the very owner
 # question #377 wanted gone. A fixed phrase the model commits to removes the
 # parsing question entirely. The issue runs again with direction to record it
-# as a documented, accepted risk and close it; a Lachesis note reports the
-# decision so the owner can reverse it. CRITICAL and HIGH findings, and any
-# verdict not in that exact form (including one that says the requirement
-# must change), still go to the owner, and it is never closed on the spec it
-# cites, which would skip the record.
+# as a documented, accepted risk and close it; the next morning pass lists the
+# decision from this script's log line (morning-pass.sh snap_accepted_risks)
+# so the owner can reverse it, and a Lachesis note records it too. CRITICAL
+# and HIGH findings, and any verdict not in that exact form (including one
+# that says the requirement must change), still go to the owner, and it is
+# never closed on the spec it cites, which would skip the record.
+#
+# A LOW finding whose main fix already merged is accepted the same way
+# (#427), with no requirement to cite: triage says so in a second fixed
+# grammar, RESIDUAL_RISK_RE, naming the merged pull request, the existing
+# limit that bounds the rest, and that no data is exposed. The LOW comes from
+# the body's first **Severity:** line and the merge is checked on GitHub, not
+# taken from the verdict. It shares the decision and its once-per-issue
+# marker with #377; MEDIUM and above, or any verdict not in the form, still
+# ask.
+#
+# A security finding that waits only on a production setting's value is one
+# of the closes with a reason, pickup on or off and on any tier (#455): it
+# closes when triage says so, exactly and with nothing else owed, in the
+# fixed grammar FC_SETTING_RE (lib/factory-close.sh), the finding is stated
+# MEDIUM or LOW severity, the setting is no secret, every PR it names is
+# merged, and the morning pass's latest record of that setting on the issue,
+# posted from the owner's own account in its fixed form, shows the value the
+# finding needs at every startup it covers. A record from anyone else,
+# startups that disagree, another value, a CRITICAL/HIGH or unstated
+# severity, or a blocked_reason that tacks on more than the fixed grammar
+# asks the owner as before.
 #
 # With Lachesis pickup on, a run that ends on a verdict, a pull request (or a
 # delivery that did not finish) or a result settle cannot read also leaves one
@@ -721,6 +743,34 @@ accept_risk_stop() {
   grep -qiE "$ACCEPT_RISK_RE" <<<"$verdict_block" && accept_cites=$(cited_requirements)
 }
 
+# The #427 fixed grammar (triage.md): the bounded rest of a LOW finding whose
+# main fix merged. The merged pull request is a ref (owner/repo#N when it
+# merged elsewhere); the risk and the bound are the model's own words, and
+# "data exposed: none" is its literal commitment, as "requirement change:
+# none" is for ACCEPT_RISK_RE.
+RESIDUAL_RISK_RE='a residual risk:[^;]*\S[^;]*; main fix: ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+ merged; bound:[^;]*\S[^;]*; data exposed: none(\.|$)'
+
+# residual_risk_stop — true when a "Not done: blocked on" verdict stops a
+# security finding whose body's first **Severity:** line says LOW with a
+# blocked_reason in the RESIDUAL_RISK_RE fixed grammar, and GitHub shows the
+# main fix it names as a merged pull request (#427). Sets accept_severity and
+# accept_fix. Anything else — MEDIUM or above, a ref that is an issue or an
+# unmerged PR, a failed lookup — falls through to the owner's question.
+accept_fix=""
+residual_risk_stop() {
+  local severity m ref fix_repo merged_at
+  [ "$security_label" = 1 ] && [ "$owner_blocked" = 0 ] && [[ "$verdict" == "$VERDICT_BLOCKED"* ]] || return 1
+  severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *[A-Za-z]+' <<<"$body" | grep -oE '[A-Za-z]+$')
+  [ "${severity^^}" = LOW ] || return 1
+  m=$(grep -m1 -oiE "$RESIDUAL_RISK_RE" <<<"$verdict_block") || return 1
+  ref=$(grep -oiE 'main fix: [^ ]+ merged' <<<"$m" | sed -E 's/^main fix: //I; s/ merged$//I')
+  fix_repo=$repo
+  [[ "$ref" == */* ]] && fix_repo=${ref%#*}
+  merged_at=$(gh api "repos/$fix_repo/issues/${ref##*#}" --jq '.pull_request.merged_at // empty' 2>/dev/null) || return 1
+  [[ "$merged_at" =~ ^[0-9]{4}- ]] || return 1
+  accept_severity=LOW accept_fix=$ref
+}
+
 # land_here_stop — true when the verdict stops on where to land the change.
 land_here_stop() {
   scope_stop || return 1
@@ -881,7 +931,38 @@ scope_stop && owner_only_blocker "$blocker_text" && owner_blocked=1
 [[ "$verdict" == "$VERDICT_BLOCKED"* ]] \
   && severity_owner_secret_sentence "$verdict_block" && tier=3
 accept_risk=0
-[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && accept_risk_stop && accept_risk=1
+[ "$health_filed" = 0 ] && [ "$tier" != 3 ] && { accept_risk_stop || residual_risk_stop; } && accept_risk=1
+
+# settle_setting_read <setting> <value> <#PR, #PR> — closes the issue when the
+# setting is no secret, every PR named is merged, and the morning pass's
+# record shows the value (fc_setting_reading). Otherwise logs why (not under
+# --recheck, which runs every tick) and returns.
+settle_setting_read() {
+  local setting="$1" want="$2" prs="$3" pr merged_at merged=() why
+  if grep -qiE "$FC_SECRET_SETTING_RE" <<<"$setting"; then
+    why="\`$setting\` names a secret"
+  else
+    while read -r pr; do
+      # gh api prints an HTTP error's body to stdout, past --jq: only a success
+      # whose output is a date is a merge.
+      merged_at=$(gh api "repos/$repo/issues/$pr" --jq '.pull_request.merged_at // empty' 2>/dev/null) \
+        || merged_at=""
+      if [[ ! "$merged_at" =~ ^[0-9]{4}- ]]; then
+        why="#$pr is not a merged pull request"
+        break
+      fi
+      merged+=("#$pr")
+    done < <(grep -oE '[0-9]+' <<<"$prs")
+    if [ -z "${why:-}" ] && why=$(fc_setting_reading "$repo" "$issue" "$setting" "$want"); then
+      close_detail="Reason: a production setting the morning pass read in the app's own startup logs is the value this finding needs, and its changes are merged (${merged[*]}) (#455). Evidence: ${why}"
+      close_as_done "the production setting $setting is confirmed as $want" --reason completed
+      close_detail=""
+      why="the close failed"
+    fi
+  fi
+  [ "$recheck" = 1 ] \
+    || echo "$(date -Is) [issue-pickup] $project: #$issue — production setting $setting not taken as confirmed: ${why}; left to the owner"
+}
 fc_decided=0
 case "$verdict" in
   "No delivery needed: "*|"$VERDICT_BLOCKED"*|"No work owed in this repository: "*) fc_decided=1 ;;
@@ -919,6 +1000,27 @@ if [ "$fc_decided" = 1 ] && [ "$view_ok" = 1 ]; then
 > ${fc_dec#*$'\t'}"
     close_as_done "the owner already decided to close it" --reason "not planned"
     close_detail=""
+  fi
+
+  # setting-read: a security finding that waits only on a production setting's
+  # value the morning pass recorded from the app's startup logs (#455). It
+  # stands in for the owner's answer, so like owner-decided it is taken on
+  # any tier; anything short of the whole rule asks the owner as before.
+  #
+  # Gated to a stated MEDIUM or LOW severity (owner review of 2026-12-19,
+  # the same **Severity:** line accept_risk_stop already trusts): a record
+  # counts only from the owner's own login with OWNER association, but that
+  # account is the one the factory's own gh also runs as, so a run a bad
+  # prompt or a compromised dependency misled could post a convincing-looking
+  # record itself and close its own finding. Restricting this path to the
+  # severities the factory is already trusted to decide alone bounds what a
+  # forged record can do; a CRITICAL or HIGH finding, or one with no stated
+  # severity, still asks the owner no matter what any record on it says.
+  setting_severity=$(grep -m1 -oiE '^\*\*Severity:\*\* *(MEDIUM|LOW)\b' <<<"$body" | grep -oiE '(MEDIUM|LOW)$')
+  if [ "$health_filed" = 0 ] && security_finding "$issue_labels" "$title" \
+      && [ -n "$setting_severity" ] \
+      && [[ "$verdict_block" =~ $FC_SETTING_RE ]]; then
+    settle_setting_read "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
   fi
 
   fc_cue_precedent=0
@@ -1635,30 +1737,43 @@ ${fix}
 }
 
 # settle_accept_risk — answers a MEDIUM or LOW security finding stopped only
-# on a requirement's trade-off (accept_risk_stop) with "accept and document",
-# releases the issue to run again with that as direction and exits 0 (#377).
+# on a requirement's trade-off (accept_risk_stop, #377), or a LOW one whose
+# main fix merged and whose rest is bounded (residual_risk_stop, #427), with
+# "accept and document", releases the issue to run again with that as
+# direction and exits 0. Its log line's "— accepted as a documented risk" is
+# what morning-pass.sh snap_accepted_risks lists for the owner to reverse.
 # Returns when the verdict is not such a stop or it was answered before, so a
 # run that comes back stopped again asks the owner. The release comes first,
 # as in settle_land_here.
 settle_accept_risk() {
   [ "$accept_risk" = 1 ] || return 0
   comments_carry '<!-- archon-settle-accept-risk -->' && return 0
+  local decision note reason
+  if [ -n "$accept_fix" ]; then
+    decision="This LOW security finding's main fix merged in ${accept_fix}, what remains exposes no data, and an existing limit bounds it, so the owner is not asked (#427). The next run records it as an accepted, documented risk in the project's security notes (what can still happen, what bounds it, and the merged fix), then closes this issue. A MEDIUM or higher finding, or one whose rest exposes data, still goes to the owner; say so here to reverse this."
+    note="Accepted LOW security finding #$issue as a documented risk: its main fix ${accept_fix} merged and an existing limit bounds the rest; released to run again to record the risk and close it. Taken without asking (#427); reverse it in the issue."
+    reason="main fix ${accept_fix} merged"
+  else
+    decision="This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this."
+    note="Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue."
+    reason=$accept_cites
+  fi
   if ! lachesis_release_issue "$repo" "$issue"; then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not release to run again"
     exit 1
   fi
   gh issue comment "$issue" --repo "$repo" --body "archon-ship finished without a PR: ${verdict}
 
-**Decision (factory, $(date +%F)): accept and document.** This ${accept_severity^^} security finding waits only on a trade-off ${accept_cites} already made, so the owner is not asked (#377). The next run records it as an accepted, documented risk in the project's security notes (what can happen, what bounds the worst case, and the requirement that chose it), then closes this issue. A CRITICAL or HIGH finding, or one whose fix would change a requirement, still goes to the owner; say so here to reverse this.
+**Decision (factory, $(date +%F)): accept and document.** ${decision}
 Released to run again with this as direction. ${requeue_note} Run log: \`${run_log}\`
 
 <!-- archon-settle-accept-risk -->
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || echo "$(date -Is) [issue-pickup] $project: #$issue — released, but could not comment the accept-and-document decision"
   lachesis_pickup_enabled && ! lachesis_note "$project" "$issue" \
-      "Accepted ${accept_severity^^} security finding #$issue as a documented risk: ${accept_cites} already made its trade-off; released to run again to record the risk and close it. Taken without asking (#377); reverse it in the issue. The run's verdict: ${verdict:0:300}" \
+      "${note} The run's verdict: ${verdict:0:300}" \
     && echo "$(date -Is) [issue-pickup] $project: #$issue — could not record the note in Lachesis"
-  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${accept_cites}); released to run again"
+  echo "$(date -Is) [issue-pickup] $project: #$issue — accepted as a documented risk (${reason}); released to run again"
   exit 0
 }
 

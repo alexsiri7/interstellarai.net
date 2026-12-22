@@ -32,7 +32,10 @@ setup() {
     # and later ones fail, to test a mid-loop filing failure on a multi-piece
     # split. GH_DEP_RC fails the native blocked_by POST, and its GET
     # reads blocked-by-<N> (default: none). `issue list` prints the issue-list
-    # fixture (default: none), or fails with GH_ISSUE_LIST_RC. The owner-step
+    # fixture (default: none), or fails with GH_ISSUE_LIST_RC. A missing
+    # ref-<N> fixture normally answers empty; GH_ISSUES_REAL_404 instead
+    # answers the raw error body GitHub actually sends on a 404, to model a
+    # failed lookup faithfully. The owner-step
     # conditions (#356) read the environments fixture (one name per line) and,
     # for repos/o/r/<path>, the fixture <path> with / as _ (absent = 404; a
     # line starting "gh:" is that error). GH_SUB_ISSUES_LINK_RC fails the
@@ -91,7 +94,12 @@ case "$*" in
   "api "*/dependencies/blocked_by*)
     n=$(sed -E 's#.*/issues/([0-9]+)/.*#\1#' <<<"$*")
     jq -r "$4" "$GH_FIXTURES/blocked-by-$n" 2>/dev/null || echo '[]' | jq -r "$4" ;;
-  "api "*/issues/*)   [ "$3" = --jq ] && jq -r "$4" "$GH_FIXTURES/ref-${2##*/}" 2>/dev/null ;;
+  "api "*/issues/*)
+    if [ ! -e "$GH_FIXTURES/ref-${2##*/}" ] && [ -n "${GH_ISSUES_REAL_404:-}" ]; then
+      echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/issues/issues#get-an-issue","status":"404"}'
+      exit 1
+    fi
+    [ "$3" = --jq ] && jq -r "$4" "$GH_FIXTURES/ref-${2##*/}" 2>/dev/null ;;
   *"issue list"*)     cat "$GH_FIXTURES/issue-list" 2>/dev/null || echo '[]'
                        exit "${GH_ISSUE_LIST_RC:-0}" ;;
   *"issue create"*)
@@ -3958,6 +3966,109 @@ LOG
     [[ "$output" == *"#506 — released, but could not comment the accept-and-document decision"* ]]
 }
 
+# ── Accepting a LOW finding whose main fix merged (#427) ──────────────────────
+
+# musenmingle #506 (a reusable contact-form token): its main fix merged in
+# #548 and the per-visitor rate limit bounded the rest, but no requirement
+# covered it, so the #377 grammar never fit and the owner was asked. The
+# second fixed grammar in triage.md names the merged fix, the bound and that
+# no data is exposed; settle checks the merge on GitHub.
+residual_risk_issue() {
+    cat > "$RUN_LOG" <<'LOG'
+Not done: blocked on a residual risk: a contact-form token stays reusable for up to 24 hours; main fix: #548 merged; bound: the per-visitor rate limit caps how often it can be replayed; data exposed: none. The token replay window is all that remains of the finding.
+- `Impact:` a replayed token can send a few more contact messages; no data is exposed.
+- `Likelihood:` low — it needs a captured token and stays under the rate limit.
+- `Options:` (a) accept the remaining window, no effort (recommended); (b) single-use tokens, a day of work.
+Report: /x/triage.md
+LOG
+    fixture title-506 '[Security] SEC-L3: Contact-form token reusable for 24 hours'
+    fixture body-506 "$(printf '**Severity:** LOW\n\n**Location:** `src/routes/contact.ts:30`\n\n**Description:** A contact-form token can be replayed until it expires.')"
+    fixture labels-506 "$(printf 'security\narchon:in-progress')"
+    ref 548 merged-pr
+}
+
+@test "residual risk, pickup on: a LOW finding whose main fix merged is accepted and runs again, asking nothing" {
+    lachesis_on
+    residual_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "\*\*Decision (factory, [0-9-]*): accept and document.\*\* This LOW security finding's main fix merged in #548" "$GH_ARGV"
+    grep -qx -- "<!-- archon-settle-accept-risk -->" "$GH_ARGV"
+    [ "$(gh_calls 'api repos/alexsiri7/testproj/issues/548 ')" -eq 1 ]
+    [ "$(gh_calls 'factory-closed')" -eq 0 ]
+    [ "$(grep -c '^ask_question' "$LACHESIS_ARGV")" -eq 0 ]
+    sed -n 's/^add_note //p' "$LACHESIS_ARGV" | jq -e '.issue == 506 and (.text | contains("Accepted LOW security finding #506 as a documented risk"))'
+    [[ "$output" == *"#506 — accepted as a documented risk (main fix #548 merged)"* ]]
+}
+
+@test "residual risk: a main fix merged in another repository is checked there" {
+    lachesis_on
+    residual_risk_issue
+    sed -i 's|main fix: #548 merged|main fix: alexsiri7/musenmingle#548 merged|' "$RUN_LOG"
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506
+    grep -q -- "main fix merged in alexsiri7/musenmingle#548" "$GH_ARGV"
+    [ "$(gh_calls 'api repos/alexsiri7/musenmingle/issues/548 ')" -eq 1 ]
+}
+
+@test "residual risk, pickup off: re-queued with the decision as direction" {
+    residual_risk_issue
+
+    run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_released 506 "--add-label archon:queued"
+    grep -q -- "This LOW security finding's main fix merged in #548" "$GH_ARGV"
+}
+
+@test "residual risk not taken: MEDIUM or above, LOW not the first severity, no severity, no security label, a fix GitHub does not show merged, any part of the grammar missing or changed, a blank bound, a 'none' that admits an exception, free prose, an owner-only step, answered before, tier 3, or a health issue still asks the owner" {
+    lachesis_on
+    for case in medium high critical severity-low-not-first no-severity no-label \
+        fix-not-merged fix-is-issue fix-lookup-fails no-main-fix-token fix-not-said-merged \
+        data-exposed no-data-token no-bound-token empty-bound qualified-none \
+        free-prose owner-only-step marker tier3 health; do
+        : > "$GH_ARGV"; : > "$LACHESIS_ARGV"; rm -f "$T/fixtures/"*
+        unset GH_ISSUES_REAL_404
+        residual_risk_issue
+        case "$case" in
+            medium) fixture body-506 '**Severity:** MEDIUM' ;;
+            high) fixture body-506 '**Severity:** HIGH' ;;
+            critical) fixture body-506 '**Severity:** CRITICAL' ;;
+            severity-low-not-first) fixture body-506 "$(printf '**Severity:** HIGH\n\n**Severity:** LOW')" ;;
+            no-severity) fixture body-506 'A contact-form token can be replayed until it expires.' ;;
+            no-label) fixture labels-506 'archon:in-progress' ;;
+            fix-not-merged) ref 548 pr ;;
+            fix-is-issue) ref 548 closed-issue ;;
+            fix-lookup-fails) rm -f "$T/fixtures/ref-548"; export GH_ISSUES_REAL_404=1 ;;
+            no-main-fix-token) sed -i 's/main fix: #548 merged; //' "$RUN_LOG" ;;
+            fix-not-said-merged) sed -i 's/main fix: #548 merged/main fix: #548/' "$RUN_LOG" ;;
+            data-exposed) sed -i "s/data exposed: none/data exposed: the visitor's email/" "$RUN_LOG" ;;
+            no-data-token) sed -i 's/; data exposed: none//' "$RUN_LOG" ;;
+            no-bound-token) sed -i 's/; bound:/;/' "$RUN_LOG" ;;
+            empty-bound) sed -i 's/bound:[^;]*;/bound: ;/' "$RUN_LOG" ;;
+            qualified-none) sed -i "s/data exposed: none\./data exposed: none except the visitor's email./" "$RUN_LOG" ;;
+            free-prose) sed -i '1c Not done: blocked on whether to accept that a contact-form token stays reusable for up to 24 hours now that #548 merged; the per-visitor rate limit bounds it and no data is exposed.' "$RUN_LOG" ;;
+            owner-only-step) sed -i 's/The token replay window/Single-use tokens need owner-only steps in the GitHub console. The token replay window/' "$RUN_LOG" ;;
+            marker) fixture comments-506 '<!-- archon-settle-accept-risk -->' ;;
+            tier3) sed -i 's/The token replay window/Single-use tokens need a production database migration. The token replay window/' "$RUN_LOG" ;;
+            health) fixture body-506 "$(printf '**Severity:** LOW\nAuto-filed by `pipeline-health-cron.sh`')" ;;
+        esac
+
+        run "$SCRIPT" testproj 506 "$RUN_LOG"
+
+        [ "$status" -eq 0 ] || { echo "case $case: status $status"; return 1; }
+        [ "$(gh_calls 'archon-settle-accept-risk')" -eq 0 ] || { echo "case $case accepted"; return 1; }
+        assert_parked 506
+        grep -q '^ask_question ' "$LACHESIS_ARGV" || { echo "case $case asked nothing"; return 1; }
+    done
+}
+
 # ── Archon v0.18: archon-ship's typed result (#410) ─────────────────────────
 # From 0.15 archon-ship returns build__report, which relays build__outcome
 # (.archon/workflows/sdlc/build-route/scripts/outcome.ts at v0.18.0):
@@ -4415,6 +4526,328 @@ handoffs() {
     run "$SCRIPT" --recheck testproj 9 "$RUN_LOG"
     [ "$status" -eq 1 ]
     run ! grep -q '^add_note' "$LACHESIS_ARGV"
+}
+
+# ── A production setting the morning pass read in the startup logs (#455) ────
+
+# musenmingle #505: the finding waited only on whether TRUSTED_PROXY_COUNT is
+# 1 in production, which the morning pass of 2026-12-17 read in the app's own
+# startup logs; its code change (#510 here) was merged.
+setting_issue() {
+    printf 'Not done: blocked on a confirmed production setting: `%s` = `1`; merged: #510\nReport: /x/triage.md\n' \
+        "${1:-TRUSTED_PROXY_COUNT}" > "$RUN_LOG"
+    fixture title-505 '[Security] Rate limits key on a client-supplied X-Forwarded-For hop'
+    fixture labels-505 "$(printf 'security\narchon:in-progress')"
+    fixture body-505 '**Severity:** MEDIUM'
+    ref 510 merged-pr
+}
+
+# setting_record <login> <association> <startups> <value at each startup...> —
+# the issue's comments: an older owner comment, then the morning pass's record,
+# whose Value line is the first startup's. Each startup line's quote is only
+# the setting's own part of that startup's log line — `TRUSTED_PROXY_COUNT=$v`
+# — never the line verbatim, even though the real startup log line also holds
+# other values (a request id, another setting) a record must never repeat.
+setting_record() {
+    local login="$1" assoc="$2" count="$3" value="$4" v day=14 lines=""
+    shift 3
+    for v in "$@"; do
+        day=$((day + 1))
+        lines+="- 2026-12-${day} 08:01 value \`$v\`: \`TRUSTED_PROXY_COUNT=$v\`"$'\n'
+    done
+    jq -n --arg login "$login" --arg assoc "$assoc" --arg value "$value" \
+        --arg rec "Production setting read in the app's startup logs (morning pass, 2026-12-17)
+
+Setting: \`TRUSTED_PROXY_COUNT\`
+Value: \`$value\`
+Startups: $count, 2026-12-15 to 2026-12-${day}
+${lines}
+<!-- morning-pass:production-setting -->
+<!-- lachesis:automated -->" '[
+      {user: {login: "alexsiri7"}, author_association: "OWNER", html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-1",
+       body: "Is TRUSTED_PROXY_COUNT 1 in production?"},
+      {user: {login: $login}, author_association: $assoc, html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-2",
+       body: $rec}
+    ]' > "$T/fixtures/comments-json-505"
+}
+
+@test "setting read: the morning pass's record of the needed value closes the finding, quoting it, asking nothing" {
+    lachesis_on
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "its changes are merged (#510)" "$GH_ARGV"
+    grep -q -- "at all 3 startups from 2026-12-15 to 2026-12-17 (https://github.com/alexsiri7/testproj/issues/505#issuecomment-2)" "$GH_ARGV"
+    [ "$(grep -c -- '^> 2026-12-1[5-7] 08:01 value `1`: `TRUSTED_PROXY_COUNT=1`$' "$GH_ARGV")" -eq 3 ]
+    [ "$(gh_calls 'musenmingle starting')" -eq 0 ]
+    [ -z "$(lachesis_asked)" ]
+}
+
+@test "setting read: a parked verdict closes under --recheck once the record is on the issue" {
+    setting_issue
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" --recheck testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    grep -q -- "issue close 505 --repo alexsiri7/testproj --reason completed --comment" "$GH_ARGV"
+    grep -q -- "--remove-label archon:skipped --add-label archon:done" "$GH_ARGV"
+}
+
+@test "setting read: the same record from another account, or none, asks the owner" {
+    lachesis_on
+    setting_issue
+    setting_record someone-else NONE 3 1 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+    [[ "$output" == *"no morning-pass record of \`TRUSTED_PROXY_COUNT\` is on the issue"* ]]
+
+    # The owner's login without OWNER association is not the owner either.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 NONE 3 1 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+
+    : > "$GH_ARGV"
+    rm "$T/fixtures/comments-json-505"
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    [ "$(gh_calls 'issue close')" -eq 0 ]
+}
+
+@test "setting read: startups that disagree, or another value than the finding needs, ask the owner" {
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 2 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"disagree on the value"* ]]
+
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 2 2 2
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"reads \`2\`, not the \`1\` the finding needs"* ]]
+}
+
+@test "setting read: each missing condition asks the owner" {
+    # A record whose startup count does not match its startup lines.
+    setting_issue
+    setting_record alexsiri7 OWNER 3 1 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"is not in the morning pass's form"* ]]
+
+    # A record that does not open with the form's heading.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 1 1
+    jq '.[1].body |= "Quoting the morning pass:\n\n" + .' "$T/fixtures/comments-json-505" > "$T/c" \
+        && mv "$T/c" "$T/fixtures/comments-json-505"
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+
+    # The finding's change is not merged.
+    : > "$GH_ARGV"
+    setting_record alexsiri7 OWNER 1 1
+    ref 510 pr
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"#510 is not a merged pull request"* ]]
+
+    # GitHub cannot say: real gh prints the error's body to stdout.
+    : > "$GH_ARGV"
+    rm -f "$T/fixtures/ref-510"
+    GH_ISSUES_REAL_404=1 run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"#510 is not a merged pull request"* ]]
+
+    # The setting is a secret: its record is never even read.
+    : > "$GH_ARGV"
+    setting_issue SESSION_SECRET
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [ "$(gh_calls '/comments')" -eq 0 ]
+
+    # Not a security finding.
+    : > "$GH_ARGV"
+    setting_issue
+    fixture title-505 'Rate limits key on the wrong hop'
+    fixture labels-505 'archon:in-progress'
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+}
+
+@test "setting read: a tier-3 finding closes too, since the record stands in for the owner's answer" {
+    setting_issue
+    tier_outcome 3 'Not done: blocked on a confirmed production setting: `TRUSTED_PROXY_COUNT` = `1`; merged: #510'
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+}
+
+@test "setting read: only the latest record counts, whichever value an older one read" {
+    # two_records <older value> <newer value> — both the owner's, in the form.
+    two_records() {
+        setting_record alexsiri7 OWNER 1 "$1"
+        mv "$T/fixtures/comments-json-505" "$T/older"
+        setting_record alexsiri7 OWNER 1 "$2"
+        jq -s '.[0] + [.[1][1] | .html_url |= sub("-2$"; "-3")]' "$T/older" "$T/fixtures/comments-json-505" > "$T/c" \
+            && mv "$T/c" "$T/fixtures/comments-json-505"
+    }
+    setting_issue
+    two_records 1 2
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"issuecomment-3 reads \`2\`, not the \`1\` the finding needs"* ]]
+
+    : > "$GH_ARGV"
+    two_records 2 1
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "issues/505#issuecomment-3):" "$GH_ARGV"
+}
+
+# FC_SETTING_RE hand-copies this grammar from triage.md, as SPLIT_RE does the
+# split's: a reword of the policy must still be recognized.
+@test "setting read: FC_SETTING_RE still matches the exact grammar triage.md specifies" {
+    local triage_md template filled
+    triage_md="$(cd "$(dirname "$SCRIPT")/../../.." && pwd)/.archon/sdlc/policy/triage.md"
+    template=$(grep -oE '`a confirmed production setting: .*#<PR>`' "$triage_md" | sed -E 's/^`//; s/`$//')
+    [ -n "$template" ]
+    filled=${template//<SETTING>/TRUSTED_PROXY_COUNT}
+    filled=${filled//<value the finding needs>/1}
+    filled=${filled//#<PR>, #<PR>/#510, #511}
+    [ "$filled" != "$template" ]
+    [[ "$filled" != *"<"* ]]
+
+    setting_issue
+    printf 'Not done: blocked on %s\nReport: /x/triage.md\n' "$filled" > "$RUN_LOG"
+    ref 511 merged-pr
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- "its changes are merged (#510 #511)" "$GH_ARGV"
+}
+
+# Owner review of 2026-12-19: FC_SETTING_RE was matched anywhere in the
+# verdict block with a plain =~ search, so a blocked_reason that opened with
+# the fixed wording and then tacked on a further, unrelated blocker still
+# matched and closed the finding, silently dropping the extra blocker.
+@test "setting read: the fixed wording with a further blocker tacked on still asks the owner" {
+    setting_issue
+    printf 'Not done: blocked on a confirmed production setting: `TRUSTED_PROXY_COUNT` = `1`; merged: #510; staging still needs the same setting confirmed separately.\nReport: /x/triage.md\n' \
+        > "$RUN_LOG"
+    setting_record alexsiri7 OWNER 1 1
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [ "$(gh_calls 'the production setting')" -eq 0 ]
+}
+
+# Owner review of 2026-12-19: the record counts only from the owner's login
+# with OWNER association, but that is also the account the factory's own gh
+# runs as, so a misled run could post a convincing record itself. Bounding
+# this close to the severities accept_risk_stop already trusts the factory to
+# decide alone (#377) limits what such a forged record could do: a CRITICAL
+# or HIGH finding, or one with no stated severity, still asks the owner
+# however complete and correct the record on it looks.
+@test "setting read: a CRITICAL/HIGH or unstated severity still asks the owner even with a valid record" {
+    for case in critical high no-severity; do
+        : > "$GH_ARGV"; rm -f "$T/fixtures/"*
+        setting_issue
+        case "$case" in
+            critical) fixture body-505 '**Severity:** CRITICAL' ;;
+            high) fixture body-505 '**Severity:** HIGH' ;;
+            no-severity) fixture body-505 'Rate limits key on the wrong hop.' ;;
+        esac
+        setting_record alexsiri7 OWNER 1 1
+
+        run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+        [ "$status" -eq 0 ]
+        assert_parked 505
+    done
+}
+
+# Owner review of 2026-12-19: a startup log line can hold more than the one
+# setting (another setting's value, a request id), and some repositories are
+# public, so the record — and this close's evidence, posted in a comment on
+# the same repository — must hold only the part of that line naming the
+# setting and its value, never the line verbatim.
+@test "setting read: the record and close quote only the setting's own part of a startup line that also holds other values" {
+    setting_issue
+    jq -n --arg rec "Production setting read in the app's startup logs (morning pass, 2026-12-17)
+
+Setting: \`TRUSTED_PROXY_COUNT\`
+Value: \`1\`
+Startups: 1, 2026-12-15 to 2026-12-15
+- 2026-12-15 08:01 value \`1\`: \`TRUSTED_PROXY_COUNT=1\`
+
+<!-- morning-pass:production-setting -->
+<!-- lachesis:automated -->" '[
+      {user: {login: "alexsiri7"}, author_association: "OWNER",
+       html_url: "https://github.com/alexsiri7/testproj/issues/505#issuecomment-2", body: $rec}
+    ]' > "$T/fixtures/comments-json-505"
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_factory_closed 505 "--reason completed"
+    grep -q -- '> 2026-12-15 08:01 value `1`: `TRUSTED_PROXY_COUNT=1`$' "$GH_ARGV"
+    # The real startup line this reading came from also carried a request id
+    # and another setting; neither reaches the record or the close comment.
+    [ "$(gh_calls 'request_id\|OTHER_SETTING\|musenmingle starting')" -eq 0 ]
+}
+
+# The pre-review record shape quoted the whole startup log line verbatim
+# after "value `<v>`: "; that tail is no longer fenced to only the setting's
+# part, so it must no longer be read as a record at all.
+@test "setting read: a startup line quoted in full, not fenced to only the setting's part, is no record" {
+    setting_issue
+    setting_record alexsiri7 OWNER 1 1
+    jq '.[-1].body |= sub("value `1`: `TRUSTED_PROXY_COUNT=1`"; "value `1`: [info] musenmingle starting, OTHER_SETTING=5 TRUSTED_PROXY_COUNT=1 request_id=abc123")' \
+        "$T/fixtures/comments-json-505" > "$T/c" && mv "$T/c" "$T/fixtures/comments-json-505"
+
+    run "$SCRIPT" testproj 505 "$RUN_LOG"
+
+    [ "$status" -eq 0 ]
+    assert_parked 505
+    [[ "$output" == *"is not in the morning pass's form"* ]]
+    [ "$(gh_calls 'OTHER_SETTING\|request_id')" -eq 0 ]
+}
+
+@test "setting read: the morning pass's prompt gives the record form settle reads" {
+    source "$(dirname "$SCRIPT")/factory-close.sh"
+    prompt="$(dirname "$SCRIPT")/../prompts/morning-pass.md"
+    grep -qF -- "$FC_SETTING_HEAD<today, YYYY-MM-DD>)" "$prompt"
+    grep -qxF -- "$FC_SETTING_MARKER" "$prompt"
+    grep -qxF -- 'Setting: `<SETTING>`' "$prompt"
+    grep -qxF -- 'Value: `<the value>`' "$prompt"
+    grep -qE -- '^Startups: <[^>]+>, <[^>]+> to <[^>]+>$' "$prompt"
+    grep -qE -- '^- <YYYY-MM-DD HH:MM> value `<[^>]+>`: `<[^>]+>`$' "$prompt"
 }
 
 # ── A triage `split` route (#421) ───────────────────────────────────────────

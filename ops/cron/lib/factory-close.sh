@@ -30,6 +30,17 @@
 #                  spec file that exists on the default branch.
 #   feedback       in-app feedback whose text describes no defect, which the
 #                  verdict calls praise or no defect.
+#   setting-read   a MEDIUM or LOW security finding that waits only on a
+#                  production setting's value, which the morning pass read in
+#                  the app's own startup logs and recorded on the issue
+#                  (#455). No cue: the verdict's fixed grammar (FC_SETTING_RE)
+#                  names it, matched only when it is the whole blocked_reason
+#                  — nothing else owed. The caller gates this one on severity
+#                  too (settle-ship-outcome.sh): a CRITICAL/HIGH or unstated
+#                  severity still asks the owner whatever the record says,
+#                  since the record's own "owner's login, OWNER association"
+#                  check cannot tell the owner's account apart from the
+#                  factory's own gh running as it.
 #
 # The caller vetoes precedent, spec and feedback on a tier-3 outcome
 # (lib/severity.sh) and on a verdict that leaves a spec decision to the owner
@@ -182,6 +193,17 @@ fc_alert_resolved() {
   esac
 }
 
+# fc_owner_latest <repo> <issue> <jq condition on a comment> — echoes the
+# repository owner's latest own comment (owner login, OWNER association) on
+# the issue that meets the condition, as a JSON [url, body] pair; empty when
+# there is none, false when the comments could not be read.
+fc_owner_latest() {
+  local owner="${1%%/*}"
+  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
+  jqf+=" | select($3) | [.html_url // \"\", .body] | @json"
+  gh api --paginate "repos/$1/issues/$2/comments" --jq "$jqf" 2>/dev/null | tail -n 1
+}
+
 # fc_owner_decision <repo> <issue> — echoes "<url><TAB><quote>" for the
 # owner's latest own comment on the issue when it says to close it. Every
 # factory comment is posted under the owner's token, so login and association
@@ -190,11 +212,9 @@ fc_alert_resolved() {
 # A latest own comment that does not say close (or says not to) decides
 # nothing, even when an older one did.
 fc_owner_decision() {
-  local repo="$1" issue="$2" owner="${1%%/*}" last url text
-  local jqf=".[] | select(.user.login == \"$owner\" and .author_association == \"OWNER\")"
-  jqf+=" | select((.body // \"\") | (contains(\"<!-- lachesis:automated -->\") or contains(\"<!-- archon\")) | not)"
-  jqf+=" | [.html_url // \"\", .body] | @json"
-  last=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq "$jqf" 2>/dev/null | tail -n 1) || return 1
+  local last url text
+  last=$(fc_owner_latest "$1" "$2" \
+    '(.body // "") | (contains("<!-- lachesis:automated -->") or contains("<!-- archon")) | not') || return 1
   [ -n "$last" ] || return 1
   url=$(jq -r '.[0]' <<<"$last" 2>/dev/null) text=$(jq -r '.[1]' <<<"$last" 2>/dev/null) || return 1
   grep -qiE "$FC_CLOSE_INTENT_RE" <<<"$text" || return 1
@@ -202,6 +222,79 @@ fc_owner_decision() {
   text=$(tr '\n' ' ' <<<"$text" | sed -E 's/ +/ /g; s/^ //; s/ $//')
   [ "${#text}" -gt 300 ] && text="${text:0:300}…"
   printf '%s\t%s\n' "$url" "$text"
+}
+
+# The blocked_reason this project's triage policy gives a security finding
+# that waits only on a production setting the morning pass read (#455):
+#   a confirmed production setting: `<SETTING>` = `<value the finding needs>`; merged: #<PR>, #<PR>
+# Anchored to the start of the verdict (owner review of 2026-12-19): matched
+# with a plain =~ search, a blocked_reason that opens with this fixed wording
+# and then tacks on another open blocker ("...merged: #510; also blocked on
+# OWNER_SECRET") still found the fixed-wording substring and closed the
+# finding, silently dropping the extra blocker the model was still raising.
+# The trailing `(\.|$)` requires the merged-PR list to end the reason outright
+# — the literal "." ship_verdict_line always appends before a real run's
+# summary, or the true end of the string a test fixture (or a v0.14 engine's
+# own plain-text line) gives with no summary at all. Anything else right there
+# — a semicolon, "and", free prose — means the reason owes more than this
+# form says, so it no longer matches and settle asks the owner as before.
+# "Not done: blocked on " is lib/ship-verdict.sh's VERDICT_BLOCKED, duplicated
+# as a literal rather than referenced: this file is sourced standalone by
+# pipeline-health-cron.sh, which never sources ship-verdict.sh.
+# shellcheck disable=SC2016,SC2034  # the backticks are literal; read by settle
+FC_SETTING_RE='^Not done: blocked on a confirmed production setting: `([A-Za-z_][A-Za-z0-9_.-]*)` = `([^`]+)`; merged: (#[0-9]+(, #[0-9]+)*)(\.|$)'
+# A setting whose name says it holds a credential. Its value is never
+# recorded, so no reading of it can confirm anything.
+# shellcheck disable=SC2034
+FC_SECRET_SETTING_RE='KEY|TOKEN|SECRET|PASS|CREDENTIAL|PRIVATE|DSN|AUTH|COOKIE|SALT|CERT'
+# The first line of the morning pass's record (prompts/morning-pass.md, "A
+# production setting read in the startup logs") and its marker.
+FC_SETTING_HEAD="Production setting read in the app's startup logs (morning pass, "
+FC_SETTING_MARKER='<!-- morning-pass:production-setting -->'
+
+# fc_setting_reading <repo> <issue> <setting> <value> — echoes the evidence
+# paragraph, and is true, when the morning pass's latest record of <setting>
+# on the issue shows <value> at every startup it covers. Otherwise echoes why
+# not and is false. The morning pass posts with the owner's own gh, so a
+# record counts only from the repository owner's login with OWNER
+# association: anyone can comment the same text on a public repository, or
+# type the lachesis:automated marker. A record must open with
+# FC_SETTING_HEAD, which no settle or park comment does.
+#
+# Each startup line's trailing quote must itself be backtick-quoted (owner
+# review of 2026-12-19): the morning pass's startup log line can hold more
+# than the one setting (another setting's value, a request id, a hostname),
+# and some repositories are public, so the record — and this close's evidence
+# paragraph, posted in a comment on the same repository — hold only the part
+# of that line naming the setting and its value, never the line verbatim. A
+# line whose quote is not fenced in backticks is not in the morning pass's
+# form at all, the same as a missing Startups: count below.
+# shellcheck disable=SC2016  # the backticks are the record's markdown
+fc_setting_reading() {
+  local repo="$1" issue="$2" setting="$3" want="$4" last url rec
+  local value count first lastd lines n values cond
+  cond="(.body // \"\") | gsub(\"\\r\"; \"\") | startswith(\"$FC_SETTING_HEAD\")"
+  cond+=" and contains(\"$FC_SETTING_MARKER\") and contains(\"\\nSetting: \`$setting\`\\n\")"
+  if ! last=$(fc_owner_latest "$repo" "$issue" "$cond"); then
+    echo "its comments could not be read"; return 1
+  fi
+  [ -n "$last" ] || { echo "no morning-pass record of \`$setting\` is on the issue"; return 1; }
+  url=$(jq -r '.[0]' <<<"$last") rec=$(jq -r '.[1] | gsub("\r"; "")' <<<"$last")
+  value=$(sed -nE 's/^Value: `([^`]+)`$/\1/p' <<<"$rec" | head -1)
+  read -r count first lastd < <(sed -nE \
+    's/^Startups: ([0-9]+), ([0-9]{4}-[0-9]{2}-[0-9]{2}) to ([0-9]{4}-[0-9]{2}-[0-9]{2})$/\1 \2 \3/p' <<<"$rec" | head -1)
+  lines=$(grep -E '^- [0-9]{4}-[0-9]{2}-[0-9]{2}[^`]* value `[^`]+`: `[^`]+`$' <<<"$rec")
+  n=$(grep -c . <<<"$lines")
+  if [ -z "$value" ] || [ -z "$count" ] || [ "$count" -lt 1 ] || [ "$n" -ne "$count" ]; then
+    echo "the record $url is not in the morning pass's form"; return 1
+  fi
+  values=$(sed -E 's/^[^`]* value `([^`]+)`: .*/\1/' <<<"$lines" | sort -u)
+  if [ "$values" != "$value" ]; then
+    echo "the startups the record $url covers disagree on the value ($(paste -sd, - <<<"$values"))"; return 1
+  fi
+  [ "$value" = "$want" ] || { echo "the record $url reads \`$value\`, not the \`$want\` the finding needs"; return 1; }
+  printf 'the morning pass read `%s` = `%s` in the app'\''s own startup log at all %s startups from %s to %s (%s):\n%s\n' \
+    "$setting" "$value" "$count" "$first" "$lastd" "$url" "$(sed -E 's/^- /> /' <<<"$lines")"
 }
 
 # fc_spec_paths <repo> <verdict text> — echoes the spec files the verdict

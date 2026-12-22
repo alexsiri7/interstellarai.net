@@ -83,9 +83,9 @@ notify() {
         log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
         return 0
     fi
-    curl -s -o /dev/null \
+    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
         -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null || true
+        -d "$msg" 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------

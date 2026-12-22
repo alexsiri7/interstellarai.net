@@ -75,9 +75,9 @@ log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 notify() {
     local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if ! curl -s --fail -o /dev/null --max-time 20 \
+    if ! curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
         -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null; then
+        -d "$msg" 2>/dev/null; then
         log "WARNING: ntfy undelivered: $title"
     fi
 }

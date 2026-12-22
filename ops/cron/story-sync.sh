@@ -85,8 +85,8 @@ mkdir -p "$STATE_DIR" "$LOG_DIR"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 notify() {
-  curl -s -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: ${4:-books}" \
-    -d "$2" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null || true
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: ${4:-books}" \
+    -d "$2" 2>/dev/null || true
 }
 
 # export_json <project-id> — the project's story bible as one JSON document.

@@ -20,7 +20,26 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
   - the owner already decided in the thread: say that the owner decided, and quote the
     owner's own comment (not one the factory posted);
   - the spec already decides it: cite the spec file and line (`path:line`);
-  - it is feedback that describes no defect: say so, and thank the sender.
+  - it is feedback that describes no defect: say so, and thank the sender;
+  - it is a MEDIUM or LOW security finding (the `security` label or a `[Security]`
+    title, and the `**Severity:**` line the security audit files it with) that waits
+    only on a production setting's value, and the morning pass recorded that value on
+    the issue from the app's own startup log (a comment opening `Production setting
+    read in the app's startup logs (morning pass, <date>)`, with the setting, the
+    value, only the part of each log line naming the setting and its value, and the
+    dates and number of startups covered), the setting is not a secret, every startup
+    shows the value the finding needs, and the finding needs nothing else: its code and
+    documentation changes are merged (#455). Declare `BLOCKED` with `blocked_reason`
+    exactly, and nothing else in it,
+    ``a confirmed production setting: `<SETTING>` = `<value the finding needs>`; merged: #<PR>, #<PR>``,
+    naming every merged pull request of the finding. Settle counts the record only
+    when the owner's own account posted it in that form, and closes only on that exact
+    `blocked_reason`: a verdict that adds another open blocker after the fixed wording
+    still asks the owner, the same text from anyone else counts for nothing, and the
+    `lachesis:automated` marker is no proof. When the startups disagree, the value is
+    another one, the setting is a secret, the finding is CRITICAL or HIGH severity (or
+    states none) or anything else is owed, state the stop in ordinary prose (never this
+    form), so the owner is asked.
   The pack's `NO_ACTION` closure can only carry the first two. For the others, declare
   `BLOCKED` with `blocked_reason` stating the reason and the evidence in the words
   above; `ops/cron/lib/settle-ship-outcome.sh` checks the evidence on GitHub, closes
@@ -64,15 +83,29 @@ The factory's triage policy for this project. It replaces the SDLC pack's defaul
     itself would not need to change; otherwise state the stop in ordinary prose
     (never this form) so the owner is asked. Always phrase a CRITICAL or HIGH
     finding in ordinary prose too.
+  - *Accept the bounded rest of a finding whose main fix merged, in a fixed
+    grammar.* A LOW security finding (the `security` label; its body states
+    `**Severity:** LOW`) whose main fix has merged, where what remains exposes no
+    data and an existing limit bounds the harm, and no other reason above applies
+    (#427): declare `BLOCKED` with `blocked_reason` exactly
+    `a residual risk: <what can still happen, one sentence>; main fix: #<N>
+    merged; bound: <the existing limit that bounds the harm, one sentence>; data
+    exposed: none`, where `#<N>` is the merged pull request (`owner/repo#<N>` when
+    it merged in another repository) and each part has no semicolon inside it.
+    `ops/cron/lib/settle-ship-outcome.sh` checks on GitHub that the pull request
+    merged, then decides alone. Use it only when all four hold; otherwise state
+    the stop in ordinary prose so the owner is asked. Never use it for MEDIUM or
+    above.
   - *The factory's own records are direction.* A comment headed
     `Scope (factory split, <date>)` is a split made under this rule: judge the item as
     scoped to what it keeps, as for an owner's dated scope section. A comment headed
     `Decision (factory, <date>): land it here` settles where the change lands. One
     headed `Decision (factory, <date>): accept and document` settles a MEDIUM or LOW
-    security finding whose trade-off a requirement already made (#377): record it as
+    security finding whose trade-off a requirement already made (#377), or a LOW one
+    whose main fix merged and whose rest an existing limit bounds (#427): record it as
     an accepted risk in the project's security notes (what can happen, what bounds the
-    worst case, the requirement that chose it) and close the item; never `BLOCKED` on
-    whether to accept it.
+    worst case, and the requirement that chose it or the merged fix) and close the
+    item; never `BLOCKED` on whether to accept it.
 - **Everything else goes to the owner.** Ask only when closing would change what the
   project should be (a spec decision: say that the spec would have to change), or when
   no reason above applies and no rule above decides it, or when the item waits on a

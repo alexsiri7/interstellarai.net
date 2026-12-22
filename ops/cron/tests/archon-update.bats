@@ -73,7 +73,6 @@ setup() {
     export STUB_VALIDATE_NEW_ERROR=""    # workflow that errors only under the new CLI
     export STUB_VALIDATE_NEW_DROP=""     # workflow the new CLI no longer lists
     export STUB_GENERATE_CHANGE=0        # 1: generate:bundled rewrites the generated file
-    export STUB_GENERATE_FAIL=""         # non-empty: generate:bundled exits 1, printing this text
     export STUB_BUN_LOCK_CHANGE=0        # 1: bun install (unfrozen) rewrites bun.lock
     export STUB_HEALTH_FAIL_VERSION=""   # live VERSION for which the health URL answers 500
     export STUB_FORGE_FAIL_VERSION=""    # live VERSION for which archon-forge-check fails
@@ -248,7 +247,6 @@ case "$*" in
         echo "Ran 147 tests across 3 files."
         exit "$rc" ;;
     "run generate:bundled")
-        if [ -n "$STUB_GENERATE_FAIL" ]; then echo "$STUB_GENERATE_FAIL"; exit 1; fi
         [ "$STUB_GENERATE_CHANGE" = 1 ] && echo "// regenerated for $(cat VERSION)" >> packages/workflows/src/defaults/bundled-defaults.generated.ts
         echo "Wrote bundled-defaults.generated.ts"; exit 0 ;;
     */packages/cli/src/cli.ts" validate workflows --cwd "*)
@@ -651,41 +649,6 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [ "$(live_branch)" = "upstream-sync-0.11.0" ]
     [ ! -d "$T/wt/archon-update-v0.11.0-pristine" ]
     ! git -C "$T/live" worktree list | grep -q pristine
-}
-
-@test "a later step's own failure log is not filtered through an earlier, unrelated step's excused test names" {
-    publish_release 0.11.0
-    export STUB_TEST_FAIL="widget renders"
-    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
-    # After step_tail's own normalization (leading whitespace and trailing
-    # timing stripped), this later step's raw line is an EXACT match for the
-    # excused name "@archon/cli test: (fail) widget renders" that the test
-    # step above excused — the one case an unanchored substring check could
-    # still wrongly drop even after the reset is in place. A different
-    # timing than the excused failure's own ([5000.00ms]) proves this is the
-    # later step's own line, not a leftover copy of the earlier one.
-    export STUB_GENERATE_FAIL="@archon/cli test: (fail) widget renders [9999.00ms]"
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [ "$(status_field last_run_failed)" = "generate-bundled" ]
-    grep -qF "$STUB_GENERATE_FAIL" "$GH_ARGV"
-}
-
-@test "a new regression whose name extends an excused failure's name as a prefix keeps its own raw log line" {
-    publish_release 0.11.0
-    export STUB_TEST_FAIL="renders widget"
-    export STUB_TEST_FAIL_PRISTINE="$STUB_TEST_FAIL"
-    export STUB_TEST_HIDDEN_FAIL="renders widget with extra children"
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [ "$(status_field last_run_failed)" = "test" ]
-    grep -q 'Failing under the merge and not on pristine v0.11.0' "$GH_ARGV"
-    grep -q 'renders widget with extra children' "$GH_ARGV"
-    # step_tail's raw-log tail, appended after the regression list, must keep
-    # the new regression's own timed line rather than dropping it as an
-    # unanchored substring match of the excused "renders widget" failure.
-    grep -q '(fail) renders widget with extra children \[5000.00ms\]' "$GH_ARGV"
-    ! grep -q '(fail) renders widget \[5000.00ms\]' "$GH_ARGV" || false
 }
 
 @test "a test failing only under the merge still fails, and the issue names only it" {

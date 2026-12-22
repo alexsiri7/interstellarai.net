@@ -76,8 +76,8 @@ notify() {
   local topic
   topic=$(secret_get NTFY_TOPIC)
   [ -n "$topic" ] || return 0
-  curl -fsS -m 15 -H "Title: $1" -H "Priority: high" -H "Tags: $2" -d "$3" \
-    "https://ntfy.sh/$topic" >/dev/null 2>&1 || log "ntfy failed"
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$topic") -fsS -m 15 -H "Title: $1" -H "Priority: high" -H "Tags: $2" -d "$3" >/dev/null 2>&1 \
+    || log "ntfy failed"
 }
 
 # The cron tick's heartbeat (pipeline-health's check_cron_heartbeats): a

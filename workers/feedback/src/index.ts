@@ -57,8 +57,18 @@ export class FeedbackQuota extends DurableObject {
     const now = new Date();
     const stored = await this.ctx.storage.get<QuotaState>("quota");
     const { admitted, state } = admit(stored, utcDay(now), network);
-    if (admitted) await this.ctx.storage.put("quota", state);
-    return { admitted, retryAfter: secondsUntilNextUtcDay(now) };
+    const retryAfter = secondsUntilNextUtcDay(now);
+    if (admitted) {
+      await this.ctx.storage.put("quota", state);
+      await this.ctx.storage.setAlarm(now.getTime() + retryAfter * 1000);
+    }
+    return { admitted, retryAfter };
+  }
+
+  // Network addresses are personal data: drop the day's counts once it ends.
+  async alarm(): Promise<void> {
+    const stored = await this.ctx.storage.get<QuotaState>("quota");
+    if (stored && stored.day !== utcDay(new Date())) await this.ctx.storage.deleteAll();
   }
 }
 
