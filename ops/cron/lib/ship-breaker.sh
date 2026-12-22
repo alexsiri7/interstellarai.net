@@ -301,6 +301,18 @@ ship_breaker_redact() {
     -e 's/\b([A-Z][A-Z0-9_]{2,})=[^[:space:]]+/\1=[redacted]/g'
 }
 
+# ship_breaker_redact_public — ship_breaker_redact, plus Google credentials and
+# email addresses, for tool output quoted in an issue on a public repo. Separate
+# because ops-pr-review.sh reads any redaction as "not verified", and a systemd
+# unit such as user@1000.service looks like an email address.
+ship_breaker_redact_public() {
+  ship_breaker_redact | sed -E \
+    -e 's/\bya29\.[A-Za-z0-9_.-]+/[redacted]/g' \
+    -e 's/\bAIza[A-Za-z0-9_-]{20,}/[redacted]/g' \
+    -e 's#\b1//[A-Za-z0-9_-]{20,}#[redacted]#g' \
+    -e 's/[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[redacted]/g'
+}
+
 # ship_breaker_verdict — reads ship_breaker_rows on stdin; prints
 # "ok", "workflow-scope" or "failed:<n>".
 ship_breaker_verdict() {

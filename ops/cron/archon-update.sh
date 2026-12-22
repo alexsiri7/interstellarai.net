@@ -196,6 +196,8 @@ secrets_load NTFY_TOPIC
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 # shellcheck source=lib/archon-active-runs.sh
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
+# shellcheck source=lib/ship-breaker.sh
+source "$SCRIPT_DIR/lib/ship-breaker.sh"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -236,7 +238,8 @@ write_status() {
 # file_issue <title> <body>: one issue per tag; the marker holds its URL.
 # With $TAG's issue open, the older tags' issues are moot: closed as superseded.
 file_issue() {
-    local title="$1" body="$2" marker="$ISSUE_MARKER_PREFIX$TAG" url
+    local title="$1" body marker="$ISSUE_MARKER_PREFIX$TAG" url
+    body=$(ship_breaker_redact_public <<<"$2")
     if [ -f "$marker" ]; then
         url=$(cat "$marker")
         log "issue for $TAG already filed: $url"

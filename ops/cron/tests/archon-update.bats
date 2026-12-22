@@ -120,6 +120,7 @@ case "$*" in
         if [ "$STUB_BUN_LOCK_CHANGE" = 1 ] && [ "$*" = "install" ]; then echo "# resolved by stub" >> bun.lock; fi
         exit 0 ;;
     "run type-check")
+        [ -z "${STUB_TYPECHECK_OUT:-}" ] || echo "$STUB_TYPECHECK_OUT"
         echo "@archon/cli type-check: Exited with code $STUB_TYPECHECK_RC"; exit "$STUB_TYPECHECK_RC" ;;
     "--filter * test"|"--filter * test "*)
         # A trailing (possibly empty) extra arg puts the real package-tests.ts in
@@ -609,6 +610,17 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
     [[ "$output" == *"deleting leftover local branch upstream-sync-0.11.0"* ]]
     [ "$(issues_filed)" -eq 1 ]
     [ -d "$wt" ]
+}
+
+@test "a secret in a failing step's output is not quoted in the public issue" {
+    publish_release 0.11.0
+    export STUB_TYPECHECK_RC=2
+    export STUB_TYPECHECK_OUT="src/a.ts(1,2): error TS2322 fetching with ghs_abcdefghijklmnopqrstuvwxyz"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ "$(issues_filed)" -eq 1 ]
+    grep -q 'src/a.ts(1,2): error TS2322 fetching with \[redacted\]' "$GH_ARGV"
+    ! grep -q 'ghs_' "$GH_ARGV"
 }
 
 @test "a failing test or a new validation error stops before the swap" {

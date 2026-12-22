@@ -628,3 +628,21 @@ three_repo_outage() {
     [[ "$output" == *"could not record the question in Lachesis"* ]]
     run ! grep -q 'issue edit\|issue comment' "$GH_ARGV"
 }
+
+@test "text for a public issue also loses Google credentials and emails, and keeps the error" {
+    run ship_breaker_redact_public <<'IN'
+login ya29.a0AfH6SMBexample expired
+key AIzaSyA1234567890abcdefghijklmnop refused
+refresh 1//0gAbCdEfGhIjKlMnOpQrStUv revoked
+account first.last+x@mail.example.com suspended
+push as ghs_abcdefghijklmnopqrstuvwxyz failed
+src/a.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.
+IN
+    [ "$status" -eq 0 ]
+    [ "$output" = "login [redacted] expired
+key [redacted] refused
+refresh [redacted] revoked
+account [redacted] suspended
+push as [redacted] failed
+src/a.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'." ]
+}
