@@ -215,6 +215,28 @@ class FuelRefreshTest(unittest.TestCase):
         self.assertIn("would call report_fuel {", out.getvalue())
 
 
+class LiveEffectsTest(unittest.TestCase):
+    """What the live adapter passes on from the probe, ntfy and Lachesis."""
+
+    def test_a_failed_probes_reason_reaches_the_caller(self) -> None:
+        with mock.patch.object(lr, "probe_fuel", return_value=(False, "run the installer")):
+            self.assertEqual(lr.LiveEffects(mock.Mock()).probe("main"), "run the installer")
+
+    def test_an_alert_names_the_account_and_says_whether_it_was_delivered(self) -> None:
+        for delivered in (True, False):
+            with mock.patch.object(lr, "notify", return_value=delivered) as notify:
+                self.assertIs(lr.LiveEffects(mock.Mock()).alert("main", "stale"), delivered)
+            title, message = notify.call_args.args
+            self.assertIn("main", title)
+            self.assertEqual(message, "stale")
+
+    def test_a_call_says_whether_lachesis_accepted_it(self) -> None:
+        for accepted in (True, False):
+            lachesis = mock.Mock()
+            lachesis.call.return_value = (accepted, "text")
+            self.assertIs(lr.LiveEffects(lachesis).call("report_usage", {}), accepted)
+
+
 class ProbeFuelTest(unittest.TestCase):
     """probe_fuel against a stand-in sudo: the argv it runs, and what each exit means."""
 
