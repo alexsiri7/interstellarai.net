@@ -137,6 +137,19 @@ launches() { grep -c "^workflow run " "$STUB_ARCHON_ARGV" || true; }
     [[ "$output" == *"proj: no PRs need AI maintenance"* ]]
 }
 
+@test "a PR carrying the factory's review report and a newer ops block report from the owner is corrected from the owner's (#471)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    jq -nc '[
+      {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+       body: "<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: ready\nContract: complete\n\n# Review report\n"},
+      {user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T01:00:00Z", updated_at: "2026-10-26T01:00:00Z",
+       body: "# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n"}
+    ]' > "$GH_COMMENTS_DIR/issues-600-comments.json"
+    tick
+    [ "$(launches)" -eq 1 ]
+    grep -q "^workflow run archon-assist --cwd $BASE_DIR/proj PR #600 on alexsiri7/proj is green, but its latest archon review report says ready: false, action: correct" "$STUB_ARCHON_ARGV"
+}
+
 @test "a CLEAN PR left by a failed run is the review retry's, not a correction's" {
     export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
     correct 600 aaaaaaa1
