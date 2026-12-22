@@ -1045,11 +1045,11 @@ hot-cache steps
 
 ### `tool-freshness.sh --apply`
 
-installed vs latest for claude (owner's and factory's), bun, gh, shellcheck, uv, node (newest LTS + EOL), Archon
-checkout, pg_dump; upgrades claude (both users), bun (not while an archon run is live; restarts
-archon-serve), gh, shellcheck and the postgresql-17 tree (checksums verified,
-self-tested, rolled back on failure; `lib/tool-update.sh`); one ntfy only when something
-was upgraded, failed, skipped or is still behind; result in
+installed vs latest for claude (owner's and factory's), bun, gh, shellcheck, uv, node
+(newest LTS + EOL), Archon checkout, pg_dump; upgrades claude (both users), bun (not while
+an archon run is live; restarts archon-serve), gh, shellcheck and the postgresql-17 tree
+(checksums verified, self-tested, rolled back on failure; `lib/tool-update.sh`); one ntfy
+only when something was upgraded, failed, skipped or is still behind; result in
 `~/.archon/pipeline-health-state/tool-freshness`
 
 ### `fetch-apks.sh` / `install-apks.sh`
