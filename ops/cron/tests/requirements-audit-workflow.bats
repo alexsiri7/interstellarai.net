@@ -226,6 +226,20 @@ yaml() { mkdir -p "$REPO/requirements"; echo "requirements: [{id: REQ-1, title: 
     [ "$(grep -c 'gh issue close' "$WORKFLOW")" -eq 2 ]
 }
 
+# A trigger_rule on synthesize or on a node acting on its output would let
+# one trace's half of the audit file issues, close them or open a PR (#463).
+@test "synthesize and every node acting on its output run only when both traces succeeded" {
+    node_block synthesize | grep -qxF '    depends_on: [trace-forward, trace-reverse]'
+    local node
+    for node in validate file-issues group-undocumented; do
+        node_block "$node" | grep -qE '^    depends_on: \[(.*, )?synthesize(, .*)?\]$'
+    done
+    node_block create-pr | grep -qE '^    depends_on: \[(.*, )?validate(, .*)?\]$'
+    for node in synthesize validate file-issues group-undocumented create-pr; do
+        if node_block "$node" | grep -q '^    trigger_rule:'; then return 1; fi
+    done
+}
+
 @test "coverage.yaml is validated and its PR opened only with the requirements.yaml source" {
     local node
     for node in validate create-pr; do

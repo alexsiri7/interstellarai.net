@@ -174,7 +174,7 @@ STUB
     export NTFY_TOPIC="test-topic"
     export CURL_ARGV="$T/curl-argv"
     : > "$CURL_ARGV"
-    curl() { printf '%s\n' "$*" >> "$CURL_ARGV"; }
+    curl() { if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi; printf '%s\n' "$*" >> "$CURL_ARGV"; }
     unset _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS
     # shellcheck source=../lib/trust.sh
     source "$(dirname "$SCRIPT_FILE")/lib/trust.sh"
