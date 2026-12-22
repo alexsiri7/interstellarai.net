@@ -11,7 +11,8 @@
 // client secret.
 
 import { DurableObject } from "cloudflare:workers";
-import { buildIssue, type FeedbackBody } from "./issue";
+import { labelsFor, validateFeedback } from "./feedback";
+import { buildIssue } from "./issue";
 import {
   admit,
   clientNetwork,
@@ -20,25 +21,12 @@ import {
   type QuotaState,
 } from "./quota";
 import { isJson } from "./request";
+import { decodeScreenshot, type ScreenshotResult } from "./screenshot";
 
 interface Env {
   FEEDBACK_TOKEN: string;
   FEEDBACK_QUOTA: DurableObjectNamespace<FeedbackQuota>;
 }
-
-const ALLOWED_REPOS = new Set<string>([
-  "alexsiri7/un-reminder",
-  "alexsiri7/cosmic-match",
-]);
-
-const LABEL_MAP: Record<string, string> = {
-  bug: "bug",
-  feature: "enhancement",
-  other: "feedback",
-};
-
-const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
-const MAX_MESSAGE_CHARS = 10_000;
 
 function json(
   body: unknown,
@@ -89,14 +77,11 @@ async function uploadScreenshot(
   token: string,
   repo: string,
   dataUrl: string,
-): Promise<string | null> {
-  const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
-  if (!base64) return null;
+): Promise<ScreenshotResult> {
+  const decoded = decodeScreenshot(dataUrl);
+  if ("skipped" in decoded) return decoded;
 
-  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-  if (bytes.length > MAX_SCREENSHOT_BYTES) return null;
-
-  const blob = new Blob([bytes], { type: "image/png" });
+  const blob = new Blob([decoded.bytes], { type: "image/png" });
   const form = new FormData();
   form.append("file", blob, `feedback-${Date.now()}.png`);
   form.append("repository_id", await getRepoId(token, repo));
@@ -113,12 +98,33 @@ async function uploadScreenshot(
       body: form,
     },
   );
-  if (!res.ok) return null;
+  if (!res.ok)
+    return { skipped: "upload-failed", detail: `upload returned ${res.status}` };
   const data = (await res.json()) as {
     href?: string;
     asset?: { href?: string };
   };
-  return data.href || data.asset?.href || null;
+  const url = data.href || data.asset?.href;
+  return url
+    ? { url }
+    : { skipped: "upload-failed", detail: "upload response has no href" };
+}
+
+// A screenshot that cannot be attached never stops the issue from being filed.
+async function attachScreenshot(
+  token: string,
+  repo: string,
+  dataUrl: string,
+): Promise<ScreenshotResult> {
+  const result = await uploadScreenshot(token, repo, dataUrl).catch(
+    (error: unknown): ScreenshotResult => ({
+      skipped: "upload-failed",
+      detail: String(error),
+    }),
+  );
+  if ("skipped" in result)
+    console.warn(`screenshot skipped for ${repo}: ${result.skipped} (${result.detail})`);
+  return result;
 }
 
 export default {
@@ -130,46 +136,38 @@ export default {
     const ip = req.headers.get("CF-Connecting-IP");
     if (!ip) return json({ error: "missing client address" }, 400);
 
-    let body: FeedbackBody;
+    let submission: unknown;
     try {
-      body = (await req.json()) as FeedbackBody;
+      submission = await req.json();
     } catch {
       return json({ error: "invalid JSON" }, 400);
     }
 
-    if (!ALLOWED_REPOS.has(body.repo))
-      return json({ error: "repo not allowed" }, 403);
-    if (!body.type || !(body.type in LABEL_MAP))
-      return json({ error: "invalid type" }, 400);
-    if (!body.message?.trim())
-      return json({ error: "message required" }, 400);
-    if (body.message.length > MAX_MESSAGE_CHARS)
-      return json({ error: "message too long" }, 400);
+    const validation = validateFeedback(submission);
+    if ("error" in validation)
+      return json({ error: validation.error }, validation.status);
+    const feedback = validation.ok;
 
     const token = env.FEEDBACK_TOKEN;
     if (!token) return json({ error: "worker not configured" }, 503);
 
-    const quota = env.FEEDBACK_QUOTA.get(env.FEEDBACK_QUOTA.idFromName(body.repo));
+    const quota = env.FEEDBACK_QUOTA.get(env.FEEDBACK_QUOTA.idFromName(feedback.repo));
     const { admitted, retryAfter } = await quota.admit(clientNetwork(ip));
     if (!admitted)
       return json({ error: "rate limit exceeded" }, 429, {
         "Retry-After": String(retryAfter),
       });
 
-    let screenshotUrl: string | null = null;
-    if (body.screenshot) {
-      try {
-        screenshotUrl = await uploadScreenshot(token, body.repo, body.screenshot);
-      } catch {
-        screenshotUrl = null;
-      }
-    }
+    const screenshot = feedback.screenshot
+      ? await attachScreenshot(token, feedback.repo, feedback.screenshot)
+      : null;
+    const screenshotUrl = screenshot && "url" in screenshot ? screenshot.url : null;
 
-    const { title, body: issueBody } = buildIssue(body, screenshotUrl);
-    const labels = [LABEL_MAP[body.type]];
+    const { title, body } = buildIssue(feedback, screenshotUrl);
+    const labels = labelsFor(feedback.type);
 
     const issueRes = await fetch(
-      `https://api.github.com/repos/${body.repo}/issues`,
+      `https://api.github.com/repos/${feedback.repo}/issues`,
       {
         method: "POST",
         headers: {
@@ -179,7 +177,7 @@ export default {
           "User-Agent": "feedback-worker",
           "X-GitHub-Api-Version": "2022-11-28",
         },
-        body: JSON.stringify({ title, body: issueBody, labels }),
+        body: JSON.stringify({ title, body, labels }),
       },
     );
 
@@ -190,7 +188,14 @@ export default {
       number: number;
     };
     return json(
-      { success: true, issueUrl: issue.html_url, issueNumber: issue.number },
+      {
+        success: true,
+        issueUrl: issue.html_url,
+        issueNumber: issue.number,
+        ...(screenshot && {
+          screenshot: "url" in screenshot ? "attached" : screenshot.skipped,
+        }),
+      },
       201,
     );
   },
