@@ -15,8 +15,10 @@ setup() {
     export HOME="$T/home"
     STUB_BIN="$HOME/.local/bin"
     mkdir -p "$STUB_BIN" "$T/gh"
-    unset _ARCHON_TRUST_SH _ARCHON_SCREEN_SH _LACHESIS_SH _HELD_REVIEW_SH _OWNER_DIGEST_SH _OWNER_PATHS_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS ARCHON_RUNAS_PROTECTED_REPOS OWNER_DIGEST_WEEK
+    unset _ARCHON_TRUST_SH _ARCHON_SCREEN_SH _LACHESIS_SH _HELD_REVIEW_SH _OWNER_DIGEST_SH _OWNER_PATHS_SH _ACCESS_REVIEW_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS ARCHON_RUNAS_PROTECTED_REPOS OWNER_DIGEST_WEEK
     export ARCHON_CRON_TRUST_FILE="$T/no-trust.env"
+    export ACCESS_REVIEW_LOG="$T/access.log"
+    export TRUST_LAUNCH_DIR="$T/launches"
     export NTFY_TOPIC=test-topic
     export TRUST_STATE_DIR="$T/trust"
     export HELD_REVIEW_STATE="$T/held"
@@ -42,6 +44,7 @@ case "$1 $2" in
       *" --name-only "*) cat "$GH/files-$3" ;;
       *) cat "$GH/diff-$3" ;;
     esac ;;
+  "api --paginate") p="${3%/events}"; cat "$GH/events-${p##*/}.json" 2>/dev/null || echo '[]' ;;
   "issue view") cat "$GH/issue-$3.json" 2>/dev/null || echo '{"title":"Fix the thing","body":"Please fix it.","labels":[]}' ;;
   "pr comment")
     [ -n "${GH_COMMENT_FAILS:-}" ] && exit 1
@@ -53,7 +56,14 @@ case "$1 $2" in
 esac
 exit 0
 STUB
-    printf '#!/usr/bin/env bash\nprintf "claude %%s\\n" "$*" >> "%s/argv"\ncat > "%s/prompt"\nprintf "%%s" "$CLAUDE_OUT"\n' "$T" "$T" > "$STUB_BIN/claude"
+    # claude: the access review (its schema has no findings) answers $ACCESS_OUT.
+    cat > "$STUB_BIN/claude" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *'"findings"'*) printf 'claude %s\n' "$*" >> "$T/argv"; cat > "$T/prompt"; printf '%s' "$CLAUDE_OUT" ;;
+  *) echo access-review >> "$T/argv"; cat > "$T/access-prompt"; printf '%s' "${ACCESS_OUT:-}" ;;
+esac
+STUB
     printf '#!/usr/bin/env bash\nprintf "curl %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/curl"
     printf '#!/usr/bin/env bash\nprintf "lachesis %%s\\n" "$*" >> "%s/argv"\necho "{}"\n' "$T" > "$LACHESIS_CALL_CMD"
     chmod +x "$STUB_BIN"/* "$LACHESIS_CALL_CMD"
@@ -99,8 +109,13 @@ verdict() { # verdict approve|block|owner [blocking finding title] — MATCHES=f
     local findings='[]'
     [ -n "${2:-}" ] && findings=$(jq -nc --arg t "$2" '[{severity: "blocking", file: "src/x.ts", line: 3, title: $t, detail: "it breaks"}]')
     CLAUDE_OUT=$(jq -nc --arg v "$1" --argjson f "$findings" --argjson m "${MATCHES:-true}" \
-      '{type: "result", is_error: false, structured_output: {verdict: $v, matches_issue: $m, summary: "looked at it", findings: $f}}')
+      '{type: "result", is_error: false, structured_output: {verdict: $v, matches_issue: $m, access: false, summary: "looked at it", findings: $f}}')
     export CLAUDE_OUT
+}
+
+access() { # access safe|owner [reason]
+    ACCESS_OUT=$(jq -nc --arg v "$1" --arg r "${2:-reads only}" '{is_error: false, structured_output: {verdict: $v, reason: $r}}')
+    export ACCESS_OUT
 }
 
 review() { run "$CRON/held-pr-review.sh" "$@"; [ "$status" -eq 0 ]; }
@@ -208,16 +223,20 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 1 ]
 }
 
-@test "acceptance (b): a PR that edits workflow permissions waits for the owner, who gets one ntfy about it" {
+@test "acceptance (b): a PR that widens workflow permissions waits for the owner, who gets one ntfy about it" {
+    verdict approve; access owner "it lets the workflow write contents"
     held word-coach-annie 1292 "$SHA1" hold
     printf '.github/workflows/deploy.yml\n' > "$GH/files-1292"
     printf 'diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml\n--- a/.github/workflows/deploy.yml\n+++ b/.github/workflows/deploy.yml\n@@ -1 +1,3 @@\n name: deploy\n+permissions:\n+  contents: write\n' > "$GH/diff-1292"
     export OWNER_DIGEST_WEEK=2026-W46
     review
-    [ "$(calls claude)" -eq 0 ]
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls access-review)" -eq 1 ]
+    [ ! -e "$ACCESS_REVIEW_LOG" ]
+    grep -q "deploy.yml (workflow permissions, secrets or tokens)" "$T/access-prompt"
     [ "$(calls 'gh pr edit')" -eq 0 ]
     [ "$(calls 'gh pr comment')" -eq 1 ]
-    grep -q "Waiting for the owner: .*deploy.yml (workflow permissions, secrets or tokens)" "$T/comments"
+    grep -q "Waiting for the owner: it changes who can do what — it lets the workflow write contents" "$T/comments"
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/word-coach-annie-1292")" = "owner hold" ]
     [ "$(calls 'gh issue create')" -eq 0 ]
     [ "$(calls 'lachesis ask_question')" -eq 0 ]
@@ -230,6 +249,76 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     export OWNER_DIGEST_WEEK=2026-W47
     review
     [ "$(calls curl)" -eq 2 ]
+}
+
+@test "access: a PR on the list that loosens nothing is approved without the owner, and recorded" {
+    held catscape 22 "$SHA1" hold
+    files 22 .github/CODEOWNERS
+    verdict approve; access safe "it only adds an owner"
+    review
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-22")" = approve ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/catscape-22" ]
+    grep -q " https://github.com/alexsiri7/catscape/pull/22 it only adds an owner$" "$ACCESS_REVIEW_LOG"
+}
+
+@test "access: the first review can ask for it on a PR off the list; a block never reaches it" {
+    held catscape 22 "$SHA1" hold
+    verdict approve; access owner "it skips a test job"
+    CLAUDE_OUT=$(jq -c '.structured_output.access = true' <<<"$CLAUDE_OUT")
+    review
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-22")" = owner ]
+    held catscape 23 "$SHA2" hold
+    files 23 .github/CODEOWNERS
+    verdict block "breaks"
+    review
+    [ "$(calls access-review)" -eq 1 ]
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-23")" = block ]
+}
+
+@test "access: a failed or malformed answer, or a pass that cannot be recorded, approves nothing" {
+    held catscape 22 "$SHA1" hold
+    files 22 .github/CODEOWNERS
+    verdict approve
+    ACCESS_OUT='{"structured_output":{"verdict":"yes","reason":"x"}}' review
+    [ ! -e "$HELD_REVIEW_STATE/catscape-22" ]
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+    access safe
+    : > "$T/file"
+    ACCESS_REVIEW_LOG="$T/file/log" review
+    [ ! -e "$HELD_REVIEW_STATE/catscape-22" ]
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+}
+
+@test "access: from an issue only screening vetted it is the owner's, with no Claude call" {
+    held catscape 22 "$SHA1" hold
+    files 22 .github/CODEOWNERS
+    echo '[{"event":"labeled","label":{"name":"archon:auto-approved"},"actor":{"login":"x"},"created_at":"2026-01-01T00:00:00Z"}]' > "$GH/events-44.json"
+    # The PR links #30 only; its launch record names #44.
+    view_set 22 '.headRefName = "archon/task-archon-ship-a"'
+    mkdir -p "$TRUST_LAUNCH_DIR"; printf '1\t44\tarchon/task-archon-ship-a\n' > "$TRUST_LAUNCH_DIR/catscape"
+    verdict approve; access safe
+    review
+    [ "$(calls claude)" -eq 0 ]
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-22")" = owner ]
+    grep -q "issue #44 came through a public form" "$T/comments"
+}
+
+@test "size: recorded test data is left out of a diff too large with it, code never is" {
+    held catscape 22 "$SHA1" hold
+    { printf 'diff --git a/tests/fixtures/p.html b/tests/fixtures/p.html\nnew file mode 100644\n--- /dev/null\n+++ b/tests/fixtures/p.html\n@@ -0,0 +1,2000 @@\n'
+      yes '+<p>page</p>' | head -n 2000
+      printf 'diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-old\n+realcode\n'; } > "$GH/diff-22"
+    verdict approve
+    HELD_REVIEW_MAX_DIFF_BYTES=2000 review
+    grep -q '^+realcode' "$T/prompt"
+    grep -q 'test data, not shown' "$T/prompt"
+    ! grep -q '<p>page' "$T/prompt"
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-22")" = approve ]
+    held catscape 23 "$SHA2" hold
+    sed 's#tests/fixtures/p.html#tests/fixtures/p.sh#g' "$GH/diff-22" > "$GH/diff-23"
+    HELD_REVIEW_MAX_DIFF_BYTES=2000 review
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-23")" = owner ]
 }
 
 @test "floor: a PR whose text or linked issue states a merge precondition is the owner's, with no Claude call (#325)" {
@@ -271,6 +360,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     held catscape 22 "$SHA1" hold
     files 22 .github/CODEOWNERS
     mkdir -p "$OWNER_DIGEST_STATE"; echo "2026-W45 476" > "$OWNER_DIGEST_STATE/filed"
+    verdict approve; access owner
     export OWNER_DIGEST_WEEK=2026-W46
     review
     [ "$(calls curl)" -eq 1 ]
@@ -325,9 +415,9 @@ calls() { grep -c "^$1" "$T/argv" || true; }
 @test "hold_for_owner: a digest-queue write failure keeps the label and posts nothing" {
     held catscape 47 "$SHA1" needs-owner-review
     files 47 .github/CODEOWNERS
+    verdict approve; access owner
     export OWNER_DIGEST_STATE=/proc/self/owner-digest-unwritable
     review catscape
-    [ "$(calls claude)" -eq 0 ]
     [ "$(calls 'gh pr comment')" -eq 0 ]
     [ "$(calls 'gh pr edit')" -eq 0 ]
     [ ! -e "$HELD_REVIEW_STATE/catscape-47" ]

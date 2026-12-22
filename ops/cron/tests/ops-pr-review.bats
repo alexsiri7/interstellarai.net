@@ -16,9 +16,10 @@ setup() {
     export HOME="$T/home"
     STUB_BIN="$HOME/.local/bin"
     mkdir -p "$STUB_BIN" "$T/gh"
-    unset _ARCHON_TRUST_SH _ARCHON_DEADLINES_SH _OWNER_DIGEST_SH _OWNER_PATHS_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS DEADLINE_FRESH_SECONDS DEADLINE_NOW
+    unset _ARCHON_TRUST_SH _ARCHON_DEADLINES_SH _OWNER_DIGEST_SH _OWNER_PATHS_SH _ACCESS_REVIEW_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS DEADLINE_FRESH_SECONDS DEADLINE_NOW
     export ARCHON_RUN_AS=archon
     export ARCHON_CRON_TRUST_FILE="$T/no-trust.env"
+    export ACCESS_REVIEW_LOG="$T/access.log"
     export NTFY_TOPIC=test-topic
     export TRUST_STATE_DIR="$T/trust"
     export DEADLINE_STATE_DIR="$T/deadlines"
@@ -51,9 +52,16 @@ esac
 exit 0
 STUB
     # claude: call n saves its prompt as prompt and prompt-<n>, and answers
-    # claude-out-<n> when there is one, else $CLAUDE_OUT.
+    # claude-out-<n> when there is one, else $CLAUDE_OUT. The access review (its
+    # schema has no findings) is not counted: it answers $ACCESS_OUT, by default
+    # that the PR is the owner's, for the first review's reason.
     cat > "$STUB_BIN/claude" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$*" != *'"findings"'* ]]; then
+  echo access-review >> "$T/argv"; cat > "$T/access-prompt"
+  printf '%s' "${ACCESS_OUT-$(jq -Rsc '{is_error: false, structured_output: {verdict: "owner", reason: rtrimstr("\n")}}' < <(sed -n 's/^The first review escalated it: //p' "$T/access-prompt"))}"
+  exit
+fi
 printf 'claude %s\n' "$*" >> "$T/argv"
 n=$(( $(cat "$T/claude-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/claude-n"
 cat > "$T/prompt"; cp "$T/prompt" "$T/prompt-$n"
@@ -111,6 +119,11 @@ out_n() { # out_n <n> merge|block|escalate [host_checks json] — claude's answe
     jq -nc --arg v "$2" --argjson h "${3:-[]}" \
       '{type: "result", is_error: false, structured_output: {verdict: $v, matches_issue: true, summary: "looked at it", findings: [], host_checks: $h}}' \
       > "$T/claude-out-$1"
+}
+
+access() { # access safe|owner [reason]
+    ACCESS_OUT=$(jq -nc --arg v "$1" --arg r "${2:-reads only}" '{is_error: false, structured_output: {verdict: $v, reason: $r}}')
+    export ACCESS_OUT
 }
 
 SUDOERS_CONCERN='[{"kind": "sudo", "arg": "", "claim": "asiri may not run sudo -n -u archon setpriv"}]'
@@ -171,21 +184,60 @@ calls() { grep -c "^$1" "$T/argv" || true; }
 }
 
 # ---------------------------------------------------------------- decisions
-@test "a sensitive PR is never merged: one comment, one entry in the owner's queue, no review" {
+@test "a sensitive PR that loosens something is never merged: one comment, one entry in the owner's queue" {
+    verdict merge; access owner "it trusts one more bot"
     mark 500 "$SHA1"; pr 500 "$SHA1" CLEAN ops/cron/lib/trust.sh
     review
     review
     [ "$(calls 'gh pr merge')" -eq 0 ]
-    [ "$(calls claude)" -eq 0 ]
+    [ "$(calls claude)" -eq 1 ]
+    [ "$(calls access-review)" -eq 1 ]
+    [ ! -e "$ACCESS_REVIEW_LOG" ]
     [ "$(calls 'gh pr comment')" -eq 1 ]
     [ "$(calls curl)" -eq 1 ]
     grep -q "^curl .*Needs your approval.*interstellarai.net#500" "$T/argv"
-    grep -q "ops/cron/lib/trust.sh (trust, screening or Claude auth)" "$T/comments"
-    jq -e --arg s "$SHA1" '.project == "interstellarai.net" and .pr == 500 and .sha == $s and (.verdict | startswith("it touches the sensitive set"))' \
+    grep -q "ops/cron/lib/trust.sh (trust, screening or Claude auth)" "$T/access-prompt"
+    grep -q "it changes who can do what — it trusts one more bot" "$T/comments"
+    jq -e --arg s "$SHA1" '.project == "interstellarai.net" and .pr == 500 and .sha == $s and (.verdict | startswith("it changes who can do what"))' \
       "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
 }
 
+@test "a sensitive PR that loosens nothing is merged and made live without the owner, and recorded" {
+    mark 500 "$SHA1"; pr 500 "$SHA1" CLEAN ops/host/archon-user/install.sh
+    verdict merge; access safe "it only narrows what root reads"
+    review
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    grep -q "^self-update --approve-reviewed" "$T/argv"
+    [ ! -e "$OWNER_DIGEST_STATE/pending/interstellarai.net-500" ]
+    grep -q " https://github.com/alexsiri7/interstellarai.net/pull/500 it only narrows what root reads$" "$ACCESS_REVIEW_LOG"
+}
+
+@test "a sensitive PR with a problem the factory can fix is blocked, not left to the owner" {
+    mark 500 "$SHA1"; pr 500 "$SHA1" CLEAN ops/cron/lib/trust.sh
+    verdict escalate "breaks the tick"
+    review
+    [ "$(calls access-review)" -eq 0 ]
+    [ "$(cut -d' ' -f2 "$OPS_REVIEW_STATE/reviewed-500")" = block ]
+}
+
+@test "an access review that fails, answers nonsense or cannot be recorded merges nothing" {
+    mark 500 "$SHA1"; pr 500 "$SHA1" CLEAN ops/cron/lib/trust.sh
+    verdict merge
+    ACCESS_OUT='' review
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+    ACCESS_OUT='{"structured_output":{"verdict":"merge","reason":"x"}}' review
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+    rm "$OPS_REVIEW_STATE/attempts-500"
+    access safe
+    : > "$T/file"
+    ACCESS_REVIEW_LOG="$T/file/log" review
+    [ ! -e "$OPS_REVIEW_STATE/reviewed-500" ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+}
+
 @test "a sensitive PR that cannot go into the owner's queue gets no comment and is retried" {
+    verdict merge; access owner
     mark 500 "$SHA1"; pr 500 "$SHA1" CLEAN ops/cron/lib/trust.sh
     : > "$T/not-a-dir"
     OWNER_DIGEST_STATE="$T/not-a-dir" review
@@ -463,7 +515,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     review
     [ "$(calls claude)" -eq 1 ]
     [ "$(calls sudo)" -eq 0 ]
-    grep -qF 'the review escalated it — looked at it. It waits for the owner' "$T/comments"
+    grep -qF 'it changes who can do what — looked at it. It waits for the owner' "$T/comments"
 }
 
 @test "a head that moved since the mark is not reviewed" {

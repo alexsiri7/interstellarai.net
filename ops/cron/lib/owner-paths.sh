@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# The paths only the owner may approve a change to, for both reviewers that
-# merge without the owner (#267): ops-pr-review.sh on the factory's own ops
-# PRs, and held-pr-review.sh on held PRs in every repo. One list, so a gate
-# one of them protects is never open through the other.
+# The paths where a change can give access or weaken a gate, for both reviewers
+# that merge without the owner (#267): ops-pr-review.sh on the factory's own ops
+# PRs, and held-pr-review.sh on held PRs in every repo. A PR that touches one
+# takes the access review too (lib/access-review.sh), which leaves it to the
+# owner when it loosens anything. One list, so a gate one of them protects is
+# never open through the other.
 #
 #   source "$SCRIPT_DIR/lib/owner-paths.sh"
 #   owner_only_path <path> [factory]
 #
-# Prints the category and returns 0 when only the owner may approve <path>:
+# Prints the category and returns 0 when <path> is one of them:
 # secrets and credentials in any repo; with `factory`, on the factory's own
 # repo, its host install, trust and screening, the archon-user sandbox and
 # its merge and approval gates. pr-maintenance-cron.sh is not listed: most of
@@ -20,7 +22,7 @@ owner_only_path() {
   local path="$1" lower base
   local re_trust='^ops/cron/lib/(trust|screen|claude-auth|usage-limit)\.sh$'
   local re_sandbox='^ops/cron/lib/run-as\.sh$|^ops/cron/lib/archon-shim/|^ops/cron/archon-projects\.txt$'
-  local re_gates='^ops/cron/(ops-approve|ops-pr-review|held-pr-review|ops-self-update)\.sh$|^ops/cron/lib/(held-review|owner-digest|owner-paths)\.sh$|^\.github/unsafe-change\.yml$'
+  local re_gates='^ops/cron/(ops-approve|ops-pr-review|held-pr-review|ops-self-update)\.sh$|^ops/cron/lib/(held-review|owner-digest|owner-paths|access-review|merge-precondition)\.sh$|^\.github/unsafe-change\.yml$'
   lower="${path,,}"
   base="${lower##*/}"
   if [[ "$base" =~ ^\.env\.(example|sample|template)$ ]]; then :   # names, no values

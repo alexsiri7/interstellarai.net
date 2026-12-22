@@ -414,6 +414,16 @@ snap_accepted_risks() {
   else echo "no security finding accepted without asking in the last 24h"; fi
 }
 
+# The PRs that touch access or the factory's own gates and merged without the
+# owner in the last 24h (lib/access-review.sh writes one line for each).
+snap_access_merged() {
+  local since lines
+  since=$(date -Is -d '24 hours ago')
+  lines=$(awk -v since="$since" '$1 >= since' "${ACCESS_REVIEW_LOG:-$HOME/.local/state/archon-cron/access-review.log}" 2>/dev/null)
+  if [ -n "$lines" ]; then printf '%s\n' "$lines"
+  else echo "no access change passed without the owner in the last 24h"; fi
+}
+
 snap_pickup() {
   if lachesis_pickup_enabled; then echo "LACHESIS_PICKUP=on"; else echo "LACHESIS_PICKUP=off"; fi
 }
@@ -603,6 +613,7 @@ fi
   timeout 180 "$OPS_APPROVE" --list 2>&1 | section "what waits for the owner's approval (ops/cron/ops-approve.sh --list)"
   snap_pickup_ages 2>&1 | section "last issue pickup per project (newest cron-issue run log)"
   snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
+  snap_access_merged 2>&1 | section "PRs that touch access or the factory's gates, passed without the owner, last 24h"
   snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"
 } > "$TMP/snapshot"
 

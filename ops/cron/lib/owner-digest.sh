@@ -3,9 +3,9 @@
 # one ntfy at a time about the next one (#267).
 #
 # held-pr-review.sh and ops-pr-review.sh add a PR here when only the owner may
-# merge it: it weakens the factory's own checks or grants access, it is too
-# large to review automatically, or its text names a precondition only the
-# owner can meet. The owner's only step is ops-approve.sh, which takes them
+# merge it: the access review (lib/access-review.sh) says it gives access or
+# weakens a check, it is too large to review automatically, its text names a
+# precondition only the owner can meet, or it is built from a public form's text. The owner's only step is ops-approve.sh, which takes them
 # one by one. A waiting PR blocks nothing but itself.
 #
 #   source "$SCRIPT_DIR/lib/owner-digest.sh"

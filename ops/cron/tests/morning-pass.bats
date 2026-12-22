@@ -255,6 +255,18 @@ STUB
     [[ "$output" != *"no security finding accepted without asking"* ]]
 }
 
+@test "the snapshot lists the access changes merged without the owner in the last 24h" {
+    export ACCESS_REVIEW_LOG="$T/access.log"
+    run "$SCRIPT" --dry-run
+    [[ "$output" == *"no access change passed without the owner in the last 24h"* ]]
+    printf '%s https://x/pull/1 old\n%s https://x/pull/2 narrows sudo\n' \
+        "$(date -Is -d '30 hours ago')" "$(date -Is -d '1 hour ago')" > "$ACCESS_REVIEW_LOG"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"https://x/pull/2 narrows sudo"* ]]
+    [[ "$output" != *"https://x/pull/1 old"* ]]
+}
+
 @test "the snapshot lists what waits for the owner's approval, and never approves" {
     run "$SCRIPT" --dry-run
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
