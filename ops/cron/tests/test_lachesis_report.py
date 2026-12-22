@@ -320,6 +320,70 @@ class UsageTest(unittest.TestCase):
         self.assertIsNone(lr.usage_report(run, "factory"))
 
 
+class SummariseRunTest(unittest.TestCase):
+    def test_the_model_with_the_most_tokens_over_all_its_nodes_is_named(self) -> None:
+        def event(model: str, used_in: int, used_out: int, **extra: str) -> dict[str, object]:
+            return {"tokens": {"input": used_in, "output": used_out},
+                    "model_usage": {"resolved": model}, **extra}
+
+        run = lr.summarise_run(
+            {"id": "r1"},
+            [
+                event("claude-sonnet-5", 100, 10),
+                event("gemini-3.8-flash-low", 60, 5, provider="antigravity"),
+                event("gemini-3.8-flash-low", 50, 5, provider="antigravity"),
+            ],
+        )
+        self.assertEqual(
+            run,
+            {"id": "r1", "tokens_in": 210, "tokens_out": 20, "model": "antigravity/gemini-3.8-flash-low"},
+        )
+
+    def test_nodes_without_tokens_or_a_model_are_tolerated(self) -> None:
+        run = lr.summarise_run({}, [{}, {"tokens": {"input": 7, "output": None}, "model_usage": None}])
+        self.assertEqual(run, {"tokens_in": 7, "tokens_out": 0, "model": None})
+
+
+class PlanUsageTest(unittest.TestCase):
+    KEY = "alexsiri7/kith#6:archon-ship"
+
+    def _run(self, completed_at: str, **changes: object) -> dict[str, object]:
+        return {"workflow_name": "archon-ship", "user_message": "fix #6", "repo": "alexsiri7/kith",
+                "status": "completed", "started_at": "2026-10-06 09:00:00", "completed_at": completed_at,
+                "model": "claude-sonnet-5", "tokens_in": 100, "tokens_out": 10, **changes}
+
+    def test_a_run_after_a_failed_one_is_a_retry(self) -> None:
+        runs = [self._run("2026-10-06 10:00:00", status="failed"), self._run("2026-10-06 11:00:00")]
+        calls, failed, since = lr.plan_usage(runs, [], "factory", {}, "2026-10-06 08:00:00")
+        usage = {"repo": "alexsiri7/kith", "issue": 6, "model": "claude-sonnet-5",
+                 "kind": "implementation", "tokens_in": 100, "tokens_out": 10, "account": "factory"}
+        retry = {"repo": "alexsiri7/kith", "issue": 6, "kind": "implementation", "outcome": "retry"}
+        self.assertEqual(
+            calls, [("report_usage", usage), ("report_run_outcome", retry), ("report_usage", usage)]
+        )
+        self.assertEqual(failed, {self.KEY: False})
+        self.assertEqual(since, "2026-10-06 11:00:00")
+
+    def test_a_failure_from_an_earlier_tick_counts_only_for_its_issue_and_workflow(self) -> None:
+        runs = [
+            self._run("2026-10-06 10:00:00", user_message="fix #7"),
+            self._run("2026-10-06 10:10:00", workflow_name="archon-triage-issue"),
+            self._run("2026-10-06 10:20:00"),
+        ]
+        calls, _, _ = lr.plan_usage(runs, [], "factory", {self.KEY: True}, "2026-10-06 08:00:00")
+        self.assertEqual(
+            [tool for tool, _ in calls],
+            ["report_usage", "report_usage", "report_run_outcome", "report_usage"],
+        )
+
+    def test_an_unreportable_run_only_advances_since(self) -> None:
+        run = self._run("2026-10-06 10:00:00", user_message="audit everything", status="failed")
+        self.assertEqual(
+            lr.plan_usage([run], [], "factory", {self.KEY: True}, "2026-10-06 08:00:00"),
+            ([], {self.KEY: True}, "2026-10-06 10:00:00"),
+        )
+
+
 class LedgerTest(unittest.TestCase):
     START = int(datetime(2026, 10, 6, 9, tzinfo=UTC).timestamp())
     RUN = {"workflow_name": "archon-ship", "user_message": "fix #6", "started_at": "2026-10-06 09:00:00"}
