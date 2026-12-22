@@ -528,3 +528,13 @@ STUB
     [ "$(encrypted | wc -l)" -eq 0 ]
     [[ "$output" != *"AGE-SECRET-KEY"* ]]
 }
+
+@test "dumps are owner-only, and an existing project directory is made private" {
+    mkdir -m 755 "$T/backups/reli"
+    umask 022
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$T/backups/reli")" = 700 ]
+    [ "$(find "$T/backups/reli" -type f | wc -l)" -eq 3 ]
+    [ -z "$(find "$T/backups/reli" -type f ! -perm 600)" ]
+}
