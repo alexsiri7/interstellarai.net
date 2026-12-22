@@ -65,6 +65,59 @@ BIBLE = {
 }
 
 
+class PlanningTest(unittest.TestCase):
+    """The export's rules, tested without the filesystem."""
+
+    def test_paths_are_deduplicated_within_a_type_in_name_then_id_order(self) -> None:
+        objects = [
+            {"id": "h3", "type": "LOCATION", "name": "The Hall!"},
+            {"id": "h2", "type": "LOCATION", "name": "The Hall"},
+            {"id": "h1", "type": "LOCATION", "name": "the hall"},
+            {"id": "c1", "type": "CHARACTER", "name": "The Hall"},
+            {"id": "p1", "type": "PLOT_POINT", "name": "?!"},
+        ]
+        expected = {
+            "h1": Path("location/the-hall.md"),
+            "h2": Path("location/the-hall-2.md"),
+            "h3": Path("location/the-hall-3.md"),
+            "c1": Path("character/the-hall.md"),
+            "p1": Path("plot-point/untitled.md"),
+        }
+        self.assertEqual(ae.assign_paths(objects), expected)
+        self.assertEqual(ae.assign_paths(objects[::-1]), expected)
+
+    def test_a_suffixed_path_skips_one_another_name_already_took(self) -> None:
+        objects = [{"id": "a", "type": "LOCATION", "name": "Hall"}, {"id": "b", "type": "LOCATION", "name": "Hall 2"},
+                   {"id": "c", "type": "LOCATION", "name": "Hall!"}, {"id": "d", "type": "LOCATION", "name": "Hall?"}]
+        self.assertEqual({oid: path.name for oid, path in ae.assign_paths(objects).items()},
+                         {"a": "hall.md", "b": "hall-2.md", "c": "hall-3.md", "d": "hall-4.md"})
+
+    def test_a_relationship_is_worded_from_both_ends(self) -> None:
+        objects = [{"id": "cat", "name": "The Cat"}, {"id": "dog", "name": "The Dog"}]
+        rels = [
+            {"fromObjectId": "cat", "toObjectId": "dog", "label": " fears ", "type": "ENEMY"},
+            {"fromObjectId": "dog", "toObjectId": "cat", "label": "", "type": "ALLY"},
+            {"fromObjectId": "cat", "toObjectId": "dog", "label": None, "type": None},
+            {"fromObjectId": "cat", "toObjectId": "in-another-project", "label": "knows", "type": "ALLY"},
+        ]
+        self.assertEqual(ae.relationship_lines(objects, rels), {
+            "cat": ["fears → The Dog", "The Dog → ALLY (this)", "related → The Dog"],
+            "dog": ["The Cat → fears (this)", "ALLY → The Cat", "The Cat → related (this)"],
+        })
+
+    def test_the_outline_is_depth_first_with_siblings_by_order_index_then_id(self) -> None:
+        def node(id_: str, parent: str | None, index: int) -> dict:
+            return {"id": id_, "parentId": parent, "orderIndex": index, "title": f"Node {id_}", "type": "SCENE"}
+
+        nodes = [node("act2", None, 1), node("s2", "ch1", 1), node("ch2", "act1", 1), node("s1b", "ch1", 0),
+                 node("act1", None, 0), node("s3", "ch2", 0), node("ch1", "act1", 0), node("s1a", "ch1", 0)]
+        self.assertEqual([(depth, n["id"]) for depth, n in ae.outline_order(nodes)],
+                         [(0, "act1"), (1, "ch1"), (2, "s1a"), (2, "s1b"), (2, "s2"), (1, "ch2"), (2, "s3"),
+                          (0, "act2")])
+        self.assertEqual([path.as_posix() for path in ae.outline_files(nodes)][:3],
+                         ["outline/001-node-act1.md", "outline/002-node-ch1.md", "outline/003-node-s1a.md"])
+
+
 class ExportTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
