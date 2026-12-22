@@ -12,10 +12,9 @@
 # filter), `pr view --json state` with MERGED for the numbers in
 # $GH_MERGED_PRS and OPEN otherwise, any other `pr view` with $GH_PR_VIEW,
 # `pr diff` with $GH_PR_DIFF (failing when $GH_PR_DIFF_FAILS is set),
-# fails `pr merge --auto` when
-# $GH_MERGE_AUTO_FAILS is set, and records every invocation. The archon stub
-# lists $ARCHON_RUNNING_RUNS as the running runs, fails the paused listing when
-# $ARCHON_PAUSED_FAILS is set, and records every invocation.
+# and records every invocation. The archon stub lists $ARCHON_RUNNING_RUNS as
+# the running runs, fails the paused listing when $ARCHON_PAUSED_FAILS is set,
+# and records every invocation.
 #
 # Run: npx bats@1.11.0 ops/cron/tests/pr-hold-label.bats
 
@@ -42,9 +41,6 @@ setup() {
     # merge when this comes back empty, so every merge test needs it set.
     export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
 
-    # Set to make `gh pr merge --auto` fail, so the non---auto fallback runs.
-    export GH_MERGE_AUTO_FAILS=""
-
     # The file list `gh pr diff --name-only` answers with, and a switch to
     # make that listing fail (runas_merge_blocked reads it).
     export GH_PR_DIFF=""
@@ -60,16 +56,9 @@ setup() {
     # tick's run snapshot incomplete.
     export ARCHON_PAUSED_FAILS=""
 
-    # The real token predicate, so no test re-declares what lib/ci-skip.sh owns.
-    unset _ARCHON_CI_SKIP_SH
-    source "$CRON_DIR/lib/ci-skip.sh"
-
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
-if [ -n "$GH_MERGE_AUTO_FAILS" ] && [ "$1 $2" = "pr merge" ]; then
-  case "$*" in *--auto*) exit 1 ;; esac
-fi
 if [ "$1 $2" = "pr list" ]; then
   jqf="" prev=""
   for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
@@ -196,6 +185,14 @@ review_fired() { # review_fired <pr-number>
     gh_called '^label create hold --repo alexsiri7/proj --color 5319E7 --description Do not auto-merge, auto-review or auto-maintain$'
 }
 
+@test "maintenance: a merge takes only the head the tick checked, and is never queued" {
+    export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    merge_argv 300 | grep -qE -- '--match-head-commit abc300( |$)'
+    ! merge_argv 300 | grep -q -- '--auto'
+}
+
 # ── squash merge message sanitising (interstellarai.net#76) ──────────────────
 
 @test "maintenance: every merge carries an explicit subject and body, token or not" {
@@ -233,22 +230,6 @@ review_fired() { # review_fired <pr-number>
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     merge_argv 300 | grep -qF -- '--subject Merge pull request #300'
-}
-
-@test "maintenance: the fallback merge carries the same sanitized subject and body" {
-    export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_PR_VIEW='{"title":"chore: bump deps [skip ci]","body":"routine [ci skip]","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
-    export GH_MERGE_AUTO_FAILS=1
-    run "$CRON_DIR/pr-maintenance-cron.sh"
-    [ "$status" -eq 0 ]
-    # --auto is what GitHub honours when checks are still pending; when it is
-    # refused the immediate merge is what lands on main, so it needs the same
-    # message. Nothing else distinguishes the two lines in the argv log.
-    fallback="$(merge_argv 300 | grep -v -- '--auto')"
-    [ -n "$fallback" ]
-    grep -qF -- '--subject chore: bump deps (#300)' <<<"$fallback"
-    grep -qF -- '--body routine' <<<"$fallback"
-    ! has_ci_skip_token "$fallback"
 }
 
 @test "maintenance: an unreadable title/body defers the merge to the next tick" {
@@ -435,17 +416,6 @@ archon_mode() {
     grep -qE '^workflow abandon smart-300 --cwd ' "$STUB_ARCHON_ARGV"
     ! grep -qE '^workflow abandon rev-3000( |$)' "$STUB_ARCHON_ARGV" || false
     ! grep -qE '^workflow abandon ship-300( |$)' "$STUB_ARCHON_ARGV"
-}
-
-@test "maintenance: merging via the non-auto fallback also abandons the review" {
-    export GH_PR_LIST="[$(pr 300 false CLEAN '[]')]"
-    export GH_MERGE_AUTO_FAILS=1
-    export ARCHON_RUNNING_RUNS="[$(run_json rev-300 archon-review 'review PR #300')]"
-    run "$CRON_DIR/pr-maintenance-cron.sh"
-    [ "$status" -eq 0 ]
-    merge_argv 300 | grep -v -- '--auto' | grep -q .
-    [[ "$output" == *"proj: PR #300 — abandoned review run rev-300 on the merged PR"* ]]
-    grep -qE '^workflow abandon rev-300 --cwd ' "$STUB_ARCHON_ARGV"
 }
 
 @test "maintenance: a review that cannot be abandoned is logged and the next PR still merges" {

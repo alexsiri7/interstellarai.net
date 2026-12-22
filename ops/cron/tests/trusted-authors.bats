@@ -512,7 +512,7 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     scoped_pr_at FAILURE
     held_record "$SHA700" approve
     run "$CRON_DIR/pr-maintenance-cron.sh"
-    gh_called "^pr merge 700 --squash --auto --delete-branch --match-head-commit $SHA700 "
+    gh_called "^pr merge 700 --squash --delete-branch --match-head-commit $SHA700 "
     ! gh_called '^pr edit'
     [ ! -e "$HOME/.archon/state/held-review/proj-700" ]
 }
