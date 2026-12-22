@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # issue-pickup-cron.sh — run every 15 minutes from cron.
-# Autonomous pipeline: auto-labels new issues, then picks up one per repo
+# Autonomous pipeline: auto-labels new issues, then picks up one per repo (a
+# repo holds up to SHIP_SLOTS runs, ship_slot_busy)
 # per tick and fires archon-ship on the oldest queued one — or, with the
 # owner's LACHESIS_PICKUP switch on, on the issue Lachesis next_issue offers
 # (lachesis_pick; ops/cron/README.md "Lachesis pickup").
@@ -47,6 +48,14 @@ quota_may_launch "issue-pickup" || QUOTA_HELD=1
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 GH_FACTORY_HELD=0
 gh_factory_may_launch "issue-pickup" || GH_FACTORY_HELD=1
+
+# A repo runs up to SHIP_SLOTS archon-ship at once, those in SHIP_ONE_SLOT_REPOS
+# one: their issues still build on each other's code. A run beyond a repo's
+# first also needs the host to hold fewer than SHIP_EXTRA_MAX_TOTAL runs and a
+# Claude account with room (ship_extra_ok).
+SHIP_SLOTS="${SHIP_SLOTS:-2}"
+SHIP_EXTRA_MAX_TOTAL="${SHIP_EXTRA_MAX_TOTAL:-6}"
+SHIP_ONE_SLOT_REPOS="${SHIP_ONE_SLOT_REPOS-leave-now}"
 
 # Age (seconds) after which an issue labeled archon:in-progress with no
 # corresponding live archon process and no open PR is considered stuck and
@@ -896,9 +905,58 @@ promote_unblocked() {
   done
 }
 
+# ship_runs <project> — "fix #N", one per line, for each issue an archon-ship
+# run works on in <project>: running or parked. Two views, as neither sees all:
+# the process list, and the run DB, which also has a run suspended at a durable
+# wait (CI pause) and so without a process.
+ship_runs() {
+  local project="$1" repo_dir="$BASE_DIR/$1"
+  {
+    pgrep -fa "archon workflow run archon-($SHIP_WF_ALT|fix-github-issue) .*--cwd.*$repo_dir" 2>/dev/null
+    # Runs started via direct cd (no --cwd). Anchor project match so e.g. `reli`
+    # does not false-positive on `reliability` or another slug containing it.
+    pgrep -fa "archon workflow run archon-($SHIP_WF_ALT|fix-github-issue) " 2>/dev/null \
+      | grep -E "(^|[[:space:]=/])$project([[:space:]/]|\$)"
+    archon_run_active_msgs "$repo_dir" "$project" "^archon-($SHIP_WF_ALT|fix-github-issue)\$"
+  } | grep -oE 'fix #[0-9]+' | sort -u
+}
+
+# ship_extra_ok <project> — whether <project> may start a run beside the one it
+# has; EXTRA_WHY says why not. The host must hold fewer than
+# SHIP_EXTRA_MAX_TOTAL runs, and a Claude account must have usage left today:
+# current, not paused, within its pace and not down to its reserve. next_issue
+# holds other work to the pace itself, but offers security work past it. Fails
+# closed: an unread run list or fuel report means no extra run.
+EXTRA_WHY=""
+EXTRA_FUEL=""   # "" not asked yet this tick, ok, or why not
+ship_extra_ok() {
+  local project="$1" total p
+  EXTRA_WHY=""
+  if [ "$SHIP_SLOTS" -lt 2 ] || [[ " $SHIP_ONE_SLOT_REPOS " == *" $project "* ]]; then
+    EXTRA_WHY="one run at a time here"; return 1
+  fi
+  archon_runs_known || { EXTRA_WHY="the run list could not be read"; return 1; }
+  total=$(for p in "${PROJECTS[@]}"; do ship_runs "$p" | sed "s|^|$p |"; done | grep -c '')
+  if [ $(( total + EXTRA_LAUNCHED )) -ge "$SHIP_EXTRA_MAX_TOTAL" ]; then
+    EXTRA_WHY="$total runs on the host"; return 1
+  fi
+  if [ -z "$EXTRA_FUEL" ]; then
+    if lachesis_call read_fuel '{}' 2>/dev/null | jq -e '
+        any(.accounts[]?; .current == true and .paused == false
+                          and .within_pace == true and .only_reserve_left == false)' >/dev/null 2>&1; then
+      EXTRA_FUEL=ok
+    else
+      EXTRA_FUEL="no Claude account has usage left for today, or it could not be read"
+    fi
+  fi
+  [ "$EXTRA_FUEL" = ok ] || { EXTRA_WHY=$EXTRA_FUEL; return 1; }
+}
+EXTRA_LAUNCHED=0   # launches this tick, not in the run list yet (fire_ship)
+
 # ship_slot_busy <project> — true (with SUMMARY_ACTION/NOTE set) when no
-# archon-ship may start on <project> this tick: no clone, a run already live or
-# parked on the repo (never stack two), or the Claude rate limit holds.
+# archon-ship may start on <project> this tick: no clone, as many runs live or
+# parked on the repo as it may have, or the Claude rate limit holds. A tick
+# starts one run per repo at most.
 ship_slot_busy() {
   local project="$1"
   local repo_dir="$BASE_DIR/$project"
@@ -910,37 +968,21 @@ ship_slot_busy() {
     return 0
   fi
 
-  # Don't stack — if an archon run is already in flight for this repo, skip.
-  # Capture the issue number from the cmdline ("fix #N") for the summary note.
-  local running_for
-  running_for=$(pgrep -fa "archon workflow run archon-($SHIP_WF_ALT|fix-github-issue) .*--cwd.*$repo_dir" 2>/dev/null \
-    | grep -oE 'fix #[0-9]+' | head -1 | tr -d '#')
-  if [ -n "$running_for" ]; then
-    log "$project: archon already running, skipping"
-    SUMMARY_ACTION="skip-running"
-    SUMMARY_NOTE="archon already running for #$running_for"
-    return 0
-  fi
-  # Fallback detector: look for runs started via direct cd (no --cwd).
-  # Anchor project match so e.g. `reli` does not false-positive on
-  # `reliability` or another slug containing the substring.
-  running_for=$(pgrep -fa "archon workflow run archon-($SHIP_WF_ALT|fix-github-issue) " 2>/dev/null \
-    | grep -E "(^|[[:space:]=/])$project([[:space:]/]|\$)" | grep -oE 'fix #[0-9]+' | head -1 | tr -d '#')
-  if [ -n "$running_for" ]; then
-    log "$project: archon already running (cwd match), skipping"
-    SUMMARY_ACTION="skip-running"
-    SUMMARY_NOTE="archon already running for #$running_for"
-    return 0
-  fi
-  # Parked-run guard: an archon-ship run suspended at a durable wait (CI pause)
-  # has no process but is still active — do not stack a second run on the repo.
-  running_for=$(archon_run_active_msg "$repo_dir" "$project" "^archon-($SHIP_WF_ALT|fix-github-issue)\$" \
-    | grep -oE 'fix #[0-9]+' | head -1 | tr -d '#')
-  if [ -n "$running_for" ]; then
-    log "$project: archon run active in DB (running or parked), skipping"
-    SUMMARY_ACTION="skip-running"
-    SUMMARY_NOTE="archon run active (possibly parked) for #$running_for"
-    return 0
+  local runs n=0 why
+  runs=$(ship_runs "$project")
+  [ -z "$runs" ] || n=$(grep -c '' <<<"$runs")
+  if [ "$n" -gt 0 ]; then
+    if [ "$n" -ge "$SHIP_SLOTS" ]; then why="$n of $SHIP_SLOTS slots taken"
+    elif ship_extra_ok "$project"; then why=""
+    else why="no second run: $EXTRA_WHY"
+    fi
+    if [ -n "$why" ]; then
+      runs=$(grep -oE '#[0-9]+' <<<"$runs" | paste -sd' ')
+      log "$project: archon already running (or parked) for $runs, skipping — $why"
+      SUMMARY_ACTION="skip-running"
+      SUMMARY_NOTE="archon running or parked for $runs; $why"
+      return 0
+    fi
   fi
 
   if [ "$QUOTA_HELD" = 1 ]; then
@@ -1038,6 +1080,7 @@ fire_ship() {
       "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$n" "$logf"' \
     ship-wrapper "$issue" "$logf" "${ship_input[@]}" 2>/dev/null &
   disown
+  EXTRA_LAUNCHED=$((EXTRA_LAUNCHED + 1))
   log "$project: archon launched for #$issue (pid=$!, log=$logf)"
 }
 
@@ -1278,8 +1321,7 @@ pick_and_fire() {
 # are checked again before launch and, when open, recorded so next_issue stops
 # offering it (lachesis_hold_blocked); an issue under an hour past a blocked
 # verdict is not relaunched either (#306).
-# Each repo whose slot is free launches its own entry; a repo with a live or
-# parked run keeps the no-stacking guards. Labels gate only the claim
+# Each repo with a free slot (ship_slot_busy) launches its own entry. Labels gate only the claim
 # (claim_ok), and an entry reserved for the owner (a human-intent label or
 # the owner's archon:skipped), or whose triage archon:skipped could not be
 # removed, hands the repo's pickup to the next issue in its backlog
