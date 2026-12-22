@@ -29,7 +29,13 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci
+
+      # Gate the toolchain (wrangler runs with the deploy secrets below) on known
+      # advisories (#483). critical, not high: every current high is fixed only by
+      # wrangler 4 (#507); raise to high when that lands.
+      - name: Audit dependencies
+        run: npm audit --audit-level=critical
 
       - name: Typecheck
         run: npm run typecheck
