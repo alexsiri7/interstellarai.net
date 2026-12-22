@@ -199,12 +199,12 @@ run_row() {
 @test "the diagnosis posted to the issue carries no secret-shaped text" {
     run_row failed 50 '{"error":"git push https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123@github.com/a/b failed"}'
     run_row failed 30 '{"error":"env: GH_TOKEN=github_pat_11ABCDEFGHIJ_klmnopqrst NTFY_TOPIC=sekrit, Authorization: Bearer abcdefghijklmnopqrstu"}'
-    run_row failed 10 '{"error":"the factory token could not push; password: hunter2"}'
+    run_row failed 10 '{"error":"the factory token could not push for someone@example.com; password: hunter2"}'
     run ship_breaker_check testproj 5
     [ "$status" -eq 0 ]
-    ! grep -qE -- 'ghp_|github_pat_|sekrit|abcdefghijklmnopqrstu|hunter2|x-access-token' "$GH_ARGV"
+    ! grep -qE -- 'ghp_|github_pat_|sekrit|abcdefghijklmnopqrstu|hunter2|x-access-token|someone@' "$GH_ARGV"
     grep -q -- "https://\[redacted\]@github.com/a/b failed" "$GH_ARGV"
-    grep -q -- "the factory token could not push; password: \[redacted\]" "$GH_ARGV"
+    grep -q -- "the factory token could not push for \[redacted\]; password: \[redacted\]" "$GH_ARGV"
 }
 
 @test "every secret shape the diagnosis can quote is redacted" {

@@ -615,12 +615,12 @@ workflow run archon-forge-check --cwd $T/projects/reli archon-update v0.11.0: fo
 @test "a secret in a failing step's output is not quoted in the public issue" {
     publish_release 0.11.0
     export STUB_TYPECHECK_RC=2
-    export STUB_TYPECHECK_OUT="src/a.ts(1,2): error TS2322 fetching with ghs_abcdefghijklmnopqrstuvwxyz"
+    export STUB_TYPECHECK_OUT="src/a.ts(1,2): error TS2322 fetching with ghs_abcdefghijklmnopqrstuvwxyz as someone@example.com using ya29.a0AbCdEfGh"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [ "$(issues_filed)" -eq 1 ]
-    grep -q 'src/a.ts(1,2): error TS2322 fetching with \[redacted\]' "$GH_ARGV"
-    ! grep -q 'ghs_' "$GH_ARGV"
+    grep -q 'src/a.ts(1,2): error TS2322 fetching with \[redacted\] as \[redacted\] using \[redacted\]' "$GH_ARGV"
+    ! grep -qE 'ghs_|someone@|ya29' "$GH_ARGV"
 }
 
 @test "a failing test or a new validation error stops before the swap" {

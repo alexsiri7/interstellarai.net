@@ -3067,7 +3067,7 @@ check_published_prs() {
 #   pause never writes that line at all). A quota, overload or credit error the
 #   breaker counts is a signature like any other. A run older than the last
 #   close of its signature's escalation is not counted again. Errors are
-#   redacted (ship_breaker_redact) before they are quoted.
+#   redacted (ship_breaker_redact_public) before they are quoted.
 # ----------------------------------------------------------------------------
 FAILURE_SIGNATURE_MIN_RUNS="${FAILURE_SIGNATURE_MIN_RUNS:-3}"
 FAILURE_SIGNATURE_WINDOW_MINUTES="${FAILURE_SIGNATURE_WINDOW_MINUTES:-1440}"
@@ -3094,7 +3094,7 @@ run_failure_signature() {
   esac
   [ -n "$msg" ] || return 0
   ship_breaker_rate_limited <<<"$msg" && return 0
-  msg=$(ship_breaker_redact <<<"$msg" | sed -E \
+  msg=$(ship_breaker_redact_public <<<"$msg" | sed -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/\b[0-9a-f]{7,40}\b/<id>/g' \
     -e 's/[0-9]+/<id>/g')
@@ -3259,7 +3259,7 @@ check_host_wide_failures() {
 # escalate_host_wide_failure <key> <node> <error> <repo count> <run lines>
 escalate_host_wide_failure() {
   local key="$1" node="$2" err="$3" nrepos="$4" runs="$5" url body node_span fence
-  err=$(printf '%s\n' "$err" | ship_breaker_redact)
+  err=$(printf '%s\n' "$err" | ship_breaker_redact_public)
   log "host-wide: $node fails in $nrepos repo(s): ${err:0:160}"
   gh label create --repo "$SYSTEM_MAINT_REPO" manual-review \
     --color B60205 \

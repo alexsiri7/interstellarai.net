@@ -50,7 +50,7 @@ setup() {
     # shellcheck source=../lib/markdown.sh
     source "$D/lib/markdown.sh"
     # shellcheck disable=SC1090
-    source <(awk '/^(SHIP_BREAKER_RATE_LIMITED=|ship_breaker_(redact|rate_limited)\(\))/{p=1} p{print}
+    source <(awk '/^(SHIP_BREAKER_RATE_LIMITED=|ship_breaker_(redact|redact_public|rate_limited)\(\))/{p=1} p{print}
                   p && /(^}|")$/{p=0}' "$D/lib/ship-breaker.sh")
     # shellcheck disable=SC1090
     source <(awk '/^(token_limit_error|run_failure_signature|node_failure_error|check_failure_signatures|escalate_failure_signature)\(\)/{p=1}
@@ -313,13 +313,14 @@ first_node_failed() {  # <project> <issue> <node> <dag_node_failed fields>
 
 @test "secrets in the error are redacted before they are quoted" {
     for i in 1 2 3; do
-        failed_run reli "$i" "Script node 'review__publish' failed [exit 1]: push to https://x-access-token:ghs_abcdefghijklmnopqrstu@github.com/a/b refused"
+        failed_run reli "$i" "Script node 'review__publish' failed [exit 1]: push to https://x-access-token:ghs_abcdefghijklmnopqrstu@github.com/a/b refused for someone@example.com"
     done
 
     check_failure_signatures
 
     body=$(jq -r '.[0].body' "$T/issues.json")
     [[ "$body" == *"https://[redacted]@github.com"* ]]
+    [[ "$body" == *"refused for [redacted]"* ]]
     [[ "$body" != *ghs_abc* ]]
 }
 
