@@ -195,12 +195,12 @@ EOF
 }
 
 @test "a branch the strict pattern rejects files nothing and logs one line" {
-    export GH_PR_LIST="[$(bump 7 dependabot/npm_and_yarn/next-15.0.0-canary.1), $(bump 8 'dependabot/npm_and_yarn/../evil-1.0.0'), $(bump 9 dependabot-x-1.0.0)]"
+    export GH_PR_LIST="[$(bump 7 dependabot/npm_and_yarn/next-15.0.0-canary.1), $(bump 8 'dependabot/npm_and_yarn/../evil-1.0.0'), $(bump 9 dependabot-x-1.0.0), $(bump 10 dependabot/npm_and_yarn/dot-./evil-1.0.0)]"
     tick 0; tick $((24 * H))
     [ "$status" -eq 0 ]
     [ "$(filed)" -eq 0 ]
     [ "$(grep -cE '^pr (comment|edit)' "$STUB_GH_ARGV")" -eq 0 ]
-    for n in 7 8 9; do
+    for n in 7 8 9 10; do
         [ "$(grep -c "dependabot PR #$n is red but its branch .* filing nothing" <<<"$output")" -eq 1 ]
     done
 }
