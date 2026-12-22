@@ -15,8 +15,9 @@
 #      a host snapshot: pipeline-status, the tails of the cron logs, the
 #      archon user's gh auth status, archon run logs of the last 24h, main CI of
 #      every project in archon-projects.txt, Lachesis read_fuel, the reference
-#      crontab lines the live crontab lacks, the requirements-gap issues the
-#      requirements audit closed in the last 24h;
+#      crontab lines the live crontab lacks, the security findings settle
+#      accepted without asking in the last 24h, and the requirements-gap
+#      issues the requirements audit closed in the last 24h;
 #   4. writes the prompt (prompts/morning-pass.md, then the briefing, then the
 #      snapshot fenced as untrusted data) into a fresh run directory and starts
 #      the session on it:
@@ -276,6 +277,22 @@ snap_ntfy() {
       end' <<<"$raw" 2>/dev/null || echo "could not parse the ntfy topic"
 }
 
+# The security findings settle accepted without asking the owner in the last
+# 24h (#377, #427), one per line with its issue link, so the message lists each
+# one for the owner to reverse. The anchor is the log line
+# lib/settle-ship-outcome.sh settle_accept_risk writes to issue-pickup.log;
+# logrotate.conf rotates that log at 10M, so .log.1 covers the rest of the day.
+snap_accepted_risks() {
+  local since lines
+  since=$(date -Is -d '24 hours ago')
+  lines=$(cat "$LOG_DIR/issue-pickup.log.1" "$LOG_DIR/issue-pickup.log" 2>/dev/null \
+    | grep -E '^[^ ]+ \[issue-pickup\] [A-Za-z0-9_.-]+: #[0-9]+ — accepted as a documented risk' \
+    | awk -v since="$since" '$1 >= since' \
+    | sed -E 's#^([^ ]+) \[issue-pickup\] ([A-Za-z0-9_.-]+): \#([0-9]+) — #\1 https://github.com/alexsiri7/\2/issues/\3 #')
+  if [ -n "$lines" ]; then printf '%s\n' "$lines"
+  else echo "no security finding accepted without asking in the last 24h"; fi
+}
+
 snap_pickup() {
   if lachesis_pickup_enabled; then echo "LACHESIS_PICKUP=on"; else echo "LACHESIS_PICKUP=off"; fi
 }
@@ -450,6 +467,7 @@ fi
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
   snap_ntfy 2>&1 | section "factory ntfy alerts of the last 12h (grouped by title)"
+  snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
   snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"
 } > "$TMP/snapshot"
 

@@ -541,9 +541,10 @@ thanks). Precedent, spec and feedback closes are vetoed on a tier-3 outcome, on 
 verdict that leaves a spec decision to the owner, on a split, a plan-level split stop,
 a stop on where to land the change (#270, below), a stop saying the fix belongs in
 another repository (#370, below), or a MEDIUM/LOW security finding accepted as a
-documented risk (#377, below), and on a `Not done: blocked on`
-verdict whose blocker only the owner can clear (`owner_only_blocker`, #320, above):
-closing it is itself a call the factory would make with no question asked. Every close
+documented risk (#377, below) or a LOW one whose main fix merged (#427, below), and on
+a `Not done: blocked on` verdict whose blocker only the owner can clear
+(`owner_only_blocker`, #320, above): closing it is itself a call the factory would make
+with no question asked. Every close
 settle makes carries the label `factory-closed` (created on first use) and a comment
 with the reason and evidence, so the owner can review and reopen. Everything else is
 parked as `archon:skipped`, and a verdict naming a closed issue with no precedent reason
@@ -617,12 +618,19 @@ prose after four review rounds of regex heuristics still missed cases in both
 directions), is answered "accept and document": run again with direction to record the
 finding as an accepted risk in the project's security notes, citing the requirement or
 spec the verdict names (a spec path that exists, or `requirement NNN` found as
-`requirements/NNN-*.md`), and close it, with a Lachesis note so the owner can reverse
-it; it is not closed on the spec it cites, is taken once per issue
-(`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or any verdict not in that
-exact grammar (including one whose fix would change the requirement), still ask the
-owner. Issues `pipeline-health-cron.sh`
-filed (their body carries the "Auto-filed by `pipeline-health-cron.sh`" line) are never
+`requirements/NNN-*.md`), and close it; the next morning pass lists it so the owner can
+reverse it, and a Lachesis note records it; it is not closed on the spec it cites, is
+taken once per issue (`archon-settle-accept-risk`), and CRITICAL/HIGH findings, or any
+verdict not in that exact grammar (including one whose fix would change the
+requirement), still ask the owner. A LOW finding whose main fix already merged is
+answered the same way with no requirement to cite (#427): its body's first
+`**Severity:**` line says `LOW` and its `blocked_reason` is in the second fixed grammar
+`a residual risk: …; main fix: #N merged; bound: …; data exposed: none` (`owner/repo#N`
+when the fix merged elsewhere), and GitHub shows `#N` as a merged pull request. It shares
+the decision and the once-per-issue marker with #377; MEDIUM and above, an unmerged or
+unknown fix, or any verdict not in that grammar still ask the owner. Issues
+`pipeline-health-cron.sh` filed (their body carries the "Auto-filed by
+`pipeline-health-cron.sh`" line) are never
 closed on the refs their verdict names, since the PR such a verdict names is usually
 what broke CI or the deploy; they close only when the alert resolved itself (main's push
 CI green at HEAD, or prod deployed the alert's SHA or HEAD), duplicate the open alert
@@ -1258,7 +1266,7 @@ the owner may approve a change to.
 
 `morning-pass.sh` runs at 07:30 (host clock, Europe/London) on the owner's own Claude account (`~/.claude`, the one his claude.ai connectors live on). It replaces the claude.ai scheduled morning chat, which could read through connectors but could not fix anything on this host.
 
-**What it does.** Under a `flock` on `~/.local/state/archon-cron/morning-pass/lock`, it probes `~/.claude` with one real request (`claude_auth_probe`; a failure is one high ntfy and exit 1), fetches the briefing with `lachesis_call get_morning_briefing` (the factory token, the route every ops script uses, so the pass does not depend on the session's MCP OAuth; the session still makes the briefing's own calls and writes through the claude.ai Lachesis connector), and collects a host snapshot: `pipeline-status` (`ops/bin/pipeline-status` beside the script; `PIPELINE_STATUS` overrides), a heartbeat line for `issue-pickup`, `pr-maintenance` and `pipeline-health` (minutes since its last tick and the age its silence alert fires at, from `lib/heartbeat.sh`), the last lines and age of `issue-pickup`, `pr-maintenance`, `pipeline-health`, `ops-pr-review` and `ops-self-update` logs, `sudo -n -u archon env HOME=/mnt/ext-fast/archon-home gh auth status` (tokens redacted), the archon run logs (`/mnt/ext-fast/<repo>/.archon-logs/cron-issue-*.log`) of the last 24h that ended in a failure, main push CI at HEAD for every project in `archon-projects.txt`, Lachesis `read_fuel` (both accounts), the factory's ntfy alerts of the last 12h (an external network read of `ntfy.sh/$NTFY_TOPIC`, or `NTFY_READ_CMD` when set, grouped by title with digits masked), the reference crontab lines `crontab -l` lacks, the `LACHESIS_PICKUP` switch, and the `requirements-gap` issues closed in the last 24h whose closing comment carries the requirements audit's `<!-- requirements-audit:settled -->` line (one GitHub search, then each issue's comments; the owner's own closes have no such line), which the session lists after its message so the owner can reopen any. The prompt is the fixed instructions in `prompts/morning-pass.md`, then the briefing, then the snapshot fenced as untrusted data (`BEGIN UNTRUSTED <nonce>`, as in `ops-pr-review.sh`), written to a fresh `runs/<timestamp>/prompt.md` (kept 14 days).
+**What it does.** Under a `flock` on `~/.local/state/archon-cron/morning-pass/lock`, it probes `~/.claude` with one real request (`claude_auth_probe`; a failure is one high ntfy and exit 1), fetches the briefing with `lachesis_call get_morning_briefing` (the factory token, the route every ops script uses, so the pass does not depend on the session's MCP OAuth; the session still makes the briefing's own calls and writes through the claude.ai Lachesis connector), and collects a host snapshot: `pipeline-status` (`ops/bin/pipeline-status` beside the script; `PIPELINE_STATUS` overrides), a heartbeat line for `issue-pickup`, `pr-maintenance` and `pipeline-health` (minutes since its last tick and the age its silence alert fires at, from `lib/heartbeat.sh`), the last lines and age of `issue-pickup`, `pr-maintenance`, `pipeline-health`, `ops-pr-review` and `ops-self-update` logs, `sudo -n -u archon env HOME=/mnt/ext-fast/archon-home gh auth status` (tokens redacted), the archon run logs (`/mnt/ext-fast/<repo>/.archon-logs/cron-issue-*.log`) of the last 24h that ended in a failure, main push CI at HEAD for every project in `archon-projects.txt`, Lachesis `read_fuel` (both accounts), the factory's ntfy alerts of the last 12h (an external network read of `ntfy.sh/$NTFY_TOPIC`, or `NTFY_READ_CMD` when set, grouped by title with digits masked), the reference crontab lines `crontab -l` lacks, the `LACHESIS_PICKUP` switch, the security findings settle accepted without asking in the last 24h (its `— accepted as a documented risk` lines in `issue-pickup.log` and `.log.1`, each with its issue link; the session lists them in the message's `Accepted without asking:` line so the owner can reverse them), and the `requirements-gap` issues closed in the last 24h whose closing comment carries the requirements audit's `<!-- requirements-audit:settled -->` line (one GitHub search, then each issue's comments; the owner's own closes have no such line), which the session lists after its message so the owner can reopen any. The prompt is the fixed instructions in `prompts/morning-pass.md`, then the briefing, then the snapshot fenced as untrusted data (`BEGIN UNTRUSTED <nonce>`, as in `ops-pr-review.sh`), written to a fresh `runs/<timestamp>/prompt.md` (kept 14 days).
 
 **What the session may do.** The briefing's own fixes, and on the host only: switch the archon user's gh account back to `alexsiri7`; rerun a failed main-CI or PR-CI run whose failure is clearly transient, at most once per run id (`morning-pass/reruns`); release a stale `archon:in-progress` issue with no live or paused run and no PR, as `issue-pickup`'s `unstick_stale` does (label removed with Lachesis pickup on, else re-queued or parked); add a line the reference `ops/cron/crontab` has and `crontab -l` lacks, after backing the crontab up to `~/.local/state/archon-cron/crontab-backups/`, never removing or editing one. A job the live crontab has in another form (its command commented out, rescheduled or redirected elsewhere) is shown to the session as `variant present` and never added. Each fix is a line in the run's `actions.log`, copied into `morning-pass.log`. Everything else is filed as an issue, flagged on one or put in the message. It never merges, deletes, changes code or writes to a production database.
 
