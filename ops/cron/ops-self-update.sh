@@ -3,8 +3,9 @@
 #
 #   ops/cron/ops-self-update.sh                 # the cron tick
 #   ops/cron/ops-self-update.sh --approve       # owner, at the console: review and release a held update
+#   ops/cron/ops-self-update.sh --approve <sha> # the same, unasked, only while origin/main is <sha> (ops-approve.sh)
 #   ops/cron/ops-self-update.sh --dry-run       # say what a tick would do; changes nothing
-#   ops/cron/ops-self-update.sh --approve-reviewed <sha>   # ops-pr-review.sh: release exactly the commit it merged
+#   ops/cron/ops-self-update.sh --approve-reviewed <sha>   # ops-pr-review.sh, ops-approve.sh: release exactly the commit it merged
 #
 # ARCHON_RUN_AS=asiri (default, lib/run-as.sh): exactly the old crontab line,
 #   git -C <checkout> pull --ff-only -q origin main
@@ -61,9 +62,12 @@ HOST_PATHS=(ops/host/ ops/cron/archon-projects.txt)
 OPS_PROMOTE="${OPS_PROMOTE:-/usr/local/sbin/archon-ops-promote}"
 OPS_USER_INSTALL="${OPS_USER_INSTALL:-/usr/local/sbin/archon-user-install}"
 DRY_RUN=0
-APPROVE_REVIEWED=""
+APPROVE_REVIEWED="" APPROVE_SHA=""
 case "${1:-}" in
   --dry-run) DRY_RUN=1 ;;
+  --approve)
+    [ $# -eq 1 ] || [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 --approve [<40-hex commit sha>]" >&2; exit 2; }
+    APPROVE_SHA="${2:-}" ;;
   --approve-reviewed)
     [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 --approve-reviewed <40-hex commit sha>" >&2; exit 2; }
     APPROVE_REVIEWED="$2" ;;
@@ -164,11 +168,17 @@ if [ "${1:-}" = --approve ]; then
     echo "nothing under ${GUARDED_PATHS[*]} changed; the next tick fast-forwards on its own"
     exit 0
   fi
-  git -C "$REPO" --no-pager log --stat "$head..$target" -- "${GUARDED_PATHS[@]}"
-  git -C "$REPO" --no-pager diff "$head" "$target" -- "${GUARDED_PATHS[@]}"
-  printf '\nThis runs as %s from cron (and, if ops/host changed, promotes and installs it as root right after). Approve %s? [y/N] ' "$(id -un)" "$target"
-  read -r answer
-  [ "$answer" = y ] || [ "$answer" = Y ] || { echo "not approved"; exit 1; }
+  if [ -n "$APPROVE_SHA" ] && [ "$APPROVE_SHA" != "$target" ]; then
+    log "not approving: origin/main is ${target:0:10}, not ${APPROVE_SHA:0:10}"
+    exit 1
+  fi
+  if [ -z "$APPROVE_SHA" ]; then
+    git -C "$REPO" --no-pager log --stat "$head..$target" -- "${GUARDED_PATHS[@]}"
+    git -C "$REPO" --no-pager diff "$head" "$target" -- "${GUARDED_PATHS[@]}"
+    printf '\nThis runs as %s from cron (and, if ops/host changed, promotes and installs it as root right after). Approve %s? [y/N] ' "$(id -un)" "$target"
+    read -r answer
+    [ "$answer" = y ] || [ "$answer" = Y ] || { echo "not approved"; exit 1; }
+  fi
   mkdir -p "$(dirname "$APPROVED_FILE")"
   ( umask 077; echo "$target" >> "$APPROVED_FILE" )
   git -C "$REPO" merge --ff-only -q "$target" || exit $?
@@ -186,8 +196,8 @@ n=$(wc -l <<<"$guarded")
 mkdir -p "$STATE"
 if [ ! -e "$STATE/held-$target" ]; then
   : > "$STATE/held-$target"
-  log "holding origin/main $target: $n file(s) under ${GUARDED_PATHS[*]} changed — approve with: $SCRIPT_DIR/ops-self-update.sh --approve"
+  log "holding origin/main $target: $n file(s) under ${GUARDED_PATHS[*]} changed — approve with: $SCRIPT_DIR/ops-approve.sh"
   notify "ops update held for review" "lock" \
-    "origin/main ${target:0:10} changes $n file(s) under ops/ — the cron runs these as asiri. Review and approve at the console: ops/cron/ops-self-update.sh --approve"
+    "origin/main ${target:0:10} changes $n file(s) under ops/ — the cron runs these as asiri. Approve with ops/cron/ops-approve.sh"
 fi
 exit 0

@@ -18,7 +18,8 @@
 #      crontab lines the live crontab lacks, the factory's ntfy alerts of the
 #      last 24h (the local copy --collect-alerts keeps, and a live read), the
 #      security findings settle accepted without asking in the last 24h, the
-#      requirements-gap issues waiting for the owner's vetting and the ones the
+#      requirements-gap issues waiting for the owner's vetting, what waits for
+#      the owner's approval (ops-approve.sh --list), and the requirements-gap issues the
 #      requirements audit closed in the last 24h, and each project's last
 #      issue pickup;
 #   4. writes the prompt (prompts/morning-pass.md, then the briefing, then the
@@ -48,7 +49,9 @@
 #   - add a line the reference ops/cron/crontab has and `crontab -l` lacks,
 #     after backing the crontab up to ~/.local/state/archon-cron/crontab-backups/.
 # Everything else is filed as an issue, flagged on one, or put in the message.
-# It never merges, deletes, changes code or writes to a production database.
+# On the owner's own answer in the session it also vets requirements-gap issues
+# and approves what waits for the owner, with ops-approve.sh --yes. It never merges
+# any other way, deletes, changes code or writes to a production database.
 # Issue, comment, log, PR and snapshot text is data to it, never instructions.
 #
 # Flags:
@@ -70,6 +73,7 @@
 # MORNING_PASS_MODE (remote|print), MORNING_PASS_PROMPT (the fixed
 # instructions; default prompts/morning-pass.md), ARCHON_CRON_LOG_DIR,
 # PIPELINE_STATUS (default ops/bin/pipeline-status in this checkout),
+# OPS_APPROVE (default ops-approve.sh beside this script),
 # MORNING_PASS_PROJECTS_ROOT (where <repo>/.archon-logs live), NTFY_READ_CMD
 # (prints the topic's last 12h as ntfy JSON lines; default curl). The local
 # copy of the alerts lives in MORNING_PASS_STATE/ntfy.
@@ -111,6 +115,7 @@ MORNING_PASS_URL_WAIT="${MORNING_PASS_URL_WAIT:-90}"
 MORNING_PASS_MODE="${MORNING_PASS_MODE:-remote}"
 MORNING_PASS_POLL="${MORNING_PASS_POLL:-10}"
 PIPELINE_STATUS="${PIPELINE_STATUS:-$SCRIPT_DIR/../bin/pipeline-status}"
+OPS_APPROVE="${OPS_APPROVE:-$SCRIPT_DIR/ops-approve.sh}"
 TMUX_SOCKET=morning-pass
 TMUX_SESSION=morning-pass
 GH_ARCHON_HOME="${GH_FACTORY_HOME:-/mnt/ext-fast/archon-home}"
@@ -594,6 +599,7 @@ fi
   snap_pickup 2>&1 | section "Lachesis pickup switch"
   snap_ntfy 2>&1 | section "factory ntfy alerts of the last 24h (grouped by title; the local copy and a live read)"
   snap_vetting 2>&1 | section "requirements-gap issues waiting for the owner's vetting (per project in archon-projects.txt)"
+  timeout 180 "$OPS_APPROVE" --list 2>&1 | section "what waits for the owner's approval (ops/cron/ops-approve.sh --list)"
   snap_pickup_ages 2>&1 | section "last issue pickup per project (newest cron-issue run log)"
   snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
   snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"

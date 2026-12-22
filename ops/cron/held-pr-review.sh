@@ -22,8 +22,8 @@
 #     (held_review_owner_hits), its diff is too large, or its text or a linked
 #     issue's states a precondition to meet before it merges
 #     (lib/merge-precondition.sh, #325): no Claude call; the label stays, one
-#     comment, and the PR goes into the owner's weekly question
-#     (lib/owner-digest.sh).
+#     comment, and the PR goes into the owner's queue (lib/owner-digest.sh,
+#     ops-approve.sh).
 #   - Otherwise `claude -p`, with no tools and no MCP servers in an empty
 #     directory, reviews the PR text, its linked issues (a restated issue's
 #     restatement, never its raw body) and the diff:
@@ -36,7 +36,7 @@
 #                again.
 #       owner    as for the deterministic hits above.
 # Each decision is logged, and written as a Lachesis note on the PR's linked
-# issue (or the PR). Every run ends with owner_digest_send.
+# issue (or the PR). Every run ends with owner_queue_notify.
 #
 # Invariants: it only labels, comments, records and notifies; it never merges,
 # checks out or runs code from a PR; PR and issue text are untrusted data to
@@ -95,8 +95,7 @@ log() { echo "$(date -Is) [held-pr-review] $*"; }
 # One run at a time: up to HELD_REVIEW_MAX reviews of HELD_REVIEW_TIMEOUT each
 # can run longer than the 30-minute cron interval, and two runs overlapping at
 # one PR's head would race held_review_set (last write wins, so a block can
-# be overwritten by an approve) and could send two owner-digest issues for
-# the same week.
+# be overwritten by an approve).
 HELD_REVIEW_LOCK="${HELD_REVIEW_LOCK:-$HELD_REVIEW_STATE/held-pr-review.lock}"
 mkdir -p "$HELD_REVIEW_STATE"
 exec 9>"$HELD_REVIEW_LOCK"
@@ -207,13 +206,13 @@ return_to_factory() {
   decide returned "$1 — back to the factory, not the owner"
 }
 
-# hold_for_owner <why> — the label stays; the PR goes into the owner's weekly
-# question, with one comment. Fails, to be retried next run, unless all of it
+# hold_for_owner <why> — the label stays; the PR goes into the owner's queue,
+# with one comment. Fails, to be retried next run, unless all of it
 # was done.
 hold_for_owner() {
   owner_digest_add "$PROJECT" "$NUM" "$HEAD_SHA" "$(field '.title // ""')" "$1" || return 1
   gh pr comment "$NUM" --repo "$REPO" \
-    --body "Waiting for the owner's weekly review: $1."$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 || return 1
+    --body "Waiting for the owner: $1. The owner approves it with \`ops/cron/ops-approve.sh\`, which merges it."$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 || return 1
   held_review_set "$PROJECT" "$NUM" "$HEAD_SHA" owner "$LABEL" || return 1
   decide owner "$1"
 }
@@ -463,6 +462,6 @@ for PROJECT in "${PROJECTS[@]}"; do
   done
 done
 
-owner_digest_send
+owner_queue_notify
 log "$N_HELD held, $N_APPROVED approved, $N_BLOCKED blocked, $N_OWNER for the owner, $N_RETURNED returned to the factory, $N_SKIPPED skipped"
 exit 0

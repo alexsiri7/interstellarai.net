@@ -191,6 +191,15 @@ keep() {
     grep -q 'untrusted #7' "$T/notified"
 }
 
+@test "an ops PR in the owner's queue gets no ntfy and no comment here" {
+    export OWNER_DIGEST_STATE="$T/digest"; mkdir -p "$T/digest/pending"
+    : > "$T/digest/pending/interstellarai.net-215"
+    keep ops-merge interstellarai.net 215 s1 feat/x "touches ops/cron/x.sh" 30
+    deadline_escalate
+    ! grep -q 'pr comment' "$T/gh-calls"
+    ! grep -q '#215' "$T/notified"
+}
+
 @test "an ops PR gets one comment per head sha, never a salvage" {
     keep ops-merge interstellarai.net 215 s1 feat/x "touches ops/cron/x.sh — needs a human merge" 24
     deadline_escalate
