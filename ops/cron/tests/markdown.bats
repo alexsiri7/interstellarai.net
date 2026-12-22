@@ -35,8 +35,18 @@ setup() {
     [ "$(md_inert 'cc @alice and @bob')" = "cc @${ZWJ}alice and @${ZWJ}bob" ]
 }
 
-@test "the jq md_inert matches the bash one" {
-    [ "$(jq -nr --arg s 'cc @alice' "$_MD_JQ"' $s | md_inert')" = "$(md_inert 'cc @alice')" ]
+@test "the jq md_inert makes every @ inert, as the bash one does" {
+    local out
+    out=$(jq -nr --arg s 'cc @alice and @bob' "$_MD_JQ"' $s | md_inert')
+    [ "$out" = "cc @${ZWJ}alice and @${ZWJ}bob" ]
+    [ "$out" = "$(md_inert 'cc @alice and @bob')" ]
+}
+
+@test "md_inert leaves no character reference to decode into an @" {
+    local value='&#64;a &commat;b &#x40;c <i>&#64d</i>'
+    local want='&amp;#64;a &amp;commat;b &amp;#x40;c <i>&amp;#64d</i>'
+    [ "$(md_inert "$value")" = "$want" ]
+    [ "$(jq -nr --arg s "$value" "$_MD_JQ"' $s | md_inert')" = "$want" ]
 }
 
 @test "md_span keeps a value with line breaks on one line" {

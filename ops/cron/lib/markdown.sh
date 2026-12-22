@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Renders text the factory does not control inert in a GitHub issue, comment
 # or PR body: a backtick run in it cannot close its code span or fence, and an
-# @name in it cannot ping anyone.
+# @name in it, written literally or as a character reference, cannot ping
+# anyone.
 # Usage:
 #   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   source "$SCRIPT_DIR/lib/markdown.sh"
@@ -22,7 +23,9 @@ _ARCHON_MARKDOWN_SH=1
 #              text, padded with a space when the text starts or ends with one.
 #              Line breaks become a space: a blank line would end the span.
 #   md_fence — fenced block of max(3, longest run + 1) backticks, no info string.
-#   md_inert — @ followed by U+200D (zero-width joiner), so no mention resolves.
+#   md_inert — & as &amp;, so no character reference (&#64;) decodes into an @,
+#              and @ followed by U+200D (zero-width joiner), so no mention
+#              resolves. In a code span inside such text the &amp; shows as is.
 # Each takes any JSON value, rendered as string interpolation would.
 # shellcheck disable=SC2016
 _MD_JQ='
@@ -30,16 +33,18 @@ def md_ticks: [tostring | scan("`+") | length] | max // 0;
 def md_span: (tostring | gsub("[\r\n]+"; " ")) | ("`" * (md_ticks + 1)) as $t
   | (if test("^`|`$") then " " else "" end) as $p | $t + $p + . + $p + $t;
 def md_fence: tostring | ("`" * ([md_ticks + 1, 3] | max)) as $f | $f + "\n" + . + "\n" + $f;
-def md_inert: tostring | gsub("@"; "@\u200d");
+def md_inert: tostring | gsub("&"; "&amp;") | gsub("@"; "@\u200d");
 '
 
 # md_span <text> / md_fence <text> — echo the text wrapped, as the jq defs do.
 md_span()  { jq -nr --arg s "$1" "$_MD_JQ"' $s | md_span'; }
 md_fence() { jq -nr --arg s "$1" "$_MD_JQ"' $s | md_fence'; }
 
-# md_inert <text> — echo the text with every @ made inert. Pure bash, so a
-# per-line caller starts no subprocess.
+# md_inert <text> — echo the text made inert, as the jq def does. Pure bash, so
+# a per-line caller starts no subprocess.
 md_inert() {
     local zwj=$'\xe2\x80\x8d'  # U+200D, as bytes: cron may run in the C locale
-    printf '%s' "${1//@/@$zwj}"
+    local amp='&amp;'
+    local text="${1//&/"$amp"}"  # quoted: bash 5.2 expands a bare & to the match
+    printf '%s' "${text//@/@$zwj}"
 }
