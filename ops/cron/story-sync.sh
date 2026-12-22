@@ -389,16 +389,15 @@ failed=0
 while read -r project repo mode models _; do
   [ -z "${project:-}" ] || [[ "$project" == \#* ]] && continue
   name=$(basename "$repo")
-  # The export dir must be readable by the user archon runs agents as.
+  # Private to the owner; shared with the archon user's group only for a run
+  # under ARCHON_RUN_AS=archon.
   export_dir=$(mktemp -d "${TMPDIR:-/tmp}/story-sync-$name-XXXXXX")
-  chmod 755 "$export_dir"
   if ! json=$(export_json "$project") \
      || ! export_markdown "$export_dir/annie" "$STATE_DIR/images/$name" "$export_dir/rooms.json" <<<"$json"; then
     log "$name: could not export Annie project $project"
     notify "Story sync failed: $name" "Could not read Annie project $project" high x
     rm -rf "$export_dir"; failed=1; continue
   fi
-  chmod -R a+rX "$export_dir"
   if [ "${mode:-}" = bundle ]; then
     if sync_bundle "$name" "$project" "$repo" "$export_dir" "${models:-}"; then
       hand_over_annotations "$name" "$project" "$json" "$export_dir/rooms.json" "$repo" || failed=1
@@ -420,6 +419,11 @@ while read -r project repo mode models _; do
   fi
   if ! runas_may_launch "story-sync" || ! quota_may_launch "story-sync"; then
     rm -rf "$export_dir"; continue
+  fi
+  if runas_archon && ! { chgrp -R "$ARCHON_AS_USER" "$export_dir" && chmod -R g+rX,o= "$export_dir"; }; then
+    log "$name: could not share the export with $ARCHON_AS_USER"
+    notify "Story sync failed: $name" "Could not share the export with the $ARCHON_AS_USER group" high x
+    rm -rf "$export_dir"; failed=1; continue
   fi
   logfile="$LOG_DIR/$name-$(date +%Y%m%d-%H%M).log"
   log "$name: Annie changed — running archon-story-sync in $clone"

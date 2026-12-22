@@ -32,6 +32,8 @@
 # postgres:17-alpine docker image; docker is gone from the host.
 
 set -euo pipefail
+# The local dumps are plaintext: only the owner may read them.
+umask 077
 
 # cron's PATH is /usr/bin:/bin — ~/.local/bin (pg_dump 17) must come first.
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
@@ -143,6 +145,7 @@ backup_project() {
     fi
 
     mkdir -p "$dir"
+    [ "$(stat -c %a "$dir")" = 700 ] || chmod 700 "$dir" || log "WARNING: cannot make $dir private"
     out="$dir/${name}-${TIMESTAMP}.sql.gz"
     errfile=$(mktemp)
 

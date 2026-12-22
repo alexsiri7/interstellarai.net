@@ -701,3 +701,41 @@ two_same_named_rooms_json() {
     grep -q 'draining' <<<"$output"
     [ ! -s "$HOME/.archon/story-sync-state/game.sha" ]
 }
+
+@test "the export is private to the owner when archon runs as the owner" {
+    cat > "$HOME/.local/bin/archon" <<'STUB'
+#!/usr/bin/env bash
+stat -c %a "$(dirname "$4")" > "$HOME/modes"
+STUB
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/modes")" = 700 ]
+}
+
+@test "under ARCHON_RUN_AS=archon the export is shared with the archon group only" {
+    export ARCHON_RUN_AS=archon ARCHON_AS_USER="$(id -gn)"
+    cat > "$HOME/.local/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+d="${@: -1}"
+stat -c '%a %G' "$(dirname "$d")" "$d" "$d/README.md" > "$HOME/modes"
+STUB
+    chmod +x "$HOME/.local/bin/sudo"
+    umask 077
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/modes")" = "750 $ARCHON_AS_USER
+750 $ARCHON_AS_USER
+640 $ARCHON_AS_USER" ]
+}
+
+@test "an export that cannot be shared with the archon group launches nothing and ntfys" {
+    export ARCHON_RUN_AS=archon ARCHON_AS_USER=no-such-group
+    printf '#!/usr/bin/env bash\ntouch "$HOME/launched"\n' > "$HOME/.local/bin/sudo"
+    chmod +x "$HOME/.local/bin/sudo"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -e "$HOME/launched" ]
+    [ ! -e "$HOME/.archon/story-sync-state/game.sha" ]
+    grep -q 'Could not share the export' "$HOME/curl-calls"
+    [ -z "$(find "$TEST_TMP" -maxdepth 1 -name 'story-sync-game-*')" ]
+}

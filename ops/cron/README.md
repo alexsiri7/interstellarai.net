@@ -416,7 +416,7 @@ crontab ops/cron/crontab
 
 The per-tick scratch files stay in `/tmp` on purpose: the `/tmp/.archon-active-runs.<script>*` snapshots are rewritten from scratch by `lib/archon-active-runs.sh` each tick they are taken. None is read across ticks, so losing them at boot costs nothing. `pr-maintenance-cron.sh` appends `gh pr ready` stderr to `pr-maintenance-errors.log` and `pipeline-health-cron.sh` parks its archon-assist diagnostic output as `pipeline-health-diagnostic-<ts>.log`, both in the same directory. `ARCHON_CRON_LOG_DIR` overrides the directory the scripts name in their messages (the crontab redirects are literal).
 
-Rotation is the committed `logrotate.conf` in this directory (size 10M, keep 3, compressed, `copytruncate` because cron holds the files open): the crontab runs `/usr/sbin/logrotate --state ~/.logrotate.state <checkout>/ops/cron/logrotate.conf` hourly. Add a line there when you add a crontab entry. The state file is outside the repo and keeps entries for the old `/tmp/*.log` paths; they are harmless (`missingok`) and can be left alone or trimmed with `sed -i '\#"/tmp/#d' ~/.logrotate.state`. The previous, unversioned config at `~/.config/logrotate/archon-pipeline.conf` is no longer referenced and can be deleted.
+Rotation is the committed `logrotate.conf` in this directory (size 10M, keep 3, compressed, `copytruncate` because cron holds the files open): the crontab runs `/usr/sbin/logrotate --state ~/.logrotate.state <checkout>/ops/cron/logrotate.conf` hourly. Add a line there when you add a crontab entry. Logs written one file per run (archon-assist diagnostics, deadline salvages, `~/.archon/logs/sweep/`, `~/.archon/logs/story-sync/`) are removed after 30 days by the second block; a new family of per-run logs needs a line there. The state file is outside the repo and keeps entries for the old `/tmp/*.log` paths; they are harmless (`missingok`) and can be left alone or trimmed with `sed -i '\#"/tmp/#d' ~/.logrotate.state`. The previous, unversioned config at `~/.config/logrotate/archon-pipeline.conf` is no longer referenced and can be deleted.
 
 ## Weekly light trim
 
@@ -950,7 +950,9 @@ brings story changes from Annie into the game repos listed in `story-sync.txt`
 not in `~/.archon/story-sync-state/images/<repo-basename>/`, the last segment of
 `<owner/repo>`) and open and sent snapshot annotations (`<slug>.review.md`), and when
 the export differs from the last one handed over (a hash in
-`~/.archon/story-sync-state/`) runs `archon-story-sync` in the repo's clone. That
+`~/.archon/story-sync-state/`) runs `archon-story-sync` in the repo's clone. The export
+is readable by the owner only, plus the `archon` group when archon runs it
+(`ARCHON_RUN_AS=archon`). That
 workflow mirrors it into `story/annie/`, has an LLM promote only the **settled** parts
 into `story/CANON.md` (hedged, superseded, placeholder or `open`-tagged material goes
 to `story/PENDING.md` with the reason), opens a docs-only PR and, when the canon change
@@ -1068,7 +1070,9 @@ rolls back on a failed health check or forge check (required plugins at the tag 
 `archon-forge-check`); ntfy + one GitHub issue per tag on any failure, ntfy on success;
 no-op when current. Deferred while any archon run is running. Writes
 `archon-update-status`; `pipeline-health-cron.sh` (`check_archon_update`) ntfys once
-when it reads `failed` or no ok run in 8 days. See "Archon auto-update"
+when it reads `failed` or no ok run in 8 days. Issue text is redacted
+(`ship_breaker_redact_public`); the full step output is in the logs. See "Archon
+auto-update"
 
 ### `backup-dbs.sh`
 
@@ -1076,7 +1080,7 @@ Supabase → local + rclone to Google Drive. Verified dumps only: pinned pg17 cl
 schema check, min size, sanity-table row count; fails loud (exit 1 + ntfy) and deletes
 empty artifacts; writes a `<archive>.meta` sidecar with the verified row count; encrypts
 each verified archive with age to `<archive>.age` and uploads only `.age` and `.meta`
-(see "Encrypted backups (age)")
+(see "Encrypted backups (age)"). Files are readable by the owner only
 
 ### `restore-test.sh`
 
@@ -1155,7 +1159,8 @@ failing account gets one ntfy per day and one open `human-needed` issue on
 interstellarai.net (`Claude account auth failing: <dir>`, with the `claude auth login`
 command), commented on once a day while it keeps failing and closed by the first passing
 probe. A probe refused for a usage limit (`lib/usage-limit.sh`) is logged and counts as
-unusable, with no ntfy and no issue: logging in again cannot lift it. State in
+unusable, with no ntfy and no issue: logging in again cannot lift it. The issue quotes
+the probe's error redacted (`ship_breaker_redact_public`); the log has it in full. State in
 `~/.archon/pipeline-health-state/claude-auth/` (`CLAUDE_AUTH_STATE_DIR`)
 
 ### `lib/usage-limit.sh`
@@ -1390,7 +1395,7 @@ bunx bats ops/cron/tests/
 
 - **Daily, from `pipeline-health-cron.sh` (`antigravity_daily`):**
   - It installs the provider plugin (`alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0`, source in alexsiri7/Archon#9) for the factory's engine when it is missing. An engine older than 0.15.0 refuses the install; the refusal is logged and retried the next day, and an install still failing on a later day sends one ntfy a day until it succeeds.
-  - It probes the factory user's `agy` login with a real request (`agy models`). A failure sends one ntfy a day and opens one `human-needed` issue that names the sign-in command; the issue closes on recovery. Under `ARCHON_RUN_AS=archon` both steps run as archon, through `sudo -n -u archon setpriv --no-new-privs -- env -i …`, the same path `archon-update.sh` uses for plugins.
+  - It probes the factory user's `agy` login with a real request (`agy models`). A failure sends one ntfy a day and opens one `human-needed` issue that names the sign-in command and quotes the error redacted (the log has it in full); the issue closes on recovery. Under `ARCHON_RUN_AS=archon` both steps run as archon, through `sudo -n -u archon setpriv --no-new-privs -- env -i …`, the same path `archon-update.sh` uses for plugins.
 - **Routing (`lib/quota-pause.sh`, under `ARCHON_RUN_AS=archon` only):** when Lachesis `route_run` answers `via: antigravity` with a model, the launch runs on the factory account, held like any factory launch while the factory's last run hit the rate limit. The archon shim adds `--model small|medium|large=antigravity/<model>` (`QUOTA_MODEL_ARGS`) right after the workflow name, so every launcher's run gets the routed model, not only the ship run. Nodes that pin a Claude model keep it. A model id that isn't plain `[a-z0-9.-]` never reaches the command line. With the switch off, or the factory not running as archon, such a route launches nothing.
 - **Engine config:** the archon user's `~/.archon/config.yaml` needs no `antigravity` entry. The plugin's only setting, `assistants.antigravity.binaryPath`, is for an `agy` off `PATH`, and both engine paths (`archon-as-archon` and `archon-serve.service`) put `~/.local/bin`, where `agy` installs, on it. `defaultAssistant` stays `claude`, so a run uses Antigravity only when its launch carries the flags above.
 - **Fuel:** not reported to Lachesis yet. `report_fuel` takes a Claude plan's weekly percentage, and Lachesis has no Antigravity account to report against until alexsiri7/lachesis#468 lands. Antigravity runs' usage is reported (`report_usage`, model `antigravity/<model>`) on the factory account.

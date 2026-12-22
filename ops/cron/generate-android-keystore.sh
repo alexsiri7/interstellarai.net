@@ -83,19 +83,19 @@ STORE_PASSWORD=$(openssl rand -base64 24 | tr -d '/+=' | head -c 32)
 KEY_PASSWORD="$STORE_PASSWORD"
 
 echo ">>> Generating keystore…"
-keytool -genkeypair \
+KEYSTORE_PASSWORD="$STORE_PASSWORD" keytool -genkeypair \
   -keystore "$KEYSTORE_PATH" \
   -storetype PKCS12 \
   -alias "$ALIAS" \
   "${KEYSIZE_ARGS[@]}" \
   -validity "$VALIDITY_DAYS" \
-  -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+  -storepass:env KEYSTORE_PASSWORD -keypass:env KEYSTORE_PASSWORD \
   -dname "CN=$PROJECT, O=alexsiri7, L=Unknown, S=Unknown, C=US" \
   >/dev/null 2>&1
 
 chmod 600 "$KEYSTORE_PATH"
 
-FINGERPRINT=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias "$ALIAS" 2>/dev/null | awk '/SHA256:/ {print $2; exit}')
+FINGERPRINT=$(KEYSTORE_PASSWORD="$STORE_PASSWORD" keytool -list -v -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD -alias "$ALIAS" 2>/dev/null | awk '/SHA256:/ {print $2; exit}')
 
 cat > "$CREDS_PATH" <<EOF
 # Android release keystore credentials — KEEP SECRET

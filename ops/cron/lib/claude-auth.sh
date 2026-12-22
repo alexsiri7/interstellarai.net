@@ -31,6 +31,8 @@ _ARCHON_CLAUDE_AUTH_SH=1
 source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
+# shellcheck source=lib/ship-breaker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ship-breaker.sh"
 
 # Colon-separated config dirs; Doppler may override (secrets_load runs later).
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
@@ -91,13 +93,14 @@ claude_auth_find_issue() {
 }
 
 claude_auth_failed() {
-  local dir="$1" detail="$2"
+  local dir="$1" detail="$2" public
   local key="${dir//\//_}" today issue
   local failing="$CLAUDE_AUTH_STATE_DIR/$key.failing" alerted="$CLAUDE_AUTH_STATE_DIR/$key.alerted"
   today=$(date +%F)
   mkdir -p "$CLAUDE_AUTH_STATE_DIR"
   touch "$failing"
   log "claude-auth: $dir failed the probe: $detail"
+  public=$(ship_breaker_redact_public <<<"$detail")
 
   local first_today=1
   [ "$(cat "$alerted" 2>/dev/null)" = "$today" ] && first_today=0
@@ -111,7 +114,7 @@ claude_auth_failed() {
 The Claude account in \`$dir\` fails a real request, $(claude_auth_impact "$dir"):
 
 \`\`\`
-$detail
+$public
 \`\`\`
 
 Log in again:
@@ -129,7 +132,7 @@ EOF
       fi
     elif [ "$first_today" -eq 1 ]; then
       gh issue comment "$issue" --repo "$CLAUDE_AUTH_ISSUE_REPO" \
-        --body "Still failing on $today: \`$detail\`
+        --body "Still failing on $today: \`$public\`
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 || true
     fi

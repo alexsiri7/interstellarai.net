@@ -293,3 +293,14 @@ main_account_on() {
     [ "$(cat "$TEST_TMP/claude-calls")" = "$GOOD" ]
     [ ! -e "$TEST_TMP/sudo-calls" ]
 }
+
+@test "a secret or email in the probe error is redacted in the public issue and its comment" {
+    local detail="API Error: 401 for owner@example.com with ghs_abcdefghijklmnopqrstuvwxyz"
+    claude_auth_failed "$BAD" "$detail"
+    grep -q '^API Error: 401 for \[redacted\] with \[redacted\]$' "$GH_CALLS"
+    open_issue_for "$BAD"
+    rm "$CLAUDE_AUTH_STATE_DIR"/*.alerted
+    claude_auth_failed "$BAD" "$detail"
+    grep -q '^issue comment 7 .*`API Error: 401 for \[redacted\] with \[redacted\]`' "$GH_CALLS"
+    ! grep -q 'owner@example\|ghs_' "$GH_CALLS"
+}

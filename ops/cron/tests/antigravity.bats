@@ -284,3 +284,14 @@ EOF
     [[ "$output" == *"gave no quota buckets"* ]]
     [ ! -e "$LACHESIS_CALLS" ]
 }
+
+@test "a secret or email in the login error is redacted in the public issue and its comment" {
+    local detail="error: owner@example.com refused ya29.a0AfH6SMBexample"
+    antigravity_failed "$detail"
+    grep -q '^error: \[redacted\] refused \[redacted\]$' "$GH_CALLS"
+    printf '[{"number":9,"title":"%s"}]' "$(antigravity_issue_title)" > "$GH_ISSUES"
+    rm "$ANTIGRAVITY_STATE_DIR/login.alerted"
+    antigravity_failed "$detail"
+    grep -q '^issue comment 9 .*`error: \[redacted\] refused \[redacted\]`' "$GH_CALLS"
+    ! grep -q 'owner@example\|ya29' "$GH_CALLS"
+}

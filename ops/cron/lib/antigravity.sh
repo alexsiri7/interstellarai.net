@@ -49,6 +49,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/human-labels.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/run-as.sh"
 # shellcheck source=lib/lachesis.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
+# shellcheck source=lib/ship-breaker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ship-breaker.sh"
 
 ANTIGRAVITY_FLAG="${ANTIGRAVITY_FLAG:-$HOME/.config/archon-cron/antigravity}"
 antigravity_enabled() { lachesis_flag_on "$ANTIGRAVITY_FLAG" ANTIGRAVITY; }
@@ -138,12 +140,13 @@ antigravity_find_issue() {
 }
 
 antigravity_failed() {
-  local detail="$1" today issue first_today=1
+  local detail="$1" public today issue first_today=1
   local failing="$ANTIGRAVITY_STATE_DIR/login.failing" alerted="$ANTIGRAVITY_STATE_DIR/login.alerted"
   today=$(date +%F)
   mkdir -p "$ANTIGRAVITY_STATE_DIR"
   touch "$failing"
   log "antigravity: $(antigravity_account) failed the login probe: $detail"
+  public=$(ship_breaker_redact_public <<<"$detail")
   [ "$(cat "$alerted" 2>/dev/null)" = "$today" ] && first_today=0
 
   if issue=$(antigravity_find_issue); then
@@ -155,7 +158,7 @@ antigravity_failed() {
 The factory user's Google Antigravity login (\`agy\`, for $(antigravity_account)) fails a real request, so no run can go to Antigravity:
 
 \`\`\`
-$detail
+$public
 \`\`\`
 
 Sign in again (only the owner can):
@@ -177,7 +180,7 @@ EOF
       fi
     elif [ "$first_today" -eq 1 ]; then
       gh issue comment "$issue" --repo "$ANTIGRAVITY_ISSUE_REPO" \
-        --body "Still failing on $today: \`$detail\`
+        --body "Still failing on $today: \`$public\`
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 || true
     fi
