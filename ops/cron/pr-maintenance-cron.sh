@@ -81,8 +81,10 @@ HOLD_LABEL="hold"
 # (<project>-<PR>.failed-run-released) holding the id of the failed run whose
 # PR was released as reviewed ready at its head, one
 # (<project>-<PR>.failed-run-seen: "<sha> <epoch>") dating a parked failed
-# run's PR at its head, and an empty one (<project>-<PR>.precondition-held)
-# once merge_precondition_clear has held it.
+# run's PR at its head, an empty one (<project>-<PR>.precondition-held)
+# once merge_precondition_clear has held it, and one
+# (<project>-<PR>.unsafe-change-rerun) holding the "<run id> <startedAt>"
+# lines of the stale unsafe-change runs unsafe_change_fresh last re-ran.
 MAINTENANCE_STATE_DIR="$HOME/.archon/state/pr-maintenance"
 mkdir -p "$MAINTENANCE_STATE_DIR"
 # pr-review-cron.sh's per-PR markers (read only: <project>-<pr>.pid, PID:SHA
@@ -581,12 +583,61 @@ list_prs() {
 UNSAFE_CHANGE_CHECK="${UNSAFE_CHANGE_CHECK:-unsafe-change}"
 UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
+# unsafe_change_fresh <number> <view-json> <screened issues> — for a PR whose
+# unsafe-change check passed, prints ok, wait or hold <why>. The check reads
+# the closing issues' labels when it runs, so a pass from before a screened
+# issue's archon:auto-approved or archon:approved label last changed judged
+# other labels (#461): a "not applicable" before screening, or a pass before
+# the owner's approval was taken off. Each such newest run is re-run (wait);
+# one that cannot be, or whose re-run has not started a tick later, holds.
+unsafe_change_fresh() {
+  local pr="$1" view="$2" screened="$3" n events times t since="" stale marker id
+  for n in $screened; do
+    n="${n#\#}"
+    if ! events=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$n/events" 2>/dev/null) \
+       || ! times=$(printf '%s' "$events" | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" '
+              select(type == "array") | .[]
+              | select((.event == "labeled" or .event == "unlabeled") and (.label.name == $s or .label.name == $o))
+              | .created_at' 2>/dev/null); then
+      echo "hold could not read the label history of linked issue #$n"; return
+    fi
+    for t in $times; do [[ "$t" > "$since" ]] && since="$t"; done
+  done
+  [ -n "$since" ] || { echo ok; return; }
+  if ! stale=$(printf '%s' "$view" | jq -r --arg c "$UNSAFE_CHANGE_CHECK" --arg since "$since" "$_NEWEST_CHECK_RUNS_JQ"'
+        newest_check_runs[]
+        | select((.name // .context) == $c)
+        | select((.startedAt // "") <= $since)
+        | "\(((.detailsUrl // .targetUrl // "") | capture("/actions/runs/(?<id>[0-9]+)/").id) // "-") \(.startedAt // "-")"' 2>/dev/null); then
+    echo "hold could not parse the checks of PR #$pr"; return
+  fi
+  [ -n "$stale" ] || { echo ok; return; }
+  if [[ $'\n'"$stale" == *$'\n- '* ]]; then
+    echo "hold $UNSAFE_CHANGE_CHECK passed before the labels of linked issue${screened} last changed, and cannot be re-run"; return
+  fi
+  marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$pr.unsafe-change-rerun"
+  if [ "$(cat "$marker" 2>/dev/null)" = "$stale" ]; then
+    echo "hold $UNSAFE_CHANGE_CHECK re-run did not start (it passed before the labels of linked issue${screened} last changed)"; return
+  fi
+  for id in $(printf '%s\n' "$stale" | cut -d' ' -f1); do
+    if ! gh run rerun "$id" --repo "alexsiri7/$PROJECT" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
+      echo "hold could not re-run the stale $UNSAFE_CHANGE_CHECK check (run $id)"; return
+    fi
+  done
+  # A lost marker only lets the next tick re-run once more.
+  printf '%s\n' "$stale" > "$marker" 2>/dev/null || true
+  log "$PROJECT: PR #$pr — $UNSAFE_CHANGE_CHECK passed before the labels of linked issue${screened} last changed; re-ran it" >&2
+  echo wait
+}
+
 # pr_scope_decision <number> <view-json> — prints ok, wait or hold <why>.
-# ok: the PR closes no screened-only issue, or its unsafe-change check passed.
-# wait: the check is still running. hold: the check failed, the repo has no
-# unsafe-change policy, a factory branch names no source issue at all (SEC-08
-# interim — see below), or anything here could not be read or parsed. Every
-# step fails closed: this decision is what keeps a PR built from a screened
+# ok: the PR closes no screened-only issue, or its unsafe-change check passed
+# after those issues' screening labels last changed (unsafe_change_fresh).
+# wait: the check is still running, or a stale pass was just re-run. hold: the
+# check failed, or the repo has no unsafe-change policy, a factory branch
+# names no source issue at all (SEC-08 interim — see below), or anything here
+# could not be read or parsed. Every step fails closed: this decision is what
+# keeps a PR built from a screened
 # public issue from merging something on the denylist. JSON goes to jq through
 # printf pipes, never here-strings, which need a temp file on a full disk.
 pr_scope_decision() {
@@ -637,7 +688,7 @@ pr_scope_decision() {
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in
-    SUCCESS) echo ok ;;
+    SUCCESS) unsafe_change_fresh "$pr" "$view" "$screened" ;;
     FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (closes screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
