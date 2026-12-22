@@ -116,6 +116,19 @@ markers() { find "$STATE_DIR" -name 'host-wide-failure-*' | wc -l; }
     [[ "$create" != *"@bob"* ]]
 }
 
+@test "an email or Google credential in the error reaches neither the issue, the ntfy nor the log" {
+    FORGE_ERR="forge-check: github.com/REPO: refused for someone@example.com using ya29.a0AbCdEfGh"
+    outage
+    run check_host_wide_failures
+    [ "$status" -eq 0 ]
+    local masked="refused for [redacted] using [redacted]"
+    grep -qF "$masked" "$GH_ARGV"
+    grep -qF "$masked" "$NTFY_LOG"
+    [[ "$output" == *"$masked"* ]]
+    run grep -E 'someone@|ya29' "$GH_ARGV" "$NTFY_LOG" - <<<"$output"
+    [ "$status" -eq 1 ]
+}
+
 @test "a failed issue create leaves no marker and is retried next tick" {
     outage
     GH_CREATE_RC=1 run check_host_wide_failures

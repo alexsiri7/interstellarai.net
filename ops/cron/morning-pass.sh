@@ -388,7 +388,7 @@ snap_pickup_ages() {
       | while IFS= read -r f; do issue_pickup_log_parse "$f"; done | sort | tail -n 1)
     find_rc=${PIPESTATUS[0]}
     if [ -z "$newest" ]; then
-      if [ "$find_rc" -ne 0 ]; then echo "$p: could not check"; else echo "$p: no run logs"; fi
+      if [ "$find_rc" -ne 0 ]; then echo "$p: could not check"; else echo "$p: no pickup in the last 30 days (older run logs are removed)"; fi
       continue
     fi
     ts=${newest% *}

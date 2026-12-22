@@ -232,7 +232,7 @@ ship_breaker_rows() {
 # runs failed, one "- <started_at>: <error>" line each for at most three. The
 # newest runs that are neither rate-limited nor host-wide are the ones a trip
 # counted: anything else would have reset the count. The lines go into a public issue comment, so
-# they pass through ship_breaker_redact first.
+# they pass through ship_breaker_redact_public first.
 ship_breaker_diagnosis() {
   local project="$1" issue="$2" since="${3:-1970-01-01 00:00:00}" db runs host out started error
   db=$(ship_breaker_db)
@@ -255,7 +255,7 @@ ship_breaker_diagnosis() {
     while IFS=$'\t' read -r started error; do
       [ -n "$started" ] || continue
       printf -- '- %s: %s\n' "$started" "${error:-no error recorded (a placeholder verdict, or a crash before any node reported)}"
-    done <<<"$out" | ship_breaker_redact
+    done <<<"$out" | ship_breaker_redact_public
   else
     echo "- the run history could not be read"
   fi
