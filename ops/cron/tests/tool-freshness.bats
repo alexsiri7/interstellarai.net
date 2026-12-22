@@ -20,7 +20,7 @@ teardown() {
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [ ! -e "$NTFY_OUT" ]
-    [[ "$output" == *"everything current (8 checked, 0 unknown) — no ntfy"* ]]
+    [[ "$output" == *"everything current (9 checked, 0 unknown) — no ntfy"* ]]
     grep -qx 'status=current' "$SANDBOX/state/tool-freshness"
     grep -qx 'behind_count=0' "$SANDBOX/state/tool-freshness"
     grep -q '^current: bun 1.4.2$' "$SANDBOX/state/tool-freshness"
@@ -110,7 +110,7 @@ JSON
     [ ! -e "$NTFY_OUT" ]
     grep -qx 'unknown_count=1' "$SANDBOX/state/tool-freshness"
     grep -q '^unknown: uv: could not look up' "$SANDBOX/state/tool-freshness"
-    [[ "$output" == *"everything current (7 checked, 1 unknown)"* ]]
+    [[ "$output" == *"everything current (8 checked, 1 unknown)"* ]]
 }
 
 @test "unknowns ride along in the ntfy when something else is behind" {
@@ -157,4 +157,16 @@ JSON
     export LATEST_BLENDER=""
     run "$SCRIPT"
     grep -q '^unknown: blender: could not look up the latest release (installed 5.2.3)$' "$SANDBOX/state/tool-freshness"
+}
+
+@test "claude: the factory's lagging copy is behind even when the owner's is current" {
+    export STUB_FACTORY_CLAUDE=2.1.283; install_fake_tools
+    ARCHON_RUN_AS=archon run "$SCRIPT"
+    grep -qx 'claude 2.1.283 → 2.1.354 (owner 2.1.354, factory 2.1.283)' "$NTFY_OUT"
+}
+
+@test "claude: an unreadable factory copy is unknown, not current" {
+    rm "$SANDBOX/factory-claude"
+    ARCHON_RUN_AS=archon run "$SCRIPT"
+    grep -q "^unknown: claude: could not read the factory's version" "$SANDBOX/state/tool-freshness"
 }

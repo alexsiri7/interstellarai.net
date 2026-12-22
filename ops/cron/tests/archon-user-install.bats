@@ -462,3 +462,22 @@ EOF
     [[ "$output" == *"echo bye"* ]]
     [[ "$output" == *"FAILED=home"* ]]
 }
+
+# link_claude on its own (step 6 only runs as root), as_archon run directly.
+link_claude_to() {
+    mkdir -p "$T/ah/.local/bin"
+    bash -c '
+        AH=$2/ah FAILED=()
+        as_archon() { "$@"; }
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^link_claude() {/,/^}/p" "$1")"
+        link_claude "$3"' sh "$D/install.sh" "$T" "$1"
+}
+
+@test "step 6: archon's claude moves to a newer owner version, never back to an older one" {
+    link_claude_to 2.1.283
+    link_claude_to 2.1.354
+    [ "$(basename "$(readlink "$T/ah/.local/bin/claude")")" = 2.1.354 ]
+    run link_claude_to 2.1.99
+    [[ "$output" == *"keeping archon's newer 2.1.354"* ]]
+    [ "$(basename "$(readlink "$T/ah/.local/bin/claude")")" = 2.1.354 ]
+}
