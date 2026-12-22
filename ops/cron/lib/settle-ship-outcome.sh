@@ -1096,6 +1096,27 @@ source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
 # issue, and each at most once per issue (its comment marker); anything that
 # does not hold falls through to the handling below.
 
+# split_child_of <issue list json> — the first listed issue carrying this
+# issue's archon-split-from marker that the factory itself filed: a trusted
+# author's, and no bridge's (a bridge files a stranger's text under a trusted
+# login). Anyone can open an issue with the marker in its body. The split's
+# title is model text that may start like a bridge's ("Bug: …"), so an issue
+# whose body opens with the split's own preamble is judged without its title;
+# no bridge's body opens with that preamble.
+split_preamble() { printf 'Split from #%s by the factory (#270): ' "$1"; }
+
+split_child_of() {
+  local num author _cross source _rest
+  # shellcheck source=lib/trust.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+  while IFS=$'\x1f' read -r num author _cross source _rest; do
+    _trust_in_list "$author" "$TRUSTED_AUTHORS" && [ -z "$source" ] && { echo "$num"; return; }
+  done < <(_trust_rows "$(jq -c --arg m "<!-- archon-split-from: $issue -->" \
+             --arg pre "$(split_preamble "$issue")" \
+             '[.[] | select((.body // "") | contains($m))
+                   | if (.body | startswith($pre)) then .title = "" else . end]' <<<"$1" 2>/dev/null)")
+}
+
 # settle_split — files the waiting part as a new issue blocked on its blocker,
 # comments the split here and releases this issue for the part it keeps, then
 # exits 0. Returns when the verdict is no split it can confirm, the issue was
@@ -1107,7 +1128,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
 settle_split() {
   [[ "$verdict" =~ $SPLIT_RE ]] || return 0
   local keeps="${BASH_REMATCH[1]}" waits="${BASH_REMATCH[2]}" blocker="${BASH_REMATCH[3]}"
-  local bodies state id state_id new_title url new dep_note="" today
+  local bodies state id state_id listed new_title url new dep_note="" today
   [ "$blocker" != "$issue" ] || return 0
   if ! bodies=$(gh api --paginate "repos/$repo/issues/$issue/comments" --jq '.[].body | @json' 2>/dev/null); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not read its comments to check for a split already taken; not split"
@@ -1130,16 +1151,15 @@ settle_split() {
   read -r state id <<<"$state_id"
   [ "${state:-}" = open ] || return 0
 
-  if ! new=$(gh issue list --repo "$repo" --state all --limit 100 --json number,body 2>/dev/null \
-      | jq -r --arg m "<!-- archon-split-from: $issue -->" \
-          '[.[] | select(.body | contains($m)) | .number] | first // empty'); then
+  if ! listed=$(gh issue list --repo "$repo" --state all --limit 100 --json number,author,labels,title,body 2>/dev/null); then
     echo "$(date -Is) [issue-pickup] $project: #$issue — could not list issues to check for one already split from #$issue; not split"
     return 0
   fi
+  new=$(split_child_of "$listed")
   if [ -z "$new" ]; then
     new_title=$waits
     [ "${#new_title}" -gt 100 ] && new_title="${new_title:0:99}…"
-    if ! url=$(gh issue create --repo "$repo" --title "$new_title" --body "Split from #$issue by the factory (#270): ${waits}
+    if ! url=$(gh issue create --repo "$repo" --title "$new_title" --body "$(split_preamble "$issue")${waits}
 
 **Blocked on:** #$blocker. It runs once #$blocker closes.
 
