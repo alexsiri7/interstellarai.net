@@ -52,6 +52,8 @@
 # in), OPS_REPO, OPS_REVIEW_STATE, OPS_REVIEW_CLAUDE_DIR, OPS_REVIEW_MODEL,
 # OPS_REVIEW_TIMEOUT, OPS_REVIEW_MAX (reviews per run), OPS_REVIEW_MAX_DIFF_BYTES,
 # OPS_REVIEW_ATTEMPTS (failed reviews per head before one ntfy),
+# OPS_REVIEW_STATE_TRIES, OPS_REVIEW_STATE_WAIT (reads of a merge state GitHub
+# has not worked out yet, and the seconds between them),
 # OPS_SELF_UPDATE. State in OPS_REVIEW_STATE:
 #   reviewed-<pr>     "<sha> <decision>": what was done at that head
 #   attempts-<pr>     "<sha> <n>": review calls made at that head
@@ -92,6 +94,8 @@ OPS_REVIEW_TIMEOUT="${OPS_REVIEW_TIMEOUT:-1200}"
 OPS_REVIEW_MAX="${OPS_REVIEW_MAX:-6}"
 OPS_REVIEW_MAX_DIFF_BYTES="${OPS_REVIEW_MAX_DIFF_BYTES:-300000}"
 OPS_REVIEW_ATTEMPTS="${OPS_REVIEW_ATTEMPTS:-2}"
+OPS_REVIEW_STATE_TRIES="${OPS_REVIEW_STATE_TRIES:-6}"
+OPS_REVIEW_STATE_WAIT="${OPS_REVIEW_STATE_WAIT:-5}"
 OPS_SELF_UPDATE="${OPS_SELF_UPDATE:-$SCRIPT_DIR/ops-self-update.sh}"
 
 OPS_REVIEW_SCHEMA='{"type":"object","properties":{
@@ -369,10 +373,16 @@ for row in "${ROWS[@]}"; do
   : > "$TMP/unverified"
   : > "$TMP/withheld"
 
-  if ! VIEW=$(gh pr view "$NUM" --repo "$OPS_REPO" \
-       --json number,state,isDraft,headRefOid,mergeStateStatus,title,body,author,isCrossRepository,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null); then
-    skip "could not read the PR"; continue
-  fi
+  # Each merge leaves GitHub working out every other PR's merge state (UNKNOWN)
+  # for some seconds; reading it asks for the answer. Without the wait one merge
+  # ended the run for all the PRs after it.
+  for ((TRY = 1; ; TRY++)); do
+    VIEW=$(gh pr view "$NUM" --repo "$OPS_REPO" \
+      --json number,state,isDraft,headRefOid,mergeStateStatus,title,body,author,isCrossRepository,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) || VIEW=""
+    [ "$(field '"\(.state) \(.mergeStateStatus)"')" = "OPEN UNKNOWN" ] && [ "$TRY" -lt "$OPS_REVIEW_STATE_TRIES" ] || break
+    sleep "$OPS_REVIEW_STATE_WAIT"
+  done
+  if [ -z "$VIEW" ]; then skip "could not read the PR"; continue; fi
   PR_STATE=$(field '.state'); HEAD_SHA=$(field '.headRefOid'); MERGE_STATE=$(field '.mergeStateStatus')
   if [ "$PR_STATE" != OPEN ]; then skip "$PR_STATE"; continue; fi
   if [ "$(field '.isDraft')" != false ]; then skip "draft"; continue; fi
