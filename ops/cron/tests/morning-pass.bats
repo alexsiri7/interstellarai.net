@@ -67,13 +67,18 @@ printf '%s\n' "$SESSION_STATUS" > "$run_dir/status"
 case " $* " in *" --remote-control "*) sleep 30 ;; esac
 exit 0
 STUB
-    # curl: one ntfy; argv and the -d body recorded.
+    # curl: one ntfy; argv and the body it would send recorded — like real
+    # curl, -d/--data sends a file's contents for a value starting with @.
     cat > "$STUB_BIN/curl" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$T/argv"
 while [ $# -gt 0 ]; do
-  case "$1" in -H) printf '%s\n' "$2" >> "$T/ntfy-headers" ;; -d) printf '%s\n' "$2" >> "$T/ntfy-body" ;; esac
+  case "$1" in
+    -H) printf '%s\n' "$2" >> "$T/ntfy-headers" ;;
+    -d|--data) if [[ "$2" == @* ]]; then cat "${2#@}" >> "$T/ntfy-body"; else printf '%s\n' "$2" >> "$T/ntfy-body"; fi ;;
+    --data-raw) printf '%s\n' "$2" >> "$T/ntfy-body" ;;
+  esac
   shift
 done
 exit 0
@@ -319,6 +324,14 @@ teardown() {
     [[ "$output" == *"action: rerun alexsiri7/reli run 5 (ETIMEDOUT fetching node)"* ]]
     grep -q "Reruns file (CI run ids already rerun, one per line): $MORNING_PASS_STATE/reruns" "$T/prompt-seen"
     grep -q 'Mode: normal' "$T/prompt-seen"
+}
+
+@test "a message starting with @ is sent as text, not as the file it names" {
+    echo "file-secret" > "$T/secret"
+    export SESSION_MSG="@$T/secret"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(cat "$T/ntfy-body")" = "@$T/secret" ]
 }
 
 @test "a morning that needs the owner is a high-priority ntfy" {
