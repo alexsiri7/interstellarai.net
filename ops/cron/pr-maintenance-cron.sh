@@ -262,11 +262,11 @@ DEPENDABOT_BRANCH_RE='^dependabot/([a-z_]+)/(([A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Z
 
 # dependabot_branch_fields <headRefName> — print
 # "<ecosystem>\t<path>\t<dir>\t<package>\t<version>", or exit 1 when the
-# branch does not match DEPENDABOT_BRANCH_RE. <path> is everything between the
-# ecosystem and the version. The branch does not mark where the directory ends
-# and a slashed package name (actions/checkout, @playwright/test) begins, so
-# <dir> is the longest leading part of <path> that is a directory in the
-# checkout, "/" when none is. Dependabot writes a leading "." of a directory
+# branch does not match DEPENDABOT_BRANCH_RE or a segment decodes to "..".
+# <path> is everything between the ecosystem and the version. The branch does
+# not mark where the directory ends and a slashed package name
+# (actions/checkout, @playwright/test) begins, so <dir> is the longest leading
+# part of <path> that is a directory in the checkout, "/" when none is. Dependabot writes a leading "." of a directory
 # as "dot-" (.github/tools → dot-github/tools).
 dependabot_branch_fields() {
   [[ "$1" =~ $DEPENDABOT_BRANCH_RE ]] || return 1
@@ -276,6 +276,7 @@ dependabot_branch_fields() {
     seg="${rest%%/*}"; rest="${rest#*/}"
     if [[ "$seg" == dot-* ]] && [ -d "$REPO_DIR/${prefix:+$prefix/}.${seg#dot-}" ]; then
       seg=".${seg#dot-}"
+      [ "$seg" != .. ] || return 1
     fi
     prefix="${prefix:+$prefix/}$seg"
     if [ -d "$REPO_DIR/$prefix" ]; then dir="$prefix"; pkg="$rest"; fi
