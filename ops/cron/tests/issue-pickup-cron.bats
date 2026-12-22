@@ -1438,6 +1438,25 @@ rest_thread() {
     recheck
 
     grep -q -- "issue edit 12 .*--add-label archon:queued" "$GH_ARGV"
+
+    # The listing names the App without its [bot], or as app/<slug>.
+    local as
+    for as in alex-siri-ltd-factory app/alex-siri-ltd-factory; do
+        : > "$GH_ARGV"
+        echo "[$(skipped_issue 12 "${park/alexsiri7/$as}")]" > "$T/fixtures/skipped.json"
+
+        recheck
+
+        grep -q -- "issue edit 12 .*--add-label archon:queued" "$GH_ARGV"
+
+        # Its -met marker spares the REST read altogether.
+        : > "$GH_ARGV"
+        echo "[$(skipped_issue 12 "${park/alexsiri7/$as},${met/alexsiri7/$as}")]" > "$T/fixtures/skipped.json"
+
+        recheck
+
+        [ ! -s "$GH_ARGV" ]
+    done
 }
 
 @test "SEC-25: a stranger's park marker records no condition (#493)" {

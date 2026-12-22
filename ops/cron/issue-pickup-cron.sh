@@ -641,23 +641,24 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
     SUMMARY_SETTLED=$((SUMMARY_SETTLED + 1))
     log "$project: #$n — owner-step conditions hold; released (#356)"
   # The pre-filter spares the REST read for a thread with nothing to release.
-  # It decides no trust: it takes the App's login without its [bot] too.
+  # It decides no trust: the listing names the factory App without its [bot], so
+  # it compares logins with that suffix off both sides.
   done < <(jq -c --arg marker "<!-- $OC_MARKER: " --arg met "<!-- $OC_MARKER-met: " \
-      --arg trusted "${TRUSTED_AUTHORS,,}" '
-    ($trusted | [splits("\\s+")]) as $exact
-    | ($exact + map(rtrimstr("[bot]"))) as $loose
+      --arg trusted "$TRUSTED_AUTHORS" "$_TRUST_CANON_LOGIN_JQ"'
+    def loose: trust_canon_login | rtrimstr("[bot]");
+    ($trusted | [splits("\\s+") | select(. != "") | loose]) as $names
     | .[]
     | select((.comments // []) | length < 100)
     | (.comments // []) as $c
     | ([range(0; $c | length)
-        | select((($c[.].author.login // "") | ascii_downcase | IN($loose[]))
+        | select((($c[.].author.login // "") | loose | IN($names[]))
                  and (($c[.].body // "")
                    | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'")
                      and contains("\n\nParked as archon:skipped.") and contains($marker)))]
        | last) as $i
     | select($i != null)
     | select(all($c[$i + 1:][];
-        ((.author.login // "") | ascii_downcase | IN($exact[])) as $t | (.body // "")
+        ((.author.login // "") | loose | IN($names[])) as $t | (.body // "")
         | contains("<!-- lachesis:automated -->")
           and (startswith("archon-ship finished") | not) and (($t and contains($met)) | not)))
     | {number, labels: ([.labels[]?.name] | tojson)}' <<<"$issues" 2>/dev/null)
