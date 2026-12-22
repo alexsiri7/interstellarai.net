@@ -593,9 +593,9 @@ fi
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
   snap_ntfy 2>&1 | section "factory ntfy alerts of the last 24h (grouped by title; the local copy and a live read)"
-  snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
   snap_vetting 2>&1 | section "requirements-gap issues waiting for the owner's vetting (per project in archon-projects.txt)"
   snap_pickup_ages 2>&1 | section "last issue pickup per project (newest cron-issue run log)"
+  snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"
   snap_requirements_closed 2>&1 | section "requirements-gap issues the requirements audit closed in the last 24h (its marked closing comment)"
 } > "$TMP/snapshot"
 

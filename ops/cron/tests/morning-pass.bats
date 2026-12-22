@@ -378,6 +378,18 @@ STUB
     [ "$(wc -l < "$MORNING_PASS_STATE/ntfy/reads")" -eq 1 ]
 }
 
+@test "a live read that fails is not counted as covered" {
+    mkdir -p "$MORNING_PASS_STATE/ntfy"
+    # One read 12h ago covers 24h..12h ago; the failed live read covers nothing.
+    echo $(( $(date +%s) - 12 * 3600 )) > "$MORNING_PASS_STATE/ntfy/reads"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$NTFY_READ_CMD"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n '/^### factory ntfy alerts/,/^### /p' <<<"$output")
+    [[ "$snap" == *"not covered:"* ]] || { echo "$snap"; return 1; }
+    [[ "$snap" != *"the full 24h"* ]]
+}
+
 @test "a pass whose live read fails leaves the local copy and its reads as they were" {
     mkdir -p "$MORNING_PASS_STATE/ntfy"
     ntfy_alert day 72000 "Main CI still red: kith" > "$MORNING_PASS_STATE/ntfy/alerts.jsonl"

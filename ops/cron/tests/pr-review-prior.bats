@@ -184,6 +184,20 @@ skipped() {
     tick; fired_full
 }
 
+@test "a newer block report, whose marker sits under its heading, beats an older ready report (#471)" {
+    source "$CRON_DIR/lib/run-as.sh"; source "$CRON_DIR/lib/trust.sh"
+    source "$CRON_DIR/lib/prior-review.sh"
+    PATH="$HOME/.local/bin:$PATH"
+    for s in ops-pr-review held-pr-review; do
+        eval "$(sed -n '/^block_report() {/,/^}/p' "$CRON_DIR/$s.sh")"
+        report "$NEW" "ready"
+        COMMENTS=$(jq -c --arg b "$(block_report "$NEW" '{"summary":"x","findings":[]}')" \
+            '. + [{updated_at:"2026-12-02T00:00:00Z",user:{login:"alexsiri7",type:"User"},body:$b}]' <<<"$COMMENTS")
+        run prior_review_stamp proj 300
+        [ "$output" = "$NEW not-ready owner" ] || { echo "$s: $output"; return 1; }
+    done
+}
+
 @test "prose that quotes a stamp is not a report" {
     COMMENTS=$(jq -nc --arg b "Fixed. <!-- archon-review-report -->
 Reviewed commit: \`$NEW\`
