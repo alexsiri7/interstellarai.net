@@ -20,15 +20,17 @@ _ARCHON_MARKDOWN_SH=1
 # The jq defs, for bodies built in jq: prepend "$_MD_JQ" to the program.
 #   md_span  — inline code span one backtick longer than the longest run in the
 #              text, padded with a space when the text starts or ends with one.
+#              Line breaks become a space: a blank line would end the span.
 #   md_fence — fenced block of max(3, longest run + 1) backticks, no info string.
 #   md_inert — @ followed by U+200D (zero-width joiner), so no mention resolves.
+# Each takes any JSON value, rendered as string interpolation would.
 # shellcheck disable=SC2016
 _MD_JQ='
-def md_ticks: [scan("`+") | length] | max // 0;
-def md_span: ("`" * (md_ticks + 1)) as $t
+def md_ticks: [tostring | scan("`+") | length] | max // 0;
+def md_span: (tostring | gsub("[\r\n]+"; " ")) | ("`" * (md_ticks + 1)) as $t
   | (if test("^`|`$") then " " else "" end) as $p | $t + $p + . + $p + $t;
-def md_fence: ("`" * ([md_ticks + 1, 3] | max)) as $f | $f + "\n" + . + "\n" + $f;
-def md_inert: gsub("@"; "@\u200d");
+def md_fence: tostring | ("`" * ([md_ticks + 1, 3] | max)) as $f | $f + "\n" + . + "\n" + $f;
+def md_inert: tostring | gsub("@"; "@\u200d");
 '
 
 # md_span <text> / md_fence <text> — echo the text wrapped, as the jq defs do.

@@ -206,8 +206,8 @@ annotation_issues() {
          "- **Annotation:** \(if $a.kind == "note" then "note" else "requested \($a.kind) change" end)",
          (select($a.thingKey != null and $a.thingKey != "")
           | "- **Thing:** \($a.thingKey | md_span)"
-            + (if ($a.thingName // "") != "" then " — \($a.thingName | md_inert)" else "" end)
-            + (if ($a.thingKind // "") != "" then " (\($a.thingKind | md_inert))" else "" end)),
+            + (if ($a.thingName // "") != "" then " — \($a.thingName | md_inert | gsub("[\r\n]+"; " "))" else "" end)
+            + (if ($a.thingKind // "") != "" then " (\($a.thingKind | md_inert | gsub("[\r\n]+"; " ")))" else "" end)),
          (select($a.region != null) | "- **Region:** \($a.region | tojson | md_span) (screenshot pixels)"),
          "- **Snapshot:** \(if $a.build then "build \($a.build | md_span), sha256 \($a.snapshotSha256 | md_span)" else "pruned" end)",
          "- **In Annie:** \($annie)/project/\($project)/rooms/\($room | @uri)",

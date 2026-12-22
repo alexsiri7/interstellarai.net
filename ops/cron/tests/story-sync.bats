@@ -553,6 +553,25 @@ room_annotations_json() {
     ! grep -qE '@(alice|carol)' "$HOME/issue-bodies" || false
 }
 
+@test "bundle mode: a thing's key and a build with backticks or line breaks stay inside their spans" {
+    bundle_mode
+    echo '{"objects":[{"id":"cm4b7xk2a0001","type":"LOCATION","name":"The Attic","description":"","notes":"","role":null,"tags":""}],"relationships":[],"nodes":[],"images":[],"maps":[],"annotations":[{"id":"a7","locationId":"cm4b7xk2a0001","kind":"note","status":"open","thingKey":"la`mp\n\n@dan","thingName":"Desk\n\nlamp","thingKind":"big\nobject","region":null,"text":"x","storyObjectId":null,"build":"b``7","snapshotSha256":null,"createdAt":"2026-11-14T00:00:05"}]}' > "$STORY_JSON"
+    printf 'ANNIE_MARK_SENT_TOKEN=annie_pat_x\n' >> "$ARCHON_CRON_SECRETS"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx -- '- \*\*Thing:\*\* ``la`mp @dan`` — Desk lamp (big object)' "$HOME/issue-bodies"
+    grep -qx -- '- \*\*Snapshot:\*\* build ```b``7```, sha256 `null`' "$HOME/issue-bodies"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a7"]}' ]
+}
+
+@test "bundle mode: a missing model's filename with a backtick stays inside its span" {
+    bundle_with_lute_missing
+    sed -i 's/lute\.glb/lu`te.glb/g' "$BUNDLE_JSON"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qF -- '- ``models/objects/lu`te.glb``' "$HOME/gh-calls"
+}
+
 @test "bundle mode: the trust gate reads an issue story-sync files as an Annie note" {
     bundle_mode
     room_annotations_json

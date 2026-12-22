@@ -38,3 +38,12 @@ setup() {
 @test "the jq md_inert matches the bash one" {
     [ "$(jq -nr --arg s 'cc @alice' "$_MD_JQ"' $s | md_inert')" = "$(md_inert 'cc @alice')" ]
 }
+
+@test "md_span keeps a value with line breaks on one line" {
+    [ "$(md_span $'a\r\n\n@bob')" = '`a @bob`' ]
+}
+
+@test "the jq defs render null and numbers as interpolation would" {
+    [ "$(jq -nr "$_MD_JQ"' [null, 7 | md_span, md_inert] | join(" ")')" = '`null` null `7` 7' ]
+    [ "$(jq -nr "$_MD_JQ"' null | md_fence')" = $'```\nnull\n```' ]
+}
