@@ -24,6 +24,7 @@ setup() {
     export TRUST_STATE_DIR="$T/trust"
     export DEADLINE_STATE_DIR="$T/deadlines"
     export OPS_REVIEW_STATE="$T/state"
+    export OPS_REVIEW_STATE_WAIT=0
     export OWNER_DIGEST_STATE="$T/digest"
     export OPS_REPO=alexsiri7/interstellarai.net
     export OPS_SELF_UPDATE="$T/self-update"
@@ -38,7 +39,12 @@ case "$1 $2" in
   "pr view")
     case " $* " in
       *mergeCommit*) printf '%040d\n' "$3" ;;
-      *) cat "$GH/view-$3.json" ;;
+      *) # UNKNOWN for the first $(cat unknown-<pr>) reads
+        left=$(cat "$GH/unknown-$3" 2>/dev/null || echo 0)
+        if [ "$left" -gt 0 ]; then
+          echo $((left - 1)) > "$GH/unknown-$3"
+          jq -c '.mergeStateStatus = "UNKNOWN"' "$GH/view-$3.json"
+        else cat "$GH/view-$3.json"; fi ;;
     esac ;;
   "pr diff")
     case " $* " in
@@ -516,6 +522,18 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 1 ]
     [ "$(calls sudo)" -eq 0 ]
     grep -qF 'it changes who can do what — looked at it. It waits for the owner' "$T/comments"
+}
+
+@test "a merge state GitHub is still working out is waited for, up to the cap" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"; echo 3 > "$GH/unknown-500"
+    verdict merge
+    review
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+    mark 501 "$SHA2"; pr 501 "$SHA2"; echo 99 > "$GH/unknown-501"
+    review
+    [ "$(calls 'gh pr merge 501')" -eq 0 ]
+    [[ "$output" == *"PR #501: skipped: UNKNOWN"* ]]
+    [ "$(cat "$GH/unknown-501")" -eq 93 ]
 }
 
 @test "a head that moved since the mark is not reviewed" {
