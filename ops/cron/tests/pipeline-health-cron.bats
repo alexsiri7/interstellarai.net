@@ -6,6 +6,7 @@
 setup() {
     export STATE_DIR="$BATS_TMPDIR/state-$$"
     mkdir -p "$STATE_DIR"
+    export TRUST_LAUNCH_DIR="$STATE_DIR/launches"
 
     # Stub external dependencies so the function can be sourced standalone.
     log() { :; }
@@ -52,6 +53,12 @@ load_escalation_closes() {
 load_fn() {
     # shellcheck disable=SC1090
     source <(awk -v fn="^$1\\(\\)" '$0 ~ fn {p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
+}
+
+load_fire_ship_and_settle() {
+    load_fn fire_ship_and_settle
+    # shellcheck disable=SC1090
+    source <(awk '/^trust_record_launch\(\)/{p=1} p{print} p && /^}$/{p=0}' "${SCRIPT_FILE%/*}/lib/trust.sh")
 }
 
 # Load the real TRACKED_*_LABELS lists rather than restating them here, so a
@@ -118,6 +125,11 @@ STUB
 # $1 is the log name's prefix; the path is repo-relative so no argv carries the
 # project's directory.
 assert_settled_launch() {
+    # pr-maintenance finds the PR's source issue from this record (#462).
+    local branch; branch=$(sed -n 3p "$STATE_DIR/nohup-argv")
+    [[ "$branch" == archon/task-archon-ship-* ]]
+    [ "$(cut -f2,3 "$TRUST_LAUNCH_DIR/test-project")" = "42"$'\t'"$branch" ]
+    grep -qF -- '--branch "$SHIP_BRANCH"' "$STATE_DIR/nohup-argv"
     grep -qxF "$SCRIPT_DIR/lib/settle-ship-outcome.sh" "$STATE_DIR/nohup-argv"
     grep -qxF "test-project" "$STATE_DIR/nohup-argv"
     grep -qxF "bash" "$STATE_DIR/nohup-argv"
@@ -145,13 +157,13 @@ setup_main_ci_env() {
     archon() { :; }
     SCRIPT_DIR="$STATE_DIR/scriptdir"
     # Records the settle wrapper's environment and argv; see assert_settled_launch.
-    nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$@" > "$STATE_DIR/nohup-argv"; }
+    nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$SHIP_BRANCH" "$@" > "$STATE_DIR/nohup-argv"; }
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     load_tracked_labels
     load_fn find_tracked_issue
     load_fn sha_attempt_decide
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
-    load_fn fire_ship_and_settle
+    load_fire_ship_and_settle
     load_fn open_escalations
     load_fn close_escalation
     load_fn check_main_ci
@@ -1132,7 +1144,7 @@ setup_prod_deploy_env() {
     archon() { :; }
     SCRIPT_DIR="$STATE_DIR/scriptdir"
     # Records the settle wrapper's environment and argv; see assert_settled_launch.
-    nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$@" > "$STATE_DIR/nohup-argv"; }
+    nohup() { printf '%s\n' "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$SHIP_BRANCH" "$@" > "$STATE_DIR/nohup-argv"; }
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     # HEAD "aaa" is hours old unless a case is about a fresh push.
     HEAD_FIXTURE='{"sha":"aaa","ts":"2026-01-01T00:00:00Z"}'
@@ -1143,7 +1155,7 @@ setup_prod_deploy_env() {
     DEPLOYMENTS_FIXTURE='[]'
     HEAD_DEPLOYMENTS_FIXTURE='[]'
     DEPLOY_STATUS_FIXTURE='success'
-    load_fn fire_ship_and_settle
+    load_fire_ship_and_settle
     # shellcheck disable=SC1090
     source <(awk '/^DEPLOY_LAG_FLOOR_SECONDS=/{print}' "$SCRIPT_FILE")
     load_fn deploy_lag_threshold

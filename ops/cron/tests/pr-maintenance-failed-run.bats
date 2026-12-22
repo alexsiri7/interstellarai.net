@@ -26,7 +26,7 @@ setup() {
 
     export STUB_GH_ARGV="$T/gh-argv"
     : > "$STUB_GH_ARGV"
-    export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
+    export GH_PR_VIEW='{"title":"stub title","body":"stub body","createdAt":"2026-11-01T00:00:00Z","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export ARCHON_OPEN_RUNS='{"runs": [], "total": 0}'
 
     cat > "$STUB_BIN/gh" <<'STUB'
@@ -95,6 +95,8 @@ gh_called() { grep -qE "$1" "$STUB_GH_ARGV"; }
     # adopted and so dropped out of the open-work inbox.
     export GH_PR_LIST="[$(pr 330 true archon/task-archon-ship-18), $(pr 331 false archon/task-archon-ship-19)]"
     export ARCHON_OPEN_RUNS="$(failed_run run-329 archon/task-archon-ship-17)"
+    mkdir -p "$HOME/.archon/state/launches"
+    printf '1700000000\t74\tarchon/task-archon-ship-19\n' > "$HOME/.archon/state/launches/proj"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     gh_called '^pr ready 330'
