@@ -28,11 +28,11 @@ setup() {
     echo "proj" > "$ARCHON_PROJECTS_FILE"
     # ntfy topic comes from secrets.env; nothing else of it may be sourced.
     printf 'NTFY_TOPIC=test-topic\nPROD_DB_URL=postgres://secret\n' > "$HOME/.config/archon-cron/secrets.env"
-    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS
+    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR TRUST_LAUNCH_DIR TRUST_SOURCE_VETTED_LABEL ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS
 
     export STUB_GH_ARGV="$T/gh-argv" STUB_ARCHON_ARGV="$T/archon-argv" STUB_CURL_ARGV="$T/curl-argv"
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"; : > "$STUB_CURL_ARGV"
-    export GH_PR_VIEW='{"title":"stub title","body":"stub body","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
+    export GH_PR_VIEW='{"title":"stub title","body":"stub body","createdAt":"2026-12-01T09:30:00Z","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export GH_COMMENTS_DIR="$T/comments"
     mkdir -p "$GH_COMMENTS_DIR"
 
@@ -55,7 +55,12 @@ case "$1 $2" in "api repos/"*"/contents/"*) [ -n "${GH_POLICY:-}" ] && echo ".gi
 # repos/<owner>/<repo>/issues/<n>/events: a linked issue's events (fixture: JSON).
 case "$1 $2 $3" in "api --paginate repos/"*"/issues/"*"/events")
   [ -n "${GH_EVENTS_FAIL:-}" ] && exit 1
-  n="${3%/events}"; cat "$GH_COMMENTS_DIR/issue-events-${n##*/}" 2>/dev/null; exit 0 ;;
+  # Every label an issue carries was put on it by a "labeled" event: here the
+  # owner's, before anything a test dates. issue-events-<n> adds what came after.
+  n="${3%/events}"; n="${n##*/}"
+  { cat "$GH_COMMENTS_DIR/issue-labels-$n" 2>/dev/null || echo '[]'; } \
+    | jq -c 'map({event: "labeled", label: {name: .}, created_at: "2026-12-01T07:00:00Z", actor: {login: "alexsiri7"}})'
+  cat "$GH_COMMENTS_DIR/issue-events-$n" 2>/dev/null; exit 0 ;;
 esac
 [ "$1 $2" = "run rerun" ] && exit "${GH_RERUN_RC:-0}"
 if [ "$1 $2" = "api --paginate" ]; then
@@ -452,15 +457,25 @@ load_trust() {
 }
 
 # ── pr-maintenance: the unsafe-change scope gate ───────────────────────────────
-# A PR that closes an issue only automated screening vetted (archon:auto-approved
+# A PR built from an issue only automated screening vetted (archon:auto-approved
 # without the owner's archon:approved) merges only once the repo's unsafe-change
-# check passed.
+# check passed. A factory PR's source issue is the one its run was launched for.
 
-scoped_pr() { # scoped_pr <check-state or none> [mergeState]
+# launched_for <issue> [head] [when] — the owner's record of a launch on <head>
+# (default: scoped_pr's), before the PR was created unless <when> says otherwise.
+launched_for() {
+    mkdir -p "$HOME/.archon/state/launches"
+    printf '%s\t%s\t%s\n' "$(date -d "${3:-2026-12-01T09:00:00Z}" +%s)" "$1" "${2:-archon/task-x}" \
+        >> "$HOME/.archon/state/launches/proj"
+}
+
+scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launched for it
+    rm -rf "$HOME/.archon/state/launches"
+    launched_for 44
     export GH_PR_LIST="[$(pr 700 false "${2:-CLEAN}" alexsiri7 false archon/task-x 'Add scraper')]"
     local rollup='[{"name":"CI","conclusion":"SUCCESS"}]'
-    [ "$1" != none ] && rollup='[{"name":"unsafe-change","conclusion":"'"$1"'"},{"name":"CI","conclusion":"SUCCESS"}]'
-    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","closingIssuesReferences":[{"number":44}],"statusCheckRollup":'"$rollup"'}'
+    [ "$1" != none ] && rollup='[{"name":"unsafe-change","conclusion":"'"$1"'","startedAt":"2026-12-01T09:31:00Z"},{"name":"CI","conclusion":"SUCCESS"}]'
+    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","createdAt":"2026-12-01T09:30:00Z","closingIssuesReferences":[{"number":44}],"statusCheckRollup":'"$rollup"'}'
 }
 
 @test "scope: a PR closing a screened issue merges once unsafe-change passed" {
@@ -535,6 +550,15 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     done
 }
 
+@test "scope: an earlier CI run that a newer green one replaced does not keep a PR from held-pr-review" {
+    scoped_pr_at FAILURE BLOCKED
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1:] = [
+        {name: "CI", workflowName: "CI", conclusion: "CANCELLED", startedAt: "2026-12-01T09:31:00Z"},
+        {name: "CI", workflowName: "CI", conclusion: "SUCCESS", startedAt: "2026-12-01T09:40:00Z"}]' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
 @test "scope: an owner verdict the owner took the label off goes through the scope check like any PR" {
     scoped_pr_at FAILURE
     held_record "$SHA700" owner
@@ -581,11 +605,11 @@ stale_pr() {
     for t in "$@"; do
         runs="$runs"'{"name":"unsafe-change","workflowName":"unsafe-change","conclusion":"SUCCESS","startedAt":"'"$t"'","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/111/job/1"},'
     done
-    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","closingIssuesReferences":[{"number":44}],"statusCheckRollup":['"$runs"'{"name":"CI","conclusion":"SUCCESS"}]}'
+    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","createdAt":"2026-12-01T09:30:00Z","closingIssuesReferences":[{"number":44}],"statusCheckRollup":['"$runs"'{"name":"CI","conclusion":"SUCCESS"}]}'
     echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
 }
-label_event() { # label_event <labeled|unlabeled> <label> <created_at>
-    printf '{"event":"%s","label":{"name":"%s"},"created_at":"%s"}' "$1" "$2" "$3"
+label_event() { # label_event <labeled|unlabeled> <label> <created_at> [actor]
+    printf '{"event":"%s","label":{"name":"%s"},"created_at":"%s","actor":{"login":"%s"}}' "$1" "$2" "$3" "${4:-alexsiri7}"
 }
 
 @test "scope: a pass from before the issue was screened, or before its approval was removed, is re-run, not merged" {
@@ -692,18 +716,184 @@ label_event() { # label_event <labeled|unlabeled> <label> <created_at>
     gh_called '^pr merge 700 '
 }
 
-# SEC-08 (interim): the PR↔issue linkage pr_scope_decision reads
-# (closingIssuesReferences, "Fixes #N" in the body) is written by the PR's
-# own author — an injected agent can turn the unsafe-change backstop off by
-# leaving it out. A factory (archon/*) branch naming no source issue at all
-# is held rather than treated as "nothing to gate, merge it".
-@test "scope: a factory PR naming no source issue at all is held, not merged (SEC-08 interim)" {
-    scoped_pr SUCCESS
-    export GH_PR_VIEW='{"title":"Add scraper","body":"No issue reference here.","headRefName":"archon/task-x","statusCheckRollup":[{"name":"unsafe-change","conclusion":"SUCCESS"},{"name":"CI","conclusion":"SUCCESS"}]}'
+# ── the source issue of a factory PR (#462) ──────────────────────────────────
+# The run writes the PR's links, so they never decide which issue it came from.
+
+unlinked_pr() { # unlinked_pr <check-state or none> <body>: scoped_pr with no link but what <body> says
+    scoped_pr "$1"
+    GH_PR_VIEW=$(jq -c --arg b "$2" '.body = $b | .closingIssuesReferences = []' <<<"$GH_PR_VIEW")
+}
+screened() { echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-$1"; }
+approved() { # approved <issue> [actor]: screened, then archon:approved added by <actor>
+    echo '["archon:auto-approved","archon:approved"]' > "$GH_COMMENTS_DIR/issue-labels-$1"
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T08:00:00Z),$(label_event labeled archon:approved 2026-12-01T08:30:00Z "${2:-alexsiri7}")]" \
+        > "$GH_COMMENTS_DIR/issue-events-$1"
+}
+vetted_label() { GH_PR_LIST=$(jq -c '.[0].labels = [{name: "archon:source-vetted"}]' <<<"$GH_PR_LIST"); GH_PR_VIEW=$(jq -c '.labels = [{name: "archon:source-vetted"}]' <<<"$GH_PR_VIEW"); }
+# As functions: errexit ignores a "! cmd" that is not a test's last line.
+not_merged() { ! gh_called '^pr merge'; }
+not_vetted() { ! gh_called '^pr edit 700 --add-label archon:source-vetted'; }
+vetted() { gh_called '^pr edit 700 --add-label archon:source-vetted$'; }
+
+@test "scope: a screened source issue the PR does not link still requires the check" {
+    screened 44
+    unlinked_pr FAILURE "No issue reference here."
     run "$CRON_DIR/pr-maintenance-cron.sh"
-    [[ "$output" == *"PR #700 — not merging: factory PR #700 names no source issue"* ]]
-    ! gh_called '^pr merge'
+    [[ "$output" == *"PR #700 — not merging: unsafe-change check failed (screened issue #44)"* ]]
+    not_merged; not_vetted
+    : > "$STUB_GH_ARGV"
+    unlinked_pr SUCCESS "No issue reference here."
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    not_vetted
+}
+
+@test "scope: a screened source issue the PR only Refs still waits for the check" {
+    screened 44
+    unlinked_pr none "Refs #44"
+    GH_POLICY=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — waiting for the unsafe-change check"* ]]
+    not_merged
+}
+
+@test "scope: a factory PR with no launch on record is held, whatever it links" {
+    approved 44
+    scoped_pr SUCCESS
+    rm -r "$HOME/.archon/state/launches"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — not merging: factory PR #700 has no launch record"* ]]
+    not_merged; not_vetted
     gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
+@test "scope: the factory App's PR on a branch outside archon/ is a factory PR too" {
+    scoped_pr SUCCESS
+    GH_PR_LIST="[$(pr 700 false CLEAN app/alex-siri-ltd-factory false feature/x)]"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: factory PR #700 has no launch record"* ]]
+    not_merged
+}
+
+@test "scope: a PR from an owner-approved source issue it does not link merges without the check, and is vetted" {
+    approved 44
+    unlinked_pr none "No issue reference here."
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    vetted
+    gh_called '^pr merge 700 '
+}
+
+@test "scope: linking a different, approved issue does not stand in for the screened source" {
+    screened 44; approved 45
+    unlinked_pr FAILURE "Closes #45"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"unsafe-change check failed (screened issue #44)"* ]]
+    not_merged; not_vetted
+}
+
+@test "scope: a vetted source issue does not vet a PR that also closes a screened one" {
+    approved 44; screened 45
+    unlinked_pr FAILURE "Closes #45"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"unsafe-change check failed (screened issue #45)"* ]]
+    not_merged; not_vetted
+}
+
+@test "scope: a PR reusing the branch of an earlier, approved launch is held" {
+    approved 44; screened 46
+    scoped_pr SUCCESS
+    launched_for 46 archon/task-y 2026-12-01T09:20:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: factory PR #700 has no launch record"* ]]
+    not_merged; not_vetted
+    # A launch after the PR was created says nothing about it.
+    : > "$STUB_GH_ARGV"
+    scoped_pr SUCCESS
+    launched_for 46 archon/task-y 2026-12-01T09:40:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+}
+
+@test "scope: an archon:approved the factory added itself approves nothing" {
+    approved 44 'alex-siri-ltd-factory[bot]'
+    scoped_pr FAILURE
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"unsafe-change check failed (screened issue #44)"* ]]
+    not_merged; not_vetted
+}
+
+@test "scope: unreadable label events hold a factory PR and vet nothing" {
+    approved 44
+    scoped_pr SUCCESS
+    GH_EVENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: could not read the label history of linked issue #44"* ]]
+    not_merged; not_vetted
+}
+
+@test "scope: a held or draft PR is vetted too, and loses the label once the owner withdraws the approval" {
+    approved 44
+    scoped_pr FAILURE
+    GH_PR_LIST=$(jq -c '.[0].isDraft = true | .[0].labels = [{name: "hold"}]' <<<"$GH_PR_LIST")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    vetted
+    : > "$STUB_GH_ARGV"
+    vetted_label
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$(grep -c '^pr edit' "$STUB_GH_ARGV")" -eq 0 ]
+    screened 44
+    echo "[$(label_event unlabeled archon:approved 2026-12-01T10:00:00Z)]" >> "$GH_COMMENTS_DIR/issue-events-44"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --remove-label archon:source-vetted$'
+}
+
+@test "scope: a PR whose source issue is no longer known or readable loses the vetted label" {
+    approved 44
+    scoped_pr FAILURE; vetted_label
+    GH_EVENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --remove-label archon:source-vetted$'
+    : > "$STUB_GH_ARGV"
+    rm -r "$HOME/.archon/state/launches"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr edit 700 --remove-label archon:source-vetted$'
+}
+
+@test "scope: taking archon:auto-approved off the source issue does not lift the check" {
+    echo '[]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    echo "[$(label_event labeled archon:auto-approved 2026-12-01T08:00:00Z),$(label_event unlabeled archon:auto-approved 2026-12-01T08:30:00Z)]" \
+        > "$GH_COMMENTS_DIR/issue-events-44"
+    scoped_pr FAILURE
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"unsafe-change check failed (screened issue #44)"* ]]
+    not_merged; not_vetted
+}
+
+@test "scope: a pass does not count while the PR carries the vetted label, nor one from before it came off" {
+    stale_pr 2026-12-01T10:00:00Z
+    vetted_label
+    # The label is still there after this tick's removal: that edit failed.
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — waiting for the unsafe-change check"* ]]
+    not_merged
+    # It is off now, but the pass was given while it was on.
+    : > "$STUB_GH_ARGV"
+    stale_pr 2026-12-01T10:00:00Z
+    echo "[$(label_event unlabeled archon:source-vetted 2026-12-01T11:00:00Z)]" > "$GH_COMMENTS_DIR/issue-events-700"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^run rerun 111 --repo alexsiri7/proj$'
+    not_merged
+    : > "$STUB_GH_ARGV"
+    stale_pr 2026-12-01T12:00:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+}
+
+@test "scope: a red PR with no launch on record goes to maintenance, not into needs-owner-review" {
+    scoped_pr_at SUCCESS UNSTABLE
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    rm -r "$HOME/.archon/state/launches"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    not_merged
+    grep -q '^workflow run archon-pr-maintenance .*PR #700' "$STUB_ARCHON_ARGV"
+    ! gh_called '^pr edit 700 --add-label needs-owner-review'
 }
 
 @test "scope: a non-factory branch naming no source issue is unaffected (no screened issue to gate)" {
@@ -725,21 +915,21 @@ label_event() { # label_event <labeled|unlabeled> <label> <created_at>
 @test "scope: jq failing while reading the linked issue holds the PR instead of merging" {
     scoped_pr none
     echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
-    # A jq that fails only on the linked-issue label test, as on a full disk.
+    # A jq that fails only on the source issue's label events, as on a full disk.
     cat > "$STUB_BIN/jq" <<STUB
 #!/usr/bin/env bash
-case "\$*" in *'index(\$s)'*) exit 5 ;; esac
+case "\$*" in *'as \$approvals'*) exit 5 ;; esac
 exec $(command -v jq) "\$@"
 STUB
     chmod +x "$STUB_BIN/jq"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     ! gh_called '^pr merge'
-    [[ "$output" == *"not merging: could not read linked issue #44"* ]]
+    [[ "$output" == *"not merging: could not read the label history of linked issue #44"* ]]
 }
 
 @test "scope: an unparseable PR view holds the PR" {
     scoped_pr SUCCESS
-    export GH_PR_VIEW='{"title":"x","body":"Closes #44","closingIssuesReferences":'
+    export GH_PR_VIEW='{"title":"x","body":"Closes #44","createdAt":"2026-12-01T09:30:00Z","closingIssuesReferences":'
     echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     ! gh_called '^pr merge'
@@ -747,7 +937,7 @@ STUB
 
 @test "scope: a second, passing check named unsafe-change does not mask a failing one" {
     scoped_pr FAILURE
-    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","closingIssuesReferences":[{"number":44}],"statusCheckRollup":[{"name":"unsafe-change","conclusion":"FAILURE"},{"name":"unsafe-change","conclusion":"SUCCESS"}]}'
+    export GH_PR_VIEW='{"title":"Add scraper","body":"Closes #44","createdAt":"2026-12-01T09:30:00Z","closingIssuesReferences":[{"number":44}],"statusCheckRollup":[{"name":"unsafe-change","conclusion":"FAILURE"},{"name":"unsafe-change","conclusion":"SUCCESS"}]}'
     echo '["archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     ! gh_called '^pr merge'
@@ -786,4 +976,49 @@ STUB
     check_pr_ci_retry proj || true
 
     [ ! -s "$ASSIST" ]
+}
+
+# ── a finished ship run gives its PR's branch back (#462) ─────────────────────
+
+# ship_run_worktrees — an open PR for each of four ship branches, checked out by a
+# completed, a running, a failed and a later run. The archon stub lists the
+# running and the failed one; a listing whose arguments hold $UNREADABLE_LISTING fails.
+ship_run_worktrees() {
+    cat > "$STUB_BIN/archon" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_ARCHON_ARGV"
+[ "$1 $2" = "workflow runs" ] || exit 0
+run() { printf '{"runs":[{"id":"r-%s","status":"%s","workflow_name":"archon-ship","working_path":"%s/worktrees/archon/task-archon-ship-%s","user_message":"fix","metadata":{}}]}' "$1" "$1" "$T" "$1"; }
+[[ "$*" != *"${UNREADABLE_LISTING:-none}"* ]] || exit 1
+case "$*" in *"--status running"*) run running ;; *"--open"*) run failed ;; *) printf '{"runs": []}' ;; esac
+STUB
+    rm -rf "$BASE_DIR/proj"
+    git init -q -b main "$BASE_DIR/proj"
+    git -C "$BASE_DIR/proj" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+    local name
+    for name in completed running failed; do
+        git -C "$BASE_DIR/proj" worktree add -q -b "archon/task-archon-ship-$name" "$T/worktrees/archon/task-archon-ship-$name"
+    done
+    git -C "$BASE_DIR/proj" worktree add -q -b archon/task-archon-ship-reused "$T/worktrees/archon/task-archon-pr-maintenance-1"
+    GH_PR_LIST="[$(pr 1 true CLEAN alexsiri7 false archon/task-archon-ship-completed),$(pr 2 true CLEAN alexsiri7 false archon/task-archon-ship-running),$(pr 3 true CLEAN alexsiri7 false archon/task-archon-ship-failed),$(pr 4 true CLEAN alexsiri7 false archon/task-archon-ship-reused)]"
+    export GH_PR_LIST
+}
+held() { git -C "$BASE_DIR/proj" for-each-ref --format='%(worktreepath)' "refs/heads/archon/task-archon-ship-$1"; }
+
+@test "pr-maintenance frees a completed ship run's branch, never a live or failed run's, nor a later run's checkout" {
+    ship_run_worktrees
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -z "$(held completed)" ]
+    [ -d "$T/worktrees/archon/task-archon-ship-completed" ]
+    [ -n "$(held running)" ]
+    [ -n "$(held failed)" ]
+    [ -n "$(held reused)" ]
+}
+
+@test "pr-maintenance frees no ship run's branch when it cannot list the running or the failed runs" {
+    ship_run_worktrees
+    UNREADABLE_LISTING="--status running" run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held running)" ]
+    UNREADABLE_LISTING="--open" run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held failed)" ]
 }

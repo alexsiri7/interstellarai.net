@@ -13,6 +13,10 @@
 #   trust_filter_issues <project> <<<"$issues_json" # trusted issues only
 #   trust_filter_prs <project> full|merge <<<"$prs_json"
 #   trust_comments_ok <project> issue|pr <number>   # no untrusted commenter?
+#   branch=$(trust_record_launch <project> <issue>) # before a ship run starts
+#   trust_is_factory_pr "<author login>" "<headRefName>"    # opened by a run?
+#   trust_launch_issue <project> <headRefName> <createdAt>  # its source issue
+#   trust_issue_screened_only <project> <issue>     # true|false, by label events
 #
 # Author lists (space-separated logins; GitHub Apps as `<slug>[bot]`), set in
 # the environment or in $ARCHON_CRON_TRUST_FILE (default
@@ -191,6 +195,13 @@ TRUST_APPROVED_LABEL="${TRUST_APPROVED_LABEL:-archon:approved}"
 # issue only a legacy hold from before screening stopped holding.
 TRUST_SCREENED_LABEL="${TRUST_SCREENED_LABEL:-archon:auto-approved}"
 TRUST_HELD_LABEL="${TRUST_HELD_LABEL:-needs-owner-review}"
+# archon:source-vetted: on a factory PR whose source issues all need no
+# unsafe-change check (pr-maintenance), for a project's own check.py to read.
+TRUST_SOURCE_VETTED_LABEL="${TRUST_SOURCE_VETTED_LABEL:-archon:source-vetted}"
+# One append-only file per project, a "<epoch>\t<issue>\t<branch>" line per ship
+# run the owner's crons launched. In the owner's home, which the archon user a
+# run executes as cannot enter (ARCHON_RUN_AS=archon).
+TRUST_LAUNCH_DIR="${TRUST_LAUNCH_DIR:-$HOME/.archon/state/launches}"
 # shellcheck disable=SC2016  # jq program, not shell
 _TRUST_SOURCE_JQ='
   def bridge_source:
@@ -388,4 +399,57 @@ trust_comments_ok() {
   trust_notify_once "$project" "$kind-comment" "$num" \
     "$kind #$num on $project has comments by untrusted authors (${bad# }) — the factory will not run archon on it until they are deleted. https://github.com/$TRUST_OWNER/$project/$path/$num"
   return 1
+}
+
+# trust_is_factory_pr <author> <headRefName> — true for a PR an archon run may
+# have opened: an archon/* head, whoever opened it (a run can act as the owner),
+# or a TRUSTED_AUTHORS login other than the owner's (the factory's identities).
+trust_is_factory_pr() {
+  [[ "$2" != archon/* ]] || return 0
+  _trust_in_list "$1" "$TRUSTED_AUTHORS" \
+    && [ "$(trust_canon_login "$1")" != "$(trust_canon_login "$TRUST_OWNER")" ]
+}
+
+# trust_record_launch <project> <issue> — prints the branch the ship run about
+# to start must use (`archon workflow run --branch`), once that branch and its
+# issue are on record. Return 1 when they could not be recorded: do not launch,
+# the run's PR would be held as one of unknown source.
+trust_record_launch() {
+  local id branch
+  id=$(cat /proc/sys/kernel/random/uuid) || return 1
+  branch="archon/task-archon-ship-$id"
+  mkdir -p "$TRUST_LAUNCH_DIR" || return 1
+  printf '%s\t%s\t%s\n' "$(date +%s)" "$2" "$branch" >> "$TRUST_LAUNCH_DIR/$1" || return 1
+  printf '%s\n' "$branch"
+}
+
+# trust_launch_issue <project> <headRefName> <createdAt> — prints the issue the
+# run that opened this PR was launched for. Return 1 when that is unknown: the
+# PR's head must be the branch of the newest launch at the time GitHub says the
+# PR was created, so a run gains nothing by naming a branch of its own or
+# reusing that of an earlier, approved launch.
+trust_launch_issue() {
+  local at
+  [ -n "$3" ] && at=$(date -d "$3" +%s 2>/dev/null) || return 1
+  awk -F'\t' -v at="$at" -v head="$2" '
+    $1 ~ /^[0-9]+$/ && $1 + 0 <= at + 0 { issue = $2; branch = $3 }
+    END { if (branch == head && issue ~ /^[0-9]+$/) print issue; else exit 1 }' \
+    "$TRUST_LAUNCH_DIR/$1" 2>/dev/null
+}
+
+# trust_issue_screened_only <project> <issue> — prints true when only automated
+# screening vetted the issue, else false, from its label events and who caused
+# them: the factory can write labels itself, so an $TRUST_APPROVED_LABEL counts
+# only when the owner added it, and a removed $TRUST_SCREENED_LABEL still counts.
+# Return 1 when the events cannot be read or parsed.
+trust_issue_screened_only() {
+  local events
+  events=$(gh api --paginate "repos/$TRUST_OWNER/$1/issues/$2/events" 2>/dev/null) || return 1
+  printf '%s' "$events" | jq -s -r --arg screened "$TRUST_SCREENED_LABEL" \
+    --arg approved "$TRUST_APPROVED_LABEL" --arg owner "$TRUST_OWNER" '
+      (add // []) as $events
+      | [$events[] | select((.event == "labeled" or .event == "unlabeled") and .label.name == $approved)] as $approvals
+      | if ($approvals | length) > 0 and $approvals[-1].event == "labeled"
+        then (($approvals[-1].actor.login // "") | ascii_downcase) != ($owner | ascii_downcase)
+        else any($events[]; .event == "labeled" and .label.name == $screened) end' 2>/dev/null
 }

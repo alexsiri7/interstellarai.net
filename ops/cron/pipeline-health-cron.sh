@@ -721,19 +721,25 @@ close_resolved_pr_escalations() {
 # never closes them — #107). Same shape as issue-pickup's pick_and_fire: the
 # wrapper's command line carries the literal "fix #$1" and a repo-relative log
 # path, so the pgrep guards only see the archon child. unstick_stale finds the
-# log by its "-issue-N-" part.
+# log by its "-issue-N-" part. A launch that cannot be recorded
+# (trust_record_launch) does not start; unstick_stale re-queues the issue.
 # ----------------------------------------------------------------------------
 fire_ship_and_settle() {
-  local project="$1" issue_num="$2" repo_dir="$3" logf="$4"
+  local project="$1" issue_num="$2" repo_dir="$3" logf="$4" branch
+  if ! branch=$(trust_record_launch "$project" "$issue_num"); then
+    log "$project: #$issue_num — could not record its launch in $TRUST_LAUNCH_DIR, not launching"
+    return 0
+  fi
   (
     cd "$repo_dir"
     CLAUDECODE=0 SETTLE_SCRIPT="$SCRIPT_DIR/lib/settle-ship-outcome.sh" SETTLE_PROJECT="$project" \
-      SHIP_WF="$(ship_workflow)" nohup bash -c '
-        archon workflow run "$SHIP_WF" "fix #$1" >"$2" 2>&1
+      SHIP_WF="$(ship_workflow)" SHIP_BRANCH="$branch" nohup bash -c '
+        archon workflow run "$SHIP_WF" "fix #$1" --branch "$SHIP_BRANCH" >"$2" 2>&1
         "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$1" "$2"' \
       ship-wrapper "$issue_num" "${logf#"$repo_dir"/}" 2>/dev/null &
     disown
   )
+  log "$project: archon fired for issue #$issue_num (log $logf)"
 }
 
 # ----------------------------------------------------------------------------
@@ -960,7 +966,6 @@ EOF
   mkdir -p "$repo_dir/.archon-logs"
   local logf="$repo_dir/.archon-logs/health-ci-fix-${sha:0:8}-issue-${issue_num}-$(date +%Y%m%d-%H%M%S).log"
   fire_ship_and_settle "$project" "$issue_num" "$repo_dir" "$logf"
-  log "$project: archon fired for issue #$issue_num (log $logf)"
 }
 
 # ----------------------------------------------------------------------------
@@ -1576,7 +1581,6 @@ EOF
     mkdir -p "$repo_dir/.archon-logs"
     local logf="$repo_dir/.archon-logs/health-prod-deploy-${deploy_sha:0:8}-issue-${issue_num}-$(date +%Y%m%d-%H%M%S).log"
     fire_ship_and_settle "$project" "$issue_num" "$repo_dir" "$logf"
-    log "$project: archon fired for issue #$issue_num (log $logf)"
     return
   fi
 

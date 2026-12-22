@@ -84,6 +84,19 @@ runas_wrapper() {
   ( cd / && sudo -n -u "$ARCHON_AS_USER" "$ARCHON_AS_WRAPPER" "$@" )
 }
 
+# runas_release_branch <project> <branch> — detach the worktree the archon run on
+# <branch> was given, so another worktree can check the branch out. The branch,
+# its commits and any edits stay. Prints a line when it did; nothing when no such
+# worktree holds the branch. The caller makes sure the run is over.
+runas_release_branch() {
+  local wt
+  if runas_archon; then runas_wrapper branch-release "$1" "$2"; return; fi
+  wt=$(git -C "$BASE_DIR/$1" for-each-ref --format='%(worktreepath)' "refs/heads/$2") || return 1
+  case "$wt" in
+    */worktrees/"$2") git -C "$wt" switch -q --detach && echo "released $2 from $wt" ;;
+  esac
+}
+
 # runas_serve_restart [unit] — restart the archon server wherever it runs:
 # the owner's user unit today, the system unit (User=archon) after cutover,
 # through the one systemctl shape /etc/sudoers.d/archon-user grants.

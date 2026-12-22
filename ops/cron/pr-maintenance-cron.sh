@@ -579,28 +579,46 @@ list_prs() {
 # from the base branch) that fails a PR doing anything on the repo's denylist
 # (.github/unsafe-change.yml: CI/deploy/infra paths, secrets/auth paths, new
 # dependencies, process/env/socket code, migrations beyond the app schema).
-# Required before merging a PR that closes an issue only automated screening
-# vetted (lib/screen.sh: archon:auto-approved).
+# Required before merging a PR built from an issue only automated screening
+# vetted (lib/screen.sh: archon:auto-approved; see pr_screened_issues).
 UNSAFE_CHANGE_CHECK="${UNSAFE_CHANGE_CHECK:-unsafe-change}"
 UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
-# unsafe_change_fresh <number> <view-json> <screened issues> — for a PR whose
-# unsafe-change check passed, prints ok, wait or hold <why>. The check reads
-# the closing issues' labels when it runs, so a pass from before a screened
-# issue's archon:auto-approved or archon:approved label last changed judged
-# other labels (#461): a "not applicable" before screening, or a pass before
-# the owner's approval was taken off. Each such newest run is re-run (wait);
-# one that cannot be, or whose re-run has not started a tick later, holds.
+# label_change_times <issue or PR number> <label...> — each time one of those
+# labels was put on or taken off it, one per line. Return 1 when its events
+# cannot be read or parsed.
+label_change_times() {
+  local n="$1" events
+  shift
+  events=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$n/events" 2>/dev/null) || return 1
+  printf '%s' "$events" | jq -r '
+    select(type == "array") | .[]
+    | select((.event == "labeled" or .event == "unlabeled") and (.label.name | IN($ARGS.positional[])))
+    | .created_at' --args "$@" 2>/dev/null
+}
+
+# unsafe_change_fresh <number> <view-json> <screened issues> <factory 0|1> — for
+# a PR whose unsafe-change check passed, prints ok, wait or hold <why>. The check
+# reads labels when it runs: the source issues', and on a factory PR the PR's own
+# $TRUST_SOURCE_VETTED_LABEL, which exempts it. A pass from before one of them
+# last changed judged other labels (#461): a "not applicable" before screening,
+# or a pass before the owner's approval was taken off. Each such newest run is
+# re-run (wait); one that cannot be, or whose re-run has not started a tick
+# later, holds. While the PR still carries the exemption no pass counts: wait
+# for sync_source_vetted_label to take it off.
 unsafe_change_fresh() {
-  local pr="$1" view="$2" screened="$3" n events times t since="" stale marker id
+  local pr="$1" view="$2" screened="$3" factory="$4" n times t since="" stale marker id exempt
+  if [ "$factory" = 1 ]; then
+    if ! exempt=$(printf '%s' "$view" | jq -r --arg l "$TRUST_SOURCE_VETTED_LABEL" 'any(.labels[]?; .name == $l)' 2>/dev/null) \
+       || ! times=$(label_change_times "$pr" "$TRUST_SOURCE_VETTED_LABEL"); then
+      echo "hold could not read the labels of PR #$pr"; return
+    fi
+    [ "$exempt" = false ] || { echo wait; return; }
+    for t in $times; do [[ "$t" > "$since" ]] && since="$t"; done
+  fi
   for n in $screened; do
-    n="${n#\#}"
-    if ! events=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$n/events" 2>/dev/null) \
-       || ! times=$(printf '%s' "$events" | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" '
-              select(type == "array") | .[]
-              | select((.event == "labeled" or .event == "unlabeled") and (.label.name == $s or .label.name == $o))
-              | .created_at' 2>/dev/null); then
-      echo "hold could not read the label history of linked issue #$n"; return
+    if ! times=$(label_change_times "${n#\#}" "$TRUST_SCREENED_LABEL" "$TRUST_APPROVED_LABEL"); then
+      echo "hold could not read the label history of linked issue $n"; return
     fi
     for t in $times; do [[ "$t" > "$since" ]] && since="$t"; done
   done
@@ -614,11 +632,11 @@ unsafe_change_fresh() {
   fi
   [ -n "$stale" ] || { echo ok; return; }
   if [[ $'\n'"$stale" == *$'\n- '* ]]; then
-    echo "hold $UNSAFE_CHANGE_CHECK passed before the labels of linked issue${screened} last changed, and cannot be re-run"; return
+    echo "hold $UNSAFE_CHANGE_CHECK passed before the labels it reads last changed (screened issue${screened}) and cannot be re-run"; return
   fi
   marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$pr.unsafe-change-rerun"
   if [ "$(cat "$marker" 2>/dev/null)" = "$stale" ]; then
-    echo "hold $UNSAFE_CHANGE_CHECK re-run did not start (it passed before the labels of linked issue${screened} last changed)"; return
+    echo "hold $UNSAFE_CHANGE_CHECK re-run did not start: it passed before the labels it reads last changed (screened issue${screened})"; return
   fi
   for id in $(printf '%s\n' "$stale" | cut -d' ' -f1); do
     if ! gh run rerun "$id" --repo "alexsiri7/$PROJECT" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
@@ -627,33 +645,39 @@ unsafe_change_fresh() {
   done
   # A lost marker only lets the next tick re-run once more.
   printf '%s\n' "$stale" > "$marker" 2>/dev/null || true
-  log "$PROJECT: PR #$pr — $UNSAFE_CHANGE_CHECK passed before the labels of linked issue${screened} last changed; re-ran it" >&2
+  log "$PROJECT: PR #$pr — $UNSAFE_CHANGE_CHECK passed before the labels it reads last changed (screened issue${screened}); re-ran it" >&2
   echo wait
 }
 
-# pr_scope_decision <number> <view-json> — prints ok, wait or hold <why>.
-# ok: the PR closes no screened-only issue, or its unsafe-change check passed
-# after those issues' screening labels last changed (unsafe_change_fresh).
-# wait: the check is still running, or a stale pass was just re-run. hold: the
-# check failed, or the repo has no unsafe-change policy, a factory branch
-# names no source issue at all (SEC-08 interim — see below), or anything here
-# could not be read or parsed. Every step fails closed: this decision is what
-# keeps a PR built from a screened
-# public issue from merging something on the denylist. JSON goes to jq through
-# printf pipes, never here-strings, which need a temp file on a full disk.
-pr_scope_decision() {
-  local pr="$1" view="$2" refs body issues n flag screened="" state
-  if ! refs=$(printf '%s' "$view" | jq -er '[.closingIssuesReferences[]?.number] | map(tostring) | join(" ")' 2>/dev/null); then
+# pr_screened_issues <number> <view-json> <author> <headRefName> — prints "ok"
+# followed by the PR's screened-only source issues (" #44 #45", or nothing), or
+# hold <why> when they cannot be established. The issues are those the PR links,
+# plus, for a factory PR, the one its run was launched for: the run writes the
+# links, so they can add an issue but never stand in for that one, and a factory
+# PR with no launch on record is held (#462). JSON goes to jq through printf
+# pipes, never here-strings, which need a temp file on a full disk.
+pr_screened_issues() {
+  local pr="$1" view="$2" author="$3" head="$4"
+  local refs body created factory=0 launched="" n flag screened=""
+  if ! refs=$(printf '%s' "$view" | jq -er '[.closingIssuesReferences[]?.number] | map(tostring) | join(" ")' 2>/dev/null) \
+     || ! body=$(printf '%s' "$view" | jq -er '.body // ""' 2>/dev/null) \
+     || ! created=$(printf '%s' "$view" | jq -er '.createdAt // ""' 2>/dev/null); then
     echo "hold could not parse PR #$pr"; return
   fi
-  if ! body=$(printf '%s' "$view" | jq -er '.body // ""' 2>/dev/null); then
-    echo "hold could not parse PR #$pr"; return
+  if trust_is_factory_pr "$author" "$head"; then
+    factory=1
+    if ! launched=$(trust_launch_issue "$PROJECT" "$head" "$created"); then
+      echo "hold factory PR #$pr has no launch record: its source issue is unknown"; return
+    fi
   fi
-  issues=$(printf '%s\n%s\n' "$refs" \
-             "$(printf '%s' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$' | tr '\n' ' ')" \
-           | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true)
-  for n in $issues; do
-    if ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
+  for n in $(printf '%s\n%s\n%s\n' "$launched" "$refs" \
+               "$(printf '%s' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$' | tr '\n' ' ')" \
+             | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true); do
+    if [ "$factory" = 1 ]; then
+      if ! flag=$(trust_issue_screened_only "$PROJECT" "$n"); then
+        echo "hold could not read the label history of linked issue #$n"; return
+      fi
+    elif ! flag=$(gh issue view "$n" --json labels 2>/dev/null \
          | jq -r --arg s "$TRUST_SCREENED_LABEL" --arg o "$TRUST_APPROVED_LABEL" \
              '[.labels[].name] | (index($s) != null and index($o) == null)' 2>/dev/null); then
       echo "hold could not read linked issue #$n"; return
@@ -664,20 +688,22 @@ pr_scope_decision() {
       *) echo "hold could not read linked issue #$n"; return ;;
     esac
   done
-  if [ -z "$issues" ]; then
-    # SEC-08 (interim): the PR↔issue linkage above is written by the agent
-    # itself (closingIssuesReferences, or "Fixes #N" in its own body) — an
-    # injected agent can turn this backstop off by leaving it out. A factory
-    # branch naming no source issue could be a screened-issue PR that
-    # dropped the reference, so hold it rather than treat "no screened
-    # issue found" as "nothing to gate".
-    local head_ref
-    head_ref=$(printf '%s' "$view" | jq -r '.headRefName // ""' 2>/dev/null)
-    if [[ "$head_ref" == archon/* ]]; then
-      echo "hold factory PR #$pr names no source issue"; return
-    fi
-  fi
-  [ -n "$screened" ] || { echo ok; return; }
+  echo "ok$screened"
+}
+
+# pr_scope_decision <number> <view-json> <author> <headRefName> — prints ok,
+# wait or hold <why>. ok: the PR has no screened-only source issue
+# (pr_screened_issues), or its unsafe-change check passed after the labels it
+# reads last changed (unsafe_change_fresh). wait: the check is still
+# running, or a stale pass was just re-run. hold: the check failed, or the repo
+# has no unsafe-change policy, or the source issues or anything here could not
+# be established. Every step fails closed: this decision is what keeps a PR
+# built from a screened public issue from merging something on the denylist.
+pr_scope_decision() {
+  local pr="$1" view="$2" screened state factory=0
+  screened=$(pr_screened_issues "$@")
+  case "$screened" in ok|"hold "*) echo "$screened"; return ;; esac
+  screened="${screened#ok}"
   # Every rollup entry of that name must pass: another workflow can publish a
   # job called unsafe-change too.
   if ! state=$(printf '%s' "$view" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '
@@ -689,16 +715,60 @@ pr_scope_decision() {
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in
-    SUCCESS) unsafe_change_fresh "$pr" "$view" "$screened" ;;
-    FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (closes screened issue${screened})" ;;
+    SUCCESS)
+      ! trust_is_factory_pr "$3" "$4" || factory=1
+      unsafe_change_fresh "$pr" "$view" "$screened" "$factory" ;;
+    FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
       if gh api "repos/alexsiri7/$PROJECT/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
         echo wait
       else
-        echo "hold no $UNSAFE_CHANGE_POLICY in this repo (closes screened issue${screened})"
+        echo "hold no $UNSAFE_CHANGE_POLICY in this repo (screened issue${screened})"
       fi ;;
   esac
+}
+
+# sync_source_vetted_label <number> <author> <headRefName> — make a factory PR
+# carry $TRUST_SOURCE_VETTED_LABEL exactly when pr_screened_issues finds nothing
+# that needs the unsafe-change check, so a project's check.py and the merge gate
+# judge the same issues. A failed read or edit is retried next tick.
+sync_source_vetted_label() {
+  local pr="$1" view labelled screened flag
+  if ! view=$(gh pr view "$pr" --json body,createdAt,closingIssuesReferences,labels 2>/dev/null) \
+     || ! labelled=$(printf '%s' "$view" | jq -r --arg l "$TRUST_SOURCE_VETTED_LABEL" 'any(.labels[]?; .name == $l)' 2>/dev/null); then
+    log "$PROJECT: PR #$pr — could not read it to decide $TRUST_SOURCE_VETTED_LABEL, retrying next tick"
+    return 0
+  fi
+  screened=$(pr_screened_issues "$pr" "$view" "$2" "$3")
+  case "$screened:$labelled" in
+    ok:true) return 0 ;;
+    ok:*) flag=--add-label ;;
+    *:true) flag=--remove-label ;;
+    *) return 0 ;;
+  esac
+  if gh pr edit "$pr" "$flag" "$TRUST_SOURCE_VETTED_LABEL" >/dev/null 2>&1; then
+    log "$PROJECT: PR #$pr — $flag $TRUST_SOURCE_VETTED_LABEL (screening: $screened)"
+  else
+    log "$PROJECT: PR #$pr — $flag $TRUST_SOURCE_VETTED_LABEL failed, retrying next tick"
+  fi
+}
+
+# release_finished_run_branch <headRefName> — let a later run check out the PR
+# branch of a ship run that has completed. The engine keeps the worktree of a run
+# launched with --branch, and git refuses a branch another worktree holds. A
+# running, paused or failed run keeps its branch: it may still work or be
+# resumed there. Not when this tick cannot tell.
+release_finished_run_branch() {
+  local out
+  case "$1" in archon/task-archon-ship-*) ;; *) return 0 ;; esac
+  archon_runs_known && archon_failed_runs_known || return 0
+  if archon_branch_active_run "$1" >/dev/null || archon_branch_failed_run "$1" >/dev/null; then return 0; fi
+  if ! out=$(runas_release_branch "$PROJECT" "$1" 2>&1 </dev/null); then
+    log "$PROJECT: could not release $1 from its finished run's worktree: ${out##*$'\n'}"
+  elif [ -n "$out" ]; then
+    log "$PROJECT: $out"
+  fi
 }
 
 # merge_precondition_clear <number> <author> [<view-json>] — whether the PR
@@ -804,6 +874,19 @@ for PROJECT in "${PROJECTS[@]}"; do
   ensure_hold_label "$PROJECT"
   gh label create "$TRUST_HELD_LABEL" --repo "alexsiri7/$PROJECT" \
     --color "d93f0b" --description "Held by the factory for the owner" 2>/dev/null || true
+  gh label create "$TRUST_SOURCE_VETTED_LABEL" --repo "alexsiri7/$PROJECT" \
+    --color "0e8a16" --description "Every source issue of this factory PR is owner-vetted" 2>/dev/null || true
+
+  # --- Tell each repo's unsafe-change check which factory PRs are exempt ---
+  # Before Phase 1, so a check it re-runs already reads the right label. And
+  # free the branches Phase 2 may hand to another run.
+  FACTORY_PRS=$(list_prs full 'true')
+  while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
+    [ -n "$PR" ] || continue
+    trust_is_factory_pr "$AUTHOR" "$HEAD" || continue
+    sync_source_vetted_label "$PR" "$AUTHOR" "$HEAD"
+    release_finished_run_branch "$HEAD"
+  done <<< "$FACTORY_PRS"
 
   # --- Resume runs parked on CI attention whose PR is now green ---
   # A ship run that saw late red it did not introduce pauses at the CI
@@ -983,12 +1066,15 @@ for PROJECT in "${PROJECTS[@]}"; do
     if [ "$STATE" != CLEAN ] && ! held_review_get "$PROJECT" "$PR" >/dev/null; then
       # Not CLEAN with no held-review record: this got here only because a
       # required check (usually unsafe-change) failed, so it will never reach
-      # the merge attempt below — but a PR closing a screened issue still
+      # the merge attempt below — but a PR built from a screened issue still
       # needs the label that routes it to held-pr-review.sh, or it never gets
-      # reviewed at all (#267 R1).
+      # reviewed at all (#267 R1). Only once its other checks are green: until
+      # then held-pr-review.sh cannot review it and would take the label off
+      # again, while the label keeps Phase 2 and pipeline-health from fixing it.
       pr_on_hold "$PR" "$HOLD" && continue
-      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,headRefName,closingIssuesReferences,statusCheckRollup 2>/dev/null) && [ -n "$SCOPE_JSON" ]; then
-        SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON")
+      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) \
+         && [ "$(checks_but_scope "$SCOPE_JSON")" = green ]; then
+        SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD")
         case "$SCOPE" in
           ok|wait) ;;
           *)
@@ -1012,7 +1098,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # title and body instead, with every such token removed. Reading them fails
     # closed: a bare merge would reintroduce exactly this bug, and the PR is
     # still CLEAN on the next tick 15 minutes later.
-    MERGE_JSON=$(gh pr view "$PR" --json title,body,headRefName,closingIssuesReferences,statusCheckRollup 2>/dev/null || echo "")
+    MERGE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null || echo "")
     [ -n "$MERGE_JSON" ] \
       || log "$PROJECT: PR #$PR — could not read title/body for the merge message, retrying next tick"
     PRECONDITION=0
@@ -1047,7 +1133,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     if [ "$HELD_APPROVED" = 1 ]; then
       PIN=(--match-head-commit "$SHA")
     else
-      SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON")
+      SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD")
     fi
     case "$SCOPE" in
       ok) ;;

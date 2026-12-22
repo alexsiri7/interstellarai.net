@@ -183,6 +183,7 @@ STUB
 
     # The real trust gate, with its state, config and ntfy kept in $T.
     export TRUST_STATE_DIR="$T/trust-state"
+    export TRUST_LAUNCH_DIR="$T/launches"
     export ARCHON_CRON_TRUST_FILE="$T/no-trust.env"
     export ARCHON_CRON_SECRETS="$T/no-secrets.env"
     export NTFY_TOPIC="test-topic"
@@ -976,6 +977,32 @@ launched() {
     # issue_pickup_log_name — its own shape, not a hand-rolled one, is what
     # unstick_stale and snap_pickup_ages later parse back out.
     [[ "$(tail -n 1 "$T/nohup-argv")" =~ ^\.archon-logs/cron-issue-44-[0-9]{8}-[0-9]{6}\.log$ ]]
+}
+
+@test "fire_ship puts the issue and the branch it gives the run on record first" {
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    nohup() { printf '%s\n' "$SHIP_BRANCH" "$@" > "$T/nohup-argv"; }
+    ship_workflow() { echo archon-ship-block; }
+    fire_ship testproj 44; launched
+    branch=$(head -1 "$T/nohup-argv")
+    [[ "$branch" =~ ^archon/task-archon-ship-[0-9a-f-]{36}$ ]]
+    [ "$(cut -f2,3 "$T/launches/testproj")" = "44"$'\t'"$branch" ]
+    # The wrapper's script hands that branch to archon, after the message.
+    archon() { printf '%s\n' "$@" > "$T/archon-argv"; }
+    export -f archon; export T
+    SHIP_WF=wf SHIP_BRANCH="$branch" SETTLE_SCRIPT=true SETTLE_PROJECT=testproj \
+        bash -c "$(sed -n '/^bash$/,/^ship-wrapper$/p' "$T/nohup-argv" | sed '1,2d;$d')" w 44 "$T/log"
+    [ "$(tail -n 3 "$T/archon-argv" | tr '\n' '|')" = "fix #44|--branch|$branch|" ]
+}
+
+@test "fire_ship neither claims nor launches an issue whose launch cannot be recorded" {
+    echo '["bug"]' > "$T/fixtures/labels-44"
+    : > "$T/launches"   # a file where the directory should be
+    nohup() { echo launched > "$T/nohup-argv"; }
+    fire_ship testproj 44 2>/dev/null
+    [ ! -e "$T/nohup-argv" ]
+    [ "$(gh_calls 'issue edit')" -eq 0 ]
+    grep -q '#44 — could not record its launch' "$LOGGED"
 }
 
 # The everyday path: the issue was queued on an earlier tick, so the search is

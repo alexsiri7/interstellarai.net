@@ -36,11 +36,14 @@ setup() {
     export ARCHON_PROJECTS_FILE="$T/projects.txt"
     echo "proj" > "$ARCHON_PROJECTS_FILE"
     printf 'NTFY_TOPIC=test-topic\n' > "$HOME/.config/archon-cron/secrets.env"
-    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS REVIEW_RETRY_MAX REVIEW_INFRA_RETRY_MAX FAILED_RUN_CLOSE_SECONDS DEADLINE_NOW
+    unset NTFY_TOPIC _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS TRUST_LAUNCH_DIR REVIEW_RETRY_MAX REVIEW_INFRA_RETRY_MAX FAILED_RUN_CLOSE_SECONDS DEADLINE_NOW
 
     export STUB_GH_ARGV="$T/gh-argv" STUB_ARCHON_ARGV="$T/archon-argv"
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
-    export GH_CHECKS='{"statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
+    # Phase 1 merges archon/task-b only as the branch of a launch on record.
+    mkdir -p "$HOME/.archon/state/launches"
+    printf '1700000000\t1\tarchon/task-b\n' > "$HOME/.archon/state/launches/proj"
+    export GH_CHECKS='{"createdAt":"2026-10-20T00:00:00Z","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
     export GH_COMMENTS_DIR="$T/comments"
     mkdir -p "$GH_COMMENTS_DIR"
     export ARCHON_OPEN_RUNS='{"runs": [], "total": 0}'
@@ -476,7 +479,7 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     ARCHON_LIVE_RUNS=$(jq -nc --arg wp "$T/wt/archon/task-b" '{runs:[{id:"run-362",workflow_name:"archon-ship-block",status:"running",user_message:"fix #1",working_path:$wp,metadata:{}}],total:1}') \
         tick $((7 * 3600))
     gh_not_called '^pr close'
-    gh_not_called '^issue '
+    gh_not_called '^issue (edit|comment|close) '
     [[ "$output" == *"not retrying failed run run-362: a live archon run holds its worktree"* ]]
     tick $((8 * 3600))
     gh_called '^pr close 362 .*\(out of review retries \(2/2\)\)'

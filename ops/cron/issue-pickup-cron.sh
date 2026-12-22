@@ -991,6 +991,13 @@ fire_ship() {
   local -a ship_input=()
   [ -n "$target" ] && ship_input=(--input "$target")
 
+  local branch
+  if ! branch=$(trust_record_launch "$project" "$issue"); then
+    log "$project: #$issue — could not record its launch in $TRUST_LAUNCH_DIR, not launching"
+    SUMMARY_NOTE="#$issue waits: its launch could not be recorded"
+    return 0
+  fi
+
   log "$project: picking up issue #$issue"
   # Lachesis pickup: no queue label to remove, and archon:in-progress is what
   # next_issue passes over, so it must not ride on a removal that can fail.
@@ -1021,10 +1028,13 @@ fire_ship() {
   # log path, on one line: it names only this issue's "#N" (screening and
   # lachesis_handoff_lines strip every other "#"), so the guards' "#<issue>"
   # matchers still see one issue per run.
+  # The branch is this side's choice, on record before the run starts: it is how
+  # pr-maintenance ties the run's PR to this issue (trust_launch_issue).
+  # --branch follows the message, which lib/archon-shim records by position.
   CLAUDECODE=0 SETTLE_SCRIPT="$SCRIPT_DIR/lib/settle-ship-outcome.sh" SETTLE_PROJECT="$project" \
-    SHIP_WF="$(ship_workflow)" nohup bash -c '
+    SHIP_WF="$(ship_workflow)" SHIP_BRANCH="$branch" nohup bash -c '
       n="$1" logf="$2"; shift 2
-      archon workflow run "$SHIP_WF" "$@" "fix #$n" >"$logf" 2>&1
+      archon workflow run "$SHIP_WF" "$@" "fix #$n" --branch "$SHIP_BRANCH" >"$logf" 2>&1
       "$SETTLE_SCRIPT" "$SETTLE_PROJECT" "$n" "$logf"' \
     ship-wrapper "$issue" "$logf" "${ship_input[@]}" 2>/dev/null &
   disown

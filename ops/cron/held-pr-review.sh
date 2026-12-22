@@ -57,6 +57,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/archon-projects.sh
 source "$SCRIPT_DIR/lib/archon-projects.sh"
+# shellcheck source=lib/check-runs.sh
+source "$SCRIPT_DIR/lib/check-runs.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/screen.sh
@@ -150,19 +152,6 @@ held_review_owner_hits() {
   )
   [ -n "$hits" ] || return 1
   printf '%s\n' "$hits" | awk '!seen[$0]++'
-}
-
-# checks_but_scope <view-json> — every check other than unsafe-change (or the
-# legacy safe-change), which failed by definition on a PR that gate holds:
-# green (success, neutral or skipped), failed, pending, or none.
-checks_but_scope() {
-  printf '%s' "$1" | jq -r '
-    [.statusCheckRollup[]? | select((.name // .context // "") | IN("unsafe-change", "safe-change") | not)
-     | ((.conclusion // .state // "") | ascii_upcase)]
-    | if length == 0 then "none"
-      elif all(IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "green"
-      elif any(IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")) then "failed"
-      else "pending" end' 2>/dev/null
 }
 
 # unreviewable — why the PR the main loop is on cannot be reviewed at this

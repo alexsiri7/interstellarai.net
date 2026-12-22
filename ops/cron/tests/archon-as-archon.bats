@@ -716,6 +716,34 @@ STUB
     [ -d "$bd/ab/old1" ]
 }
 
+@test "branch-release detaches the finished run's own worktree and keeps the branch, its commits and edits" {
+    echo testproj > "$T/projects"
+    repo="$T/home/repos/testproj"; b=archon/task-archon-ship-1
+    git init -q -b main "$repo"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+    wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon/task-archon-ship-1"
+    git -C "$repo" worktree add -q -b "$b" "$wt"
+    echo edit > "$wt/note"
+    run "$W" branch-release testproj "$b"
+    [ "$status" -eq 0 ]
+    [ "$output" = "released $b from $wt" ]
+    [ -e "$wt/note" ]
+    # A later run can check it out now, and its checkout is never detached.
+    git -C "$repo" worktree add -q "$T/later" "$b"
+    run "$W" branch-release testproj "$b"
+    [ "$status" -eq 0 ] && [ -z "$output" ]
+    [ "$(git -C "$T/later" branch --show-current)" = "$b" ]
+}
+
+@test "branch-release refuses an unknown project and anything but an archon task branch" {
+    run "$W" branch-release notaproject archon/task-archon-ship-1
+    [ "$status" -eq 64 ]
+    run "$W" branch-release reli main
+    [ "$status" -eq 64 ]
+    run "$W" branch-release reli
+    [ "$status" -eq 64 ]
+}
+
 # ── worktree-trim: /tmp and archon's own TMPDIR (#133) ──────────────────────
 # make_tmp_sandbox: an idle dir, an idle file, a dir idle on the outside with a
 # fresh file inside, a fresh dir and an idle session dir, in the /tmp stand-in
