@@ -10,32 +10,26 @@
 //
 // Do not add retry/queue logic — Sentry retries on non-2xx for 24 hours.
 //
-// Idempotency: we search for an existing issue containing the marker line
-// "Sentry issue ID: <id>" in its body before creating a new one. The marker
-// is in the body (not title) so the user can edit titles freely.
+// Idempotency: we search for an existing issue whose body carries the
+// dedupMarker (src/issue.ts) before creating a new one. The marker is in the
+// body (not title) so the user can edit titles freely.
 //
 // Secrets (see wrangler.toml):
 //   SENTRY_CLIENT_SECRET — HMAC-SHA256 key for signature verification.
 //   GITHUB_TOKEN         — PAT with Issues:write on the mapped repos.
 
-import { buildIssueBody, issueTitle, type SentryIssue } from "./issue";
+import {
+  buildIssueBody,
+  classifyWebhook,
+  dedupMarker,
+  issueTitle,
+  type SentryIssuePayload,
+} from "./issue";
 
 interface Env {
   SENTRY_CLIENT_SECRET: string;
   GITHUB_TOKEN: string;
 }
-
-// Sentry project slug → GitHub "owner/repo".
-// Edit this and redeploy to add a new app.
-const PROJECT_REPO_MAP: Record<string, string> = {
-  "un-reminder": "alexsiri7/un-reminder",
-  "cosmic-match": "alexsiri7/cosmic-match",
-  "word-coach-annie": "alexsiri7/word-coach-annie",
-  filmduel: "alexsiri7/filmduel",
-  reli: "alexsiri7/Reli",
-  kindred: "alexsiri7/kindred",
-  "interstellarai.net": "alexsiri7/interstellarai.net",
-};
 
 const ISSUE_LABELS = ["bug", "sentry", "archon:queued"];
 const SENTRY_LABEL_NAME = "sentry";
@@ -43,13 +37,6 @@ const SENTRY_LABEL_COLOR = "362d59"; // Sentry brand purple.
 const SENTRY_LABEL_DESC = "Auto-filed from a Sentry event via sentry-bridge.";
 
 const USER_AGENT = "sentry-bridge-worker";
-
-interface SentryIssuePayload {
-  action?: string;
-  data?: {
-    issue?: SentryIssue;
-  };
-}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -118,7 +105,7 @@ async function findExistingIssue(
 ): Promise<{ number: number; html_url: string } | null> {
   // Search by the exact marker line we write into the body. Using quotes
   // forces GitHub's search to look for the phrase, and in:body scopes it.
-  const q = `repo:${repo} in:body "Sentry issue ID: ${sentryIssueId}"`;
+  const q = `repo:${repo} in:body "${dedupMarker(sentryIssueId).searchPhrase}"`;
   const url = `https://api.github.com/search/issues?q=${encodeURIComponent(q)}`;
   const res = await fetch(url, { headers: ghHeaders(token) });
   if (!res.ok) return null;
@@ -171,7 +158,6 @@ export default {
     const ok = await verifySignature(env.SENTRY_CLIENT_SECRET, bodyBytes, signature);
     if (!ok) return json({ error: "invalid signature" }, 401);
 
-    // Resource type is in this header; we only act on issue.created.
     const resource = req.headers.get("sentry-hook-resource") || "";
 
     let payload: SentryIssuePayload;
@@ -181,23 +167,13 @@ export default {
       return json({ error: "invalid JSON" }, 400);
     }
 
-    if (resource && resource !== "issue") {
-      return json({ status: "ignored", reason: `resource:${resource}` });
+    const webhook = classifyWebhook(resource, payload);
+    if (webhook.kind === "invalid") return json({ error: webhook.error }, 400);
+    if (webhook.kind === "ignore") {
+      const { reason, project } = webhook;
+      return json({ status: "ignored", reason, project });
     }
-    if (payload.action && payload.action !== "created") {
-      return json({ status: "ignored", reason: `action:${payload.action}` });
-    }
-
-    const sentryIssue = payload.data?.issue;
-    if (!sentryIssue?.id) return json({ error: "missing issue payload" }, 400);
-
-    const projectSlug = sentryIssue.project?.slug || "";
-    const repo = PROJECT_REPO_MAP[projectSlug];
-    if (!repo) {
-      return json({ status: "ignored", reason: "unknown-project", project: projectSlug });
-    }
-
-    const sentryIssueId = String(sentryIssue.id);
+    const { repo, sentryIssueId, issue: sentryIssue } = webhook;
 
     // Idempotency check.
     const existing = await findExistingIssue(env.GITHUB_TOKEN, repo, sentryIssueId);

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildIssueBody, issueTitle, type SentryIssue } from "../src/issue.ts";
+import {
+  buildIssueBody,
+  classifyWebhook,
+  dedupMarker,
+  issueTitle,
+  type SentryIssue,
+} from "../src/issue.ts";
 
 const PERMALINK = "https://alex-siri.sentry.io/issues/123/";
 
@@ -30,6 +36,44 @@ function fencedValue(body: string): { fence: string; text: string; rest: string 
   };
 }
 
+test("a created issue of a mapped project is filed on its repo", () => {
+  const issue = sentryIssue({ id: 123 });
+  const filed = { kind: "file", repo: "alexsiri7/Reli", sentryIssueId: "123", issue };
+  assert.deepEqual(classifyWebhook("issue", { action: "created", data: { issue } }), filed);
+  assert.deepEqual(classifyWebhook("", { data: { issue } }), filed);
+});
+
+test("other resources and actions are ignored before the payload is checked", () => {
+  assert.deepEqual(classifyWebhook("event_alert", { action: "triggered" }), {
+    kind: "ignore",
+    reason: "resource:event_alert",
+  });
+  assert.deepEqual(classifyWebhook("issue", { action: "resolved" }), {
+    kind: "ignore",
+    reason: "action:resolved",
+  });
+});
+
+test("a payload without an issue id is invalid, not ignored", () => {
+  for (const data of [undefined, {}, { issue: sentryIssue({ id: undefined }) }]) {
+    assert.equal(classifyWebhook("issue", { action: "created", data }).kind, "invalid");
+  }
+});
+
+test("an unknown or missing project is ignored and named", () => {
+  for (const [project, named] of [[{ slug: "nope" }, "nope"], [undefined, ""]] as const) {
+    assert.deepEqual(
+      classifyWebhook("issue", { action: "created", data: { issue: sentryIssue({ project }) } }),
+      { kind: "ignore", reason: "unknown-project", project: named },
+    );
+  }
+});
+
+test("the dedup search phrase is a line of the filed body once rendered", () => {
+  const rendered = buildIssueBody(sentryIssue({})).replaceAll("**", "").split("\n");
+  assert.ok(rendered.includes(dedupMarker("123").searchPhrase), rendered.join("\n"));
+});
+
 test("a benign event keeps the line order downstream matchers read", () => {
   const body = buildIssueBody(
     sentryIssue({
@@ -40,7 +84,7 @@ test("a benign event keeps the line order downstream matchers read", () => {
   assert.equal(
     body,
     [
-      "Automatically created from Sentry — do not edit the title (used for dedup).",
+      "Automatically created from Sentry — do not edit the Sentry link or Sentry issue ID below (used for dedup).",
       "",
       `**Sentry link:** ${PERMALINK}`,
       "**Sentry issue ID:** 123",
