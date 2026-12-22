@@ -60,9 +60,10 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 DEFAULT_URL = "https://lachesis.interstellarai.net/mcp"
 DEFAULT_DB = "/mnt/ext-fast/archon-home/.archon/archon.db"
@@ -288,48 +289,119 @@ def notify(title: str, message: str) -> bool:
         return False
 
 
+class FuelEffects(Protocol):
+    """What a tick does to the world outside this process."""
+
+    def call(self, tool: str, arguments: dict[str, Any]) -> bool:
+        """Call a Lachesis tool; True when it was accepted."""
+        ...
+
+    def probe(self, account: str) -> str:
+        """Refresh *account*'s plan-usage.json; why that failed, or empty."""
+        ...
+
+    def alert(self, account: str, message: str) -> bool:
+        """Escalate *account*'s stale fuel; True when the alert was delivered."""
+        ...
+
+
+class LiveEffects:
+    def __init__(self, lachesis: Lachesis) -> None:
+        self.lachesis = lachesis
+
+    def call(self, tool: str, arguments: dict[str, Any]) -> bool:
+        ok, text = self.lachesis.call(tool, arguments)
+        if not ok:
+            log(f"{tool} refused: {text[:200]}")
+        return ok
+
+    def probe(self, account: str) -> str:
+        ok, why = probe_fuel(account)
+        log(f"fuel: probed {account}" if ok else f"fuel: probe of {account} failed: {why}")
+        return why
+
+    def alert(self, account: str, message: str) -> bool:
+        return notify(f"Lachesis fuel stale: {account}", message)
+
+
+class DryRunEffects:
+    def call(self, tool: str, arguments: dict[str, Any]) -> bool:
+        print(f"would call {tool} {json.dumps(arguments)}")
+        return True
+
+    def probe(self, account: str) -> str:
+        print(f"would probe {account}")
+        return ""
+
+    def alert(self, account: str, message: str) -> bool:
+        print(f"would escalate {account}: {message}")
+        return False
+
+
+@dataclass(frozen=True)
+class FuelPolicy:
+    max_age: timedelta  # an older reading is not reported
+    refresh: timedelta  # an older reading is probed first
+    may_probe: set[str]
+
+
+@dataclass(frozen=True)
+class FuelAction:
+    report: dict[str, Any] | None = None  # report_fuel arguments
+    escalate: str | None = None  # alert message
+    escalated: bool = False  # this stale episode was already escalated
+
+
+def probe_decision(
+    account: str, fresh_reading: dict[str, Any] | None, may_probe: set[str]
+) -> tuple[bool, str]:
+    """Whether to probe *account*; (probe, why a needed probe is not allowed)."""
+    if account not in PROBED or fresh_reading is not None:
+        return False, ""
+    if account not in may_probe:
+        return False, "not probed while ARCHON_MAIN_ACCOUNT is off (lib/main-account.sh)"
+    return True, ""
+
+
+def fuel_actions(
+    account: str, current_reading: dict[str, Any] | None, escalated: bool, hours: float, why: str
+) -> FuelAction:
+    """What to do about *account*, given its reading of the last *hours* after any probe:
+    report it, or escalate its absence once per stale episode, naming *why* it was not
+    refreshed."""
+    if current_reading is not None:
+        return FuelAction(report={"account": account, **current_reading})
+    if escalated:
+        return FuelAction(escalated=True)
+    message = (
+        f"No fuel reading for {account} in the last {hours:g}h: "
+        "Lachesis is budgeting on its last real one."
+    )
+    return FuelAction(escalate=message + (f" Probe: {why}" if why else ""))
+
+
 def report_fuel_sources(
     sources: dict[str, list[str]],
     now: datetime,
-    max_age: timedelta,
-    refresh: timedelta,
-    call: Callable[[str, dict[str, Any]], bool],
+    policy: FuelPolicy,
     escalated: list[str],
-    dry_run: bool,
-    may_probe: set[str],
-    probe: Callable[[str], tuple[bool, str]] = probe_fuel,
-    alert: Callable[[str, str], bool] = notify,
+    effects: FuelEffects,
 ) -> list[str]:
-    """Report each account's current fuel, probing one in *may_probe* first when older
-    than *refresh*; return the accounts whose stale episode has been escalated."""
+    """Report each account's current fuel, probing first where *policy* asks for it;
+    return the accounts whose stale episode has been escalated."""
+    hours = policy.max_age.total_seconds() / 3600
     still: list[str] = []
     for account, paths in sources.items():
-        why = ""
-        if account in PROBED and latest_fuel(paths, now, refresh) is None:
-            if account not in may_probe:
-                why = "not probed while ARCHON_MAIN_ACCOUNT is off (lib/main-account.sh)"
-            elif dry_run:
-                print(f"would probe {account}")
-            else:
-                ok, why = probe(account)
-                log(f"fuel: probed {account}" if ok else f"fuel: probe of {account} failed: {why}")
-        fuel = latest_fuel(paths, now, max_age)
-        if fuel is not None:
-            if call("report_fuel", {"account": account, **fuel}):
-                log(f"fuel: {account} {fuel['weekly_used_percent']}% of the week")
-            continue
-        hours = max_age.total_seconds() / 3600
-        log(f"fuel: no plan-usage.json for {account} recorded in the last {hours:g}h")
-        if account in escalated:
-            still.append(account)
-            continue
-        message = (
-            f"No fuel reading for {account} in the last {hours:g}h: "
-            "Lachesis is budgeting on its last real one."
-        ) + (f" Probe: {why}" if why else "")
-        if dry_run:
-            print(f"would escalate {account}: {message}")
-        elif alert(f"Lachesis fuel stale: {account}", message):
+        probe, why = probe_decision(account, latest_fuel(paths, now, policy.refresh), policy.may_probe)
+        if probe:
+            why = effects.probe(account)
+        current = latest_fuel(paths, now, policy.max_age)
+        action = fuel_actions(account, current, account in escalated, hours, why)
+        if action.report is None:
+            log(f"fuel: no plan-usage.json for {account} recorded in the last {hours:g}h")
+        elif effects.call("report_fuel", action.report):
+            log(f"fuel: {account} {action.report['weekly_used_percent']}% of the week")
+        if action.escalated or (action.escalate and effects.alert(account, action.escalate)):
             still.append(account)
     return still
 
@@ -499,33 +571,29 @@ def main(argv: list[str]) -> int:
         # First run: start from now, so history is not replayed.
         state = {"since": now.strftime("%Y-%m-%d %H:%M:%S"), "failed": {}, "escalated": []}
 
-    token = os.environ.get("LACHESIS_FACTORY_TOKEN", "")
-    if not token and not dry_run:
-        log("LACHESIS_FACTORY_TOKEN is not set; nothing reported")
-        return 1
-    lachesis = Lachesis(os.environ.get("LACHESIS_URL", DEFAULT_URL), token)
-    if not dry_run:
+    effects: FuelEffects
+    if dry_run:
+        effects = DryRunEffects()
+    else:
+        token = os.environ.get("LACHESIS_FACTORY_TOKEN", "")
+        if not token:
+            log("LACHESIS_FACTORY_TOKEN is not set; nothing reported")
+            return 1
+        lachesis = Lachesis(os.environ.get("LACHESIS_URL", DEFAULT_URL), token)
         lachesis.connect()
+        effects = LiveEffects(lachesis)
+    call = effects.call
 
-    def call(tool: str, arguments: dict[str, Any]) -> bool:
-        if dry_run:
-            print(f"would call {tool} {json.dumps(arguments)}")
-            return True
-        ok, text = lachesis.call(tool, arguments)
-        if not ok:
-            log(f"{tool} refused: {text[:200]}")
-        return ok
-
-    sources = parse_sources(os.environ.get("LACHESIS_FUEL_SOURCES", DEFAULT_FUEL))
     escalated = report_fuel_sources(
-        sources,
+        parse_sources(os.environ.get("LACHESIS_FUEL_SOURCES", DEFAULT_FUEL)),
         now,
-        max_age=timedelta(hours=float(os.environ.get("LACHESIS_FUEL_MAX_AGE_HOURS") or 2)),
-        refresh=timedelta(minutes=float(os.environ.get("LACHESIS_FUEL_REFRESH_MINUTES") or 25)),
-        call=call,
-        escalated=state.get("escalated", []),
-        dry_run=dry_run,
-        may_probe=probeable_accounts(os.environ),
+        FuelPolicy(
+            max_age=timedelta(hours=float(os.environ.get("LACHESIS_FUEL_MAX_AGE_HOURS") or 2)),
+            refresh=timedelta(minutes=float(os.environ.get("LACHESIS_FUEL_REFRESH_MINUTES") or 25)),
+            may_probe=probeable_accounts(os.environ),
+        ),
+        state.get("escalated", []),
+        effects,
     )
 
     default_account = os.environ.get("LACHESIS_RUN_ACCOUNT", "factory")
