@@ -289,6 +289,7 @@ esac
 STUB
     cat > "$T/bin/runuser" <<'STUB'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/runuser-argv"
 [ "$1" = -u ] || exit 1
 shift 2
 [ "$1" = -- ] && shift
@@ -330,6 +331,27 @@ STUB
     [ "$status" -eq 0 ]
     [[ "$output" != *"restore"* ]]
     ! grep -q 'auth switch' "$T/archon-home/.gh-argv"
+}
+
+@test "--set-gh-token (sandboxed): the switch lock is taken as the owner, and a symlink there is not truncated through (#490)" {
+    gh_token_stubs
+    printf alexsiri7-factory > "$T/archon-home/.gh-login"
+    mkdir -p "$T/state"
+    printf keep > "$T/elsewhere"
+    ln -s "$T/elsewhere" "$GH_FACTORY_SWITCH_LOCK"
+    PATH="$T/bin:$PATH" ARCHON_USER_INSTALL_SANDBOX="$T" STUB_PROBE_RC=0 run "$D/install.sh" --set-gh-token < "$T/tok"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/elsewhere")" = keep ]
+    grep -q '^-u asiri -- sh -c ' "$T/runuser-argv"
+}
+
+@test "--set-gh-token (sandboxed): when the owner cannot take the switch lock, the step refuses before gh auth login" {
+    gh_token_stubs
+    printf alexsiri7 > "$T/archon-home/.gh-login"
+    : > "$T/state"
+    PATH="$T/bin:$PATH" ARCHON_USER_INSTALL_SANDBOX="$T" STUB_PROBE_RC=0 run "$D/install.sh" --set-gh-token < "$T/tok"
+    [ "$status" -eq 1 ]
+    ! grep -q 'auth login' "$T/archon-home/.gh-argv" 2>/dev/null
 }
 
 @test "GH_FACTORY_SWITCH_LOCK's hand-duplicated default agrees between gh-factory.sh and install.sh (R4)" {
