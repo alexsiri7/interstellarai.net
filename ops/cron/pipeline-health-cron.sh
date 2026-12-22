@@ -192,6 +192,8 @@ source "$SCRIPT_DIR/lib/deadlines.sh"
 source "$SCRIPT_DIR/lib/releases.sh"
 # shellcheck source=lib/factory-close.sh
 source "$SCRIPT_DIR/lib/factory-close.sh"
+# shellcheck source=lib/issue-pickup-log.sh
+source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 STATE_DIR="$HOME/.archon/pipeline-health-state"
 # Where the crontab sends every script's stdout/stderr (see ops/cron/crontab).
@@ -2998,7 +3000,7 @@ check_published_prs() {
     done < <(grep -hE '^\{.*"delivered" *: *true' "$f" \
       | jq -rR 'fromjson? | select(type == "object" and .delivered == true) | .pr_url // empty' 2>/dev/null)
   done < <(find "$logdir" -maxdepth 1 -type f \
-    \( -name 'cron-issue-*.log' -o -name 'health-*-issue-*.log' \) -mtime -"$PUBLISHED_PR_WINDOW_DAYS")
+    \( -name "$(issue_pickup_log_glob_all)" -o -name 'health-*-issue-*.log' \) -mtime -"$PUBLISHED_PR_WINDOW_DAYS")
   [ -n "$pairs" ] || return 0
 
   local -a prs
@@ -3118,7 +3120,7 @@ check_failure_signatures() {
       errors[$key]=${sig#*$'\t'}
       runs[$key]+="$(stat -c %Y "$f") $project $f"$'\n'
     done < <(find "$BASE_DIR/$project/.archon-logs" -maxdepth 1 -type f \
-               -name 'cron-issue-*.log' -mmin -"$FAILURE_SIGNATURE_WINDOW_MINUTES")
+               -name "$(issue_pickup_log_glob_all)" -mmin -"$FAILURE_SIGNATURE_WINDOW_MINUTES")
   done
 
   [ "${#nodes[@]}" -gt 0 ] || return 0
@@ -3673,6 +3675,7 @@ check_cron_heartbeats() {
   heartbeat_watch_mtime ops-pr-review 30 "$LOG_DIR/ops-pr-review.log"
   heartbeat_watch_mtime held-pr-review 30 "$LOG_DIR/held-pr-review.log"
   heartbeat_watch_mtime morning-pass 1440 "$LOG_DIR/morning-pass.log"
+  heartbeat_watch_mtime morning-pass-alerts 720 "$LOG_DIR/morning-pass-alerts.log"
   heartbeat_watch_mtime sweep-audits 1440 "$LOG_DIR/sweep-audits.log"
   heartbeat_watch_mtime daily-release 1440 "$LOG_DIR/daily-release.log"
   heartbeat_watch_mtime musenmingle-digest 1440 "$LOG_DIR/musenmingle-digest.log"
