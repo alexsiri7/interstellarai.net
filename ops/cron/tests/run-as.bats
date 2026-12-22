@@ -249,12 +249,17 @@ gh_says_owner() {  # every commit's pull request was opened by alexsiri7
     printf '#!/usr/bin/env bash\necho "gh $*" >> "%s/argv"\necho alexsiri7\n' "$T" > "$T/bin/gh"
 }
 
-@test "self-update, archon mode: an owner's ops/host change is promoted, then installed" {
+@test "self-update, archon mode: SEC-01 gh reporting owner authorship does not bypass --approve; approving still promotes and installs" {
     mk_repos
     gh_says_owner
     commit_file ops/host/archon-user/install.sh
     target=$(git -C "$T/work" rev-parse HEAD)
     ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run "$CRON/ops-self-update.sh"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"holding origin/main $target"* ]]
+    [ "$(git -C "$T/live" rev-parse HEAD)" != "$target" ]
+    ! grep -q '^sudo' "$T/argv"
+    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run bash -c "echo y | '$CRON/ops-self-update.sh' --approve"
     [ "$status" -eq 0 ]
     [ "$(git -C "$T/live" rev-parse HEAD)" = "$target" ]
     [ "$(grep '^sudo' "$T/argv")" = "$(printf 'sudo -n %s\nsudo -n %s' "$P" "$U")" ]
@@ -273,24 +278,23 @@ gh_says_owner() {  # every commit's pull request was opened by alexsiri7
 
 @test "self-update, archon mode: no ops/host change, nothing is installed" {
     mk_repos
-    gh_says_owner
     commit_file ops/cron/x.sh
     commit_file src/page.astro
-    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run "$CRON/ops-self-update.sh"
+    target=$(git -C "$T/work" rev-parse HEAD)
+    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run bash -c "echo y | '$CRON/ops-self-update.sh' --approve"
     [ "$status" -eq 0 ]
-    [ "$(git -C "$T/live" rev-parse HEAD)" = "$(git -C "$T/work" rev-parse HEAD)" ]
+    [ "$(git -C "$T/live" rev-parse HEAD)" = "$target" ]
     ! grep -q '^sudo' "$T/argv"
 }
 
 @test "self-update, archon mode: promote fails, user-install is skipped, one ntfy, checkout kept" {
     mk_repos
-    gh_says_owner
     mkdir -p "$HOME/.config/archon-cron"
     echo "NTFY_TOPIC=test-topic" > "$HOME/.config/archon-cron/secrets.env"
     printf '#!/usr/bin/env bash\necho "sudo $*" >> "%s/argv"\necho "refusing: dirty"\nexit 3\n' "$T" > "$T/bin/sudo"
     commit_file ops/host/archon-user/install.sh
     target=$(git -C "$T/work" rev-parse HEAD)
-    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run "$CRON/ops-self-update.sh"
+    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run bash -c "echo y | '$CRON/ops-self-update.sh' --approve"
     [ "$status" -eq 1 ]
     [ "$(git -C "$T/live" rev-parse HEAD)" = "$target" ]
     [ "$(grep '^sudo' "$T/argv")" = "sudo -n $P" ]
@@ -302,24 +306,26 @@ gh_says_owner() {  # every commit's pull request was opened by alexsiri7
     [ "$(grep -c '^curl' "$T/argv")" -eq 1 ]
 }
 
-@test "self-update, archon mode: --dry-run prints the install, runs nothing" {
+@test "self-update, archon mode: --dry-run on an already-approved ops/host change prints the install, runs nothing" {
     mk_repos
-    gh_says_owner
-    before=$(git -C "$T/live" rev-parse HEAD)
     commit_file ops/host/archon-user/install.sh
+    target=$(git -C "$T/work" rev-parse HEAD)
+    mkdir -p "$HOME/.config/archon-cron"; echo "$target" > "$HOME/.config/archon-cron/ops-approved"
     ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run "$CRON/ops-self-update.sh" --dry-run
     [ "$status" -eq 0 ]
-    [ "$(git -C "$T/live" rev-parse HEAD)" = "$before" ]
+    [ "$(git -C "$T/live" rev-parse HEAD)" != "$target" ]
+    [[ "$output" == *"DRY-RUN: would fast-forward to $target"* ]]
     [[ "$output" == *"DRY-RUN: would run: sudo -n $P"*"DRY-RUN: would run: sudo -n $U"* ]]
     ! grep -q '^sudo' "$T/argv"
 }
 
 @test "self-update, archon mode: a new factory project is installed too" {
     mk_repos
-    gh_says_owner
     commit_file ops/cron/archon-projects.txt
-    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run "$CRON/ops-self-update.sh"
+    target=$(git -C "$T/work" rev-parse HEAD)
+    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run bash -c "echo y | '$CRON/ops-self-update.sh' --approve"
     [ "$status" -eq 0 ]
+    [ "$(git -C "$T/live" rev-parse HEAD)" = "$target" ]
     [ "$(grep '^sudo' "$T/argv")" = "$(printf 'sudo -n %s\nsudo -n %s' "$P" "$U")" ]
 }
 

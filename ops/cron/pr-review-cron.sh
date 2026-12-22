@@ -2,6 +2,9 @@
 # pr-review-cron.sh — run every 5 minutes from cron.
 # Fires archon-review against non-draft open PRs in managed repos, once per
 # (repo, pr_number, head_sha), in a worktree cut from the PR's head branch.
+# A PR that already has a review report is not reviewed from scratch: the review
+# continues from that report, or is skipped when the report covers the head
+# (lib/prior-review.sh).
 # Each tick it also closes running or paused reviews whose PR has merged.
 # Uses the user's Claude.ai subscription auth (same as issue-pickup-cron.sh /
 # pr-maintenance-cron.sh); no Anthropic API key required.
@@ -58,6 +61,8 @@ source "$SCRIPT_DIR/lib/merged-reviews.sh"
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/held-review.sh
 source "$SCRIPT_DIR/lib/held-review.sh"
+# shellcheck source=lib/prior-review.sh
+source "$SCRIPT_DIR/lib/prior-review.sh"
 
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 STATE_DIR="$HOME/.archon/state/pr-review"
@@ -130,7 +135,7 @@ process_project() {
 
   local prs_json all_json
   all_json=$(gh pr list --repo "alexsiri7/$project" --state open \
-    --json number,headRefOid,headRefName,mergeStateStatus,isDraft,labels,updatedAt,author,isCrossRepository --limit 50 2>/dev/null || echo "[]")
+    --json number,headRefOid,headRefName,baseRefName,mergeStateStatus,isDraft,labels,updatedAt,author,isCrossRepository --limit 50 2>/dev/null || echo "[]")
 
   local n_open n_nondraft n_trusted
   n_open=$(echo "$all_json" | jq 'length' 2>/dev/null || echo 0)
@@ -142,7 +147,7 @@ process_project() {
   prs_json=$(trust_filter_prs "$project" full <<<"$all_json")
   n_trusted=$(echo "$prs_json" | jq '[.[] | select(.isDraft == false)] | length' 2>/dev/null || echo 0)
 
-  local reviewed=0 skipped_running=0 fired=0 in_flight=0 held=0 untrusted_comments=0 ship_merging=0
+  local reviewed=0 skipped_running=0 fired=0 in_flight=0 held=0 untrusted_comments=0 ship_merging=0 covered=0
 
   # Third column: "true" when the PR carries the `hold` label (see
   # pr-maintenance-cron.sh) or needs-owner-review (the trust gate parked it)
@@ -151,12 +156,12 @@ process_project() {
   # itself before flipping it ready, and pr-maintenance merges it on its next
   # tick: a review fired now only races that merge. A head pushed after a
   # review correction (corrected_since) is reviewed like any other.
-  # Fifth column: the PR's head branch, which the review's worktree is cut
-  # from. Git branch names cannot contain spaces.
+  # Fifth column: the PR's base branch. Sixth: its head branch, which the
+  # review's worktree is cut from. Git branch names cannot contain spaces.
   local rows
-  rows=$(echo "$prs_json" | jq -r --arg held "$TRUST_HELD_LABEL" '.[] | select(.isDraft == false) | "\(.number) \(.headRefOid) \((.labels // []) | map(.name) | (index("hold") or index($held))) \(.mergeStateStatus == "CLEAN" and ((.headRefName // "") | startswith("archon/task-archon-ship-"))) \(.headRefName)"' 2>/dev/null || true)
+  rows=$(echo "$prs_json" | jq -r --arg held "$TRUST_HELD_LABEL" '.[] | select(.isDraft == false) | "\(.number) \(.headRefOid) \((.labels // []) | map(.name) | (index("hold") or index($held))) \(.mergeStateStatus == "CLEAN" and ((.headRefName // "") | startswith("archon/task-archon-ship-"))) \(.baseRefName // "main") \(.headRefName)"' 2>/dev/null || true)
 
-  while IFS=' ' read -r pr_num sha on_hold ship_clean head_ref; do
+  while IFS=' ' read -r pr_num sha on_hold ship_clean base_ref head_ref; do
     [ -z "${pr_num:-}" ] && continue
 
     if [ "${on_hold:-false}" = "true" ]; then
@@ -217,6 +222,21 @@ process_project() {
       continue
     fi
 
+    # What the PR's last review already covers (lib/prior-review.sh).
+    local plan
+    local -a prior_input=()
+    # </dev/null: nothing it runs may read the PR rows this loop is fed.
+    plan=$(prior_review_plan "$project" "$pr_num" "$sha" "$base_ref" "$head_ref" </dev/null)
+    case "$plan" in
+      "skip "*)
+        covered=$((covered + 1))
+        echo "$sha" > "$reviewed_file"
+        log "$project: PR #$pr_num — no review at ${sha:0:10}: ${plan#skip }"
+        continue
+        ;;
+      "continue "*) prior_input=(--input "prior_report=${plan#continue }") ;;
+    esac
+
     # Fire archon. --base makes archon fetch the PR's branch and cut the
     # review's fresh worktree from origin/<head>, so the review sees the PR's
     # head rather than main (#227). --branch <head> would collide with the
@@ -226,7 +246,7 @@ process_project() {
       cd "$repo_dir" || exit 1
       mkdir -p .archon-logs
       local logf=".archon-logs/pr-review-${pr_num}-$(date +%Y%m%d-%H%M%S).log"
-      CLAUDECODE=0 nohup archon workflow run archon-review --base "$head_ref" --input "scope=${pr_num}" "review PR #${pr_num}" \
+      CLAUDECODE=0 nohup archon workflow run archon-review --base "$head_ref" --input "scope=${pr_num}" "${prior_input[@]}" "review PR #${pr_num}" \
         >"$logf" 2>&1 &
       disown
       echo "$!:$sha" > "$STATE_DIR/${project}-${pr_num}.pid"
@@ -238,13 +258,13 @@ process_project() {
     rm -f /tmp/.pr-review-fire.$$
     if [ "$fire_rc" -eq 0 ] && echo "$fire_out" | grep -q '^LAUNCHED '; then
       fired=$((fired + 1))
-      log "$project: PR #$pr_num — fired archon-review at SHA ${sha:0:10} from ${head_ref} (${fire_out#LAUNCHED })"
+      log "$project: PR #$pr_num — fired archon-review at SHA ${sha:0:10} from ${head_ref}, ${plan:-full} (${fire_out#LAUNCHED })"
     else
       log "$project: PR #$pr_num — failed to launch archon: $fire_out"
     fi
   done <<< "$rows"
 
-  log "$project: $n_open open, $n_nondraft non-draft, $((n_nondraft - n_trusted)) not-for-archon (untrusted or merge-only author), $untrusted_comments untrusted-comments, $reviewed reviewed-at-this-SHA, $in_flight in-flight, $skipped_running skipped-running, $held on-hold, $ship_merging ship-merging, $fired fired"
+  log "$project: $n_open open, $n_nondraft non-draft, $((n_nondraft - n_trusted)) not-for-archon (untrusted or merge-only author), $untrusted_comments untrusted-comments, $reviewed reviewed-at-this-SHA, $in_flight in-flight, $skipped_running skipped-running, $held on-hold, $ship_merging ship-merging, $fired fired, $covered already-covered"
 }
 
 # close_merged_reviews runs first: a PR merged by any route since the last tick

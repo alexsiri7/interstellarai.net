@@ -759,10 +759,12 @@ make_tmp_sandbox() {
     make_tmp_sandbox
     mkdir -p "$S/venv-server"; touch -d '13 hours ago' "$S/venv-server"
     (cd "$S/venv-server" && exec sleep 30) & pid=$!
+    for _ in $(seq 50); do [ "$(readlink "/proc/$pid/cwd")" = "$S/venv-server" ] && break; sleep 0.1; done
+    [ "$(readlink "/proc/$pid/cwd")" = "$S/venv-server" ]
     python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$S/agent.sock"
     touch -h -d '13 hours ago' "$S/agent.sock"
     run "$W" worktree-trim --tmp-only
-    kill "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
     [ "$status" -eq 0 ]
     [ -d "$S/venv-server" ] && [ -S "$S/agent.sock" ]
     [ ! -e "$S/cargotest-builddir" ]
@@ -859,4 +861,42 @@ make_tmp_sandbox() {
         run "$W" workflow run archon-assist --cwd "$T/owner/reli" --model "$bad" "x"
         [ "$status" -eq 64 ] || { echo "accepted: $bad"; return 1; }
     done
+}
+
+# claude_versions <bad version...> — two fake versions, 1.0 live; `update` moves
+# the link to 2.0; a version listed as bad fails its -p request.
+claude_versions() {
+    local v; V="$T/home/.local/share/claude/versions"; mkdir -p "$V"
+    for v in 1.0 2.0; do
+        printf '#!/bin/sh\n[ "$1" = update ] && exec ln -sfn "%s/2.0" "%s/home/.local/bin/claude"\ncase " %s " in *" %s "*) exit 1 ;; esac\n' \
+            "$V" "$T" "$*" "$v" > "$V/$v"; chmod +x "$V/$v"
+    done
+    ln -sfn "$V/1.0" "$T/home/.local/bin/claude"
+}
+
+@test "claude-update: moves to the new version once it answers an opus request" {
+    claude_versions
+    ARCHON_AS_DRY_EXEC=0 run "$W" claude-update
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$T/home/.local/bin/claude")" = "$V/2.0" ]
+    ARCHON_AS_DRY_EXEC=0 run "$W" claude-update
+    [[ "$output" == *"claude 2.0 is current"* ]]
+    run "$W" claude-update 2.0
+    [ "$status" -eq 64 ]
+}
+
+@test "claude-update: a new version that fails where the old one works is rolled back" {
+    claude_versions 2.0
+    ARCHON_AS_DRY_EXEC=0 run "$W" claude-update
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"1.0 put back"* ]]
+    [ "$(readlink "$T/home/.local/bin/claude")" = "$V/1.0" ]
+}
+
+@test "claude-update: both versions failing is the account's fault, the update stays" {
+    claude_versions 1.0 2.0
+    ARCHON_AS_DRY_EXEC=0 run "$W" claude-update
+    [ "$status" -eq 0 ]
+    [[ "$output" == *unproven* ]]
+    [ "$(readlink "$T/home/.local/bin/claude")" = "$V/2.0" ]
 }

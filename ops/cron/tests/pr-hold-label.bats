@@ -135,7 +135,7 @@ review_fired() { # review_fired <pr-number>
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     [[ "$output" == *"proj: PR #299 is on hold — skipping"* ]]
-    ! gh_called '^pr merge'
+    ! gh_called '^pr merge' || false
     ! gh_called '^pr ready'
 }
 
@@ -144,7 +144,7 @@ review_fired() { # review_fired <pr-number>
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     [[ "$output" == *"proj: PR #299 is on hold — skipping"* ]]
-    ! gh_called '^pr ready'
+    ! gh_called '^pr ready' || false
     ! gh_called '^pr merge'
 }
 
@@ -154,7 +154,7 @@ review_fired() { # review_fired <pr-number>
     [ "$status" -eq 0 ]
     gh_called '^pr ready 301'
     gh_called '^pr merge 300 '
-    ! gh_called '^pr merge 299'
+    ! gh_called '^pr merge 299' || false
     [[ "$output" == *"PR #300 is CLEAN — merging directly"* ]]
 }
 
@@ -336,7 +336,7 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     review_fired 301
     grep -qE '^workflow run archon-review --base feat/x-300 .*review PR #300$' "$STUB_ARCHON_ARGV"
     grep -qE '^workflow run archon-review --base archon/task-archon-ship-1 .*review PR #301$' "$STUB_ARCHON_ARGV"
-    ! grep -qE '^workflow run .*--(branch|from)( |=)' "$STUB_ARCHON_ARGV"
+    ! grep -qE '^workflow run .*--(branch|from)( |=)' "$STUB_ARCHON_ARGV" || false
     [[ "$output" == *"PR #300 — fired archon-review at SHA abc300 from feat/x-300"* ]]
 }
 
@@ -365,7 +365,7 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     [[ "$output" == *"proj: PR #1756 has merged while a review of it is running or parked — closing the review"* ]]
     [[ "$output" == *"proj: PR #1756 — abandoned review run rev-1756 on the merged PR"* ]]
     grep -qE '^workflow abandon rev-1756 --cwd ' "$STUB_ARCHON_ARGV"
-    ! grep -qE '^workflow abandon (rev-300|rev-400|ship-1756)( |$)' "$STUB_ARCHON_ARGV"
+    ! grep -qE '^workflow abandon (rev-300|rev-400|ship-1756)( |$)' "$STUB_ARCHON_ARGV" || false
     [ "$(grep -c '^pr view 400 ' "$STUB_GH_ARGV")" -eq 1 ]
     # GitHub is asked about review runs only.
     [ "$(grep -c '^pr view 1756 ' "$STUB_GH_ARGV")" -eq 1 ]
@@ -380,7 +380,7 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     [[ "$output" == *"proj: PR #300 — abandoned review run rev-300 on the merged PR"* ]]
     grep -qE '^workflow abandon rev-300 --cwd ' "$STUB_ARCHON_ARGV"
     grep -qE '^workflow abandon smart-300 --cwd ' "$STUB_ARCHON_ARGV"
-    ! grep -qE '^workflow abandon rev-3000( |$)' "$STUB_ARCHON_ARGV"
+    ! grep -qE '^workflow abandon rev-3000( |$)' "$STUB_ARCHON_ARGV" || false
     ! grep -qE '^workflow abandon ship-300( |$)' "$STUB_ARCHON_ARGV"
 }
 
@@ -421,7 +421,7 @@ held_record() { # held_record <pr> <sha> <verdict> <label>
     export ARCHON_RUNNING_RUNS="[$(run_json rev-300 archon-review 'review PR #300')]"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
-    ! gh_called '^pr merge 300'
+    ! gh_called '^pr merge 300' || false
     ! grep -q 'workflow abandon' "$STUB_ARCHON_ARGV"
 }
 

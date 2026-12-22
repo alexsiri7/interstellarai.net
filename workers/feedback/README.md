@@ -34,8 +34,43 @@ first line with mentions neutralised and Markdown, HTML and closing keywords
 stripped, at most 80 characters. See `src/issue.ts`; `npm test` covers it.
 
 Response on success: `201 { success: true, issueUrl, issueNumber }`.
-Errors: `400` invalid body, `403` repo not allowlisted, `502` GitHub API
-failure, `503` worker missing secret.
+Errors: `400` invalid body or missing client address (`CF-Connecting-IP`),
+`403` repo not allowlisted, `405` any method but `POST` (including `OPTIONS`),
+`415` content type other than `application/json`, `429` with `Retry-After`
+when a daily cap is reached, `502` GitHub API failure, `503` worker missing
+secret.
+
+## Limits
+
+Each allowlisted repo admits at most 50 submissions per UTC day, and at most 10
+per client network (an IPv4 address, or an IPv6 /64). The counts live in the
+`FeedbackQuota` Durable Object, one instance per repo; the constants are in
+`src/quota.ts`. The stored counts, including the network addresses, are
+deleted by a Durable Object alarm at the next UTC midnight. A refused request gets `429` with `Retry-After` set to the
+seconds until the next UTC midnight.
+
+The worker sends no CORS headers: its clients are native apps.
+
+## Data handling
+
+- **Published:** the message, the screenshot if one uploads, and the App
+  version, OS and Device fields go into a public issue on the target repo. The
+  client IP is never written to the issue.
+- **Stored:** only the per-day counts in `FeedbackQuota` (see Limits). The
+  worker keeps no copy of messages or screenshots and writes no logs of its own.
+- **Player-facing policies:**
+  [Cosmic Match](https://alexsiri7.github.io/cosmic-match/privacy.html),
+  [Un-Reminder](https://alexsiri7.github.io/un-reminder/privacy.html), and
+  `/privacy` on interstellarai.net.
+
+Erasure request:
+
+1. `gh issue delete <number> -R <repo> --yes` (needs admin on the repo).
+2. If the issue had a `### Screenshot`, its image URL
+   (`github.com/user-attachments/...` or `user-images.githubusercontent.com/...`)
+   stays reachable after the issue is gone; GitHub has no API to delete it.
+   Send that URL to [GitHub Support](https://support.github.com/contact) and
+   ask for it to be removed.
 
 ## Allowlist
 

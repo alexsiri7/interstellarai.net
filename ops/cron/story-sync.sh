@@ -67,6 +67,8 @@ source "$SCRIPT_DIR/lib/quota-pause.sh"
 # LLM, so a factory rate limit must not stop a game's content reaching its repo.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/pg-backup.sh
+source "$SCRIPT_DIR/lib/pg-backup.sh"
 secrets_load NTFY_TOPIC ANNIE_DB_URL ANNIE_R2_ACCOUNT_ID ANNIE_R2_ACCESS_KEY_ID ANNIE_R2_SECRET_ACCESS_KEY \
   ANNIE_MARK_SENT_TOKEN ANNIE_GAME_EXPORT_TOKEN
 : "${NTFY_TOPIC:?NTFY_TOPIC not set}"
@@ -83,17 +85,18 @@ mkdir -p "$STATE_DIR" "$LOG_DIR"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 notify() {
-  curl -s -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: ${4:-books}" \
-    -d "$2" "ntfy.sh/$NTFY_TOPIC" 2>/dev/null || true
+  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: ${4:-books}" \
+    -d "$2" 2>/dev/null || true
 }
 
 # export_json <project-id> — the project's story bible as one JSON document.
 # The session is read-only (default_transaction_read_only), so nothing here can
 # write to Annie's production database.
 export_json() {
-  local id="$1"
+  local id="$1" out rc
   [[ "$id" =~ ^[a-z0-9]+$ ]] || { log "bad Annie project id: $id"; return 1; }
-  PGOPTIONS='-c default_transaction_read_only=on' psql "$ANNIE_DB_URL" -X -At -v ON_ERROR_STOP=1 <<SQL
+  pg_url_to_env "$ANNIE_DB_URL" || { log "ANNIE_DB_URL is not a usable postgresql:// URL"; return 1; }
+  out=$(PGOPTIONS='-c default_transaction_read_only=on' psql -X -At -v ON_ERROR_STOP=1 <<SQL
 select json_build_object(
   'objects', coalesce((select json_agg(json_build_object(
       'id', o.id, 'type', o.type, 'name', o.name, 'description', o.description,
@@ -134,6 +137,10 @@ select json_build_object(
     left join "LocationSnapshot" s on s.id = a."snapshotId"
     where a.status in ('open', 'sent')), '[]'));
 SQL
+  ); rc=$?
+  pg_clear_env
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$out"
 }
 
 # export_markdown <out-dir> <image-cache> <rooms.json> < export.json — the
@@ -287,8 +294,8 @@ sync_bundle() {
     return 1
   fi
   bundle="$dir/bundle.json"
-  code=$(curl -sS -o "$bundle" -w '%{http_code}' --max-time 120 \
-    -H "Authorization: Bearer $ANNIE_GAME_EXPORT_TOKEN" \
+  code=$(curl -sS --proto =https -o "$bundle" -w '%{http_code}' --max-time 120 \
+    -H @<(printf 'Authorization: Bearer %s\n' "$ANNIE_GAME_EXPORT_TOKEN") \
     "$ANNIE_URL/api/projects/$project/game/export" 2>/dev/null) || code=000
   if [ "$code" != 200 ]; then
     reason=$(jq -r '.error // empty' "$bundle" 2>/dev/null | head -c 1500)

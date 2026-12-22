@@ -8,23 +8,25 @@ on:
 
 permissions:
   contents: read
-  deployments: write
-  pull-requests: write
 
 concurrency:
   group: cf-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    name: Build and deploy
+  # Runs branch-controlled code (npm ci / npm run build, so postinstall and
+  # build scripts too) but never sees the Cloudflare token (SEC-04): any
+  # same-repo branch, including every factory branch, can reach this job
+  # without a merge.
+  build:
+    name: Build
     runs-on: ubuntu-latest
-    env:
-      DEPLOY_COMMAND: pages deploy dist --project-name=interstellarai-net --branch=${{ github.head_ref || github.ref_name }}
+    outputs:
+      commit_subject: ${{ steps.commit.outputs.subject }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
           cache: "npm"
@@ -35,16 +37,46 @@ jobs:
       - name: Build Astro
         run: npm run build
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist
+          retention-days: 1
+
+      # So "Notify prod landing" (deploy job, holds secrets) never needs its
+      # own checkout just to read this.
+      - name: Capture commit subject
+        id: commit
+        run: echo "subject=$(git log -1 --pretty=%s)" >> "$GITHUB_OUTPUT"
+
+  # Holds the Cloudflare token but runs no repo code: no checkout, no
+  # npm/node_modules, just the built dist/ artifact from the job above.
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+      pull-requests: write
+    env:
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+
       # Cloudflare's deploy stage sometimes fails with "Unknown internal error" after a good upload (#263),
       # so the deploy gets one retry; a second failure is real and turns the job red.
       - name: Deploy to Cloudflare Pages
         id: deploy
         continue-on-error: true
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: ${{ env.DEPLOY_COMMAND }}
+          command: pages deploy dist --project-name=interstellarai-net --branch=${{ env.BRANCH }}
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Wait before retrying deploy
@@ -55,11 +87,11 @@ jobs:
 
       - name: Retry deploy to Cloudflare Pages
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: ${{ env.DEPLOY_COMMAND }}
+          command: pages deploy dist --project-name=interstellarai-net --branch=${{ env.BRANCH }}
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Notify prod landing
@@ -67,10 +99,11 @@ jobs:
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_SUBJECT: ${{ needs.build.outputs.commit_subject }}
         run: |
           [ -z "$NTFY_TOPIC" ] && exit 0
           pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
-          body="direct push: $(git log -1 --pretty=%s)"
+          body="direct push: $COMMIT_SUBJECT"
           if [ -n "$pr" ]; then
             if gh pr view "$pr" --repo "${{ github.repository }}" --json labels --jq '.labels[].name' | grep -qx 'no-ntfy'; then
               echo "PR #$pr has no-ntfy label — skipping"
@@ -80,8 +113,8 @@ jobs:
             body="PR #$pr: $title"
           fi
           # The deploy has already landed; an unreachable ntfy.sh must not turn main red.
-          curl -s -o /dev/null --max-time 30 \
+          curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null --max-time 30 \
             -H "Title: ${{ github.event.repository.name }} landed in prod" \
             -H "Tags: tada" \
-            -d "$body" "ntfy.sh/$NTFY_TOPIC" \
+            -d "$body" \
             || echo "::warning::ntfy notification failed (curl exit $?)"

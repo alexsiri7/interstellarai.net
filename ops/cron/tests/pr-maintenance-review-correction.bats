@@ -3,7 +3,9 @@
 # CLEAN PR Phase 1 did not merge, whose latest trusted review report on its
 # current head says ready: false, action: correct, gets one archon-assist
 # correction per head SHA. A report on an earlier head starts nothing, so the
-# correction's own push waits for pr-review-cron's re-review.
+# correction's own push waits for pr-review-cron's re-review. A correction
+# whose run was cancelled or failed at that head is launched again, a bounded
+# number of times (#472).
 #
 # Same harness as pr-maintenance-review-not-ready.bats: the real script end to
 # end, with `gh` and `archon` stubbed in $HOME/.local/bin under a temp HOME.
@@ -35,6 +37,9 @@ setup() {
     mkdir -p "$GH_COMMENTS_DIR"
     export ARCHON_OPEN_RUNS='{"runs": [], "total": 0}'
     export ARCHON_PAUSED_RUNS='{"runs": [], "total": 0}'
+    export ARCHON_CANCELLED_RUNS='{"runs": [], "total": 0}'
+    export ARCHON_FAILED_RUNS='{"runs": [], "total": 0}'
+    export ARCHON_COMPLETED_RUNS='{"runs": [], "total": 0}'
 
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -55,6 +60,9 @@ if [ "$1 $2" = "workflow runs" ]; then
   case " $* " in
     *" --open "*) printf '%s' "$ARCHON_OPEN_RUNS" ;;
     *" --status paused "*) printf '%s' "$ARCHON_PAUSED_RUNS" ;;
+    *" --status cancelled "*) printf '%s' "$ARCHON_CANCELLED_RUNS" ;;
+    *" --status failed "*) printf '%s' "$ARCHON_FAILED_RUNS" ;;
+    *" --status completed "*) printf '%s' "$ARCHON_COMPLETED_RUNS" ;;
     *) printf '{"runs": [], "total": 0}' ;;
   esac
 fi
@@ -267,6 +275,86 @@ paused_review() { # paused_review <number> — a paused archon-review run on pro
     ARCHON_PAUSED_RUNS='{"ok": false, "error": "db locked"}' tick
     [ "$(launches)" -eq 0 ]
     [[ "$output" == *"proj: PR #600 — no archon run snapshot this tick, treating its review at aaaaaaa as live"* ]]
+    tick
+    [ "$(launches)" -eq 1 ]
+}
+
+ended_run() { # ended_run <id> <status> <number> [<started_at>] — one archon-assist correction run for PR #<number>
+    jq -nc --arg id "$1" --arg st "$2" --arg at "${4:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+        --arg msg "PR #$3 on alexsiri7/proj is green, but its latest archon review report says ready: false, action: correct. Read that report." \
+        '{runs: [{id: $id, workflow_name: "archon-assist", status: $st, started_at: $at, user_message: $msg}], total: 1}'
+}
+
+# The run is matched to the launch by the .corrected marker's mtime, to the
+# second: each ended run is built after the launching tick, and a relaunching
+# tick waits a second so its rewritten marker is newer than the run it retried.
+
+@test "a correction whose run was cancelled or failed without a new head is launched again, at most CORRECTION_RETRY_MAX times (#472)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    [ "$(launches)" -eq 1 ]
+    sleep 1
+    ARCHON_CANCELLED_RUNS=$(ended_run run-c1 cancelled 600)
+    tick
+    [ "$(launches)" -eq 2 ]
+    [[ "$output" != *"No such file"* ]]
+    [ "$(cat "$HOME/.archon/state/pr-maintenance/proj-600.correction-retries")" = "aaaaaaa1 1" ]
+    [ "$(cat "$HOME/.archon/state/pr-maintenance/proj-600.corrected")" = aaaaaaa1 ]
+    sleep 1
+    ARCHON_CANCELLED_RUNS='{"runs": [], "total": 0}'
+    ARCHON_FAILED_RUNS=$(ended_run run-f2 failed 600)
+    tick
+    [ "$(launches)" -eq 3 ]
+    sleep 1
+    ARCHON_FAILED_RUNS='{"runs": [], "total": 0}'
+    ARCHON_CANCELLED_RUNS=$(ended_run run-c3 cancelled 600)
+    tick
+    tick
+    [ "$(launches)" -eq 3 ]
+    [ "$(cat "$HOME/.archon/state/pr-maintenance/proj-600.correction-retries")" = "aaaaaaa1 2" ]
+    sleep 1
+    export GH_PR_LIST="[$(pr 600 bbbbbbb2)]"
+    correct 600 bbbbbbb2
+    tick
+    [ "$(launches)" -eq 4 ]
+    sleep 1
+    ARCHON_CANCELLED_RUNS=$(ended_run run-c4 cancelled 600)
+    tick
+    [ "$(launches)" -eq 5 ]
+    [ "$(cat "$HOME/.archon/state/pr-maintenance/proj-600.correction-retries")" = "bbbbbbb2 1" ]
+}
+
+@test "a correction that ran to its end without a new head is not launched again (#472)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    sleep 1
+    ARCHON_COMPLETED_RUNS=$(ended_run run-ok completed 600)
+    tick
+    tick
+    [ "$(launches)" -eq 1 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.correction-retries" ]
+}
+
+@test "a cancelled correction from before the current launch, or another PR's, does not relaunch it (#472)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    sleep 1
+    ARCHON_CANCELLED_RUNS=$(jq -nc --argjson old "$(ended_run run-old cancelled 600 2026-01-01T00:00:00Z)" \
+        --argjson other "$(ended_run run-other cancelled 6000)" '{runs: ($old.runs + $other.runs), total: 2}')
+    tick
+    [ "$(launches)" -eq 1 ]
+}
+
+@test "an unreadable ended-run listing relaunches no correction (#472)" {
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    sleep 1
+    ARCHON_CANCELLED_RUNS=$(ended_run run-c1 cancelled 600)
+    ARCHON_FAILED_RUNS='{"ok": false, "error": "db locked"}'
     tick
     [ "$(launches)" -eq 1 ]
 }

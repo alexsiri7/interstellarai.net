@@ -70,6 +70,7 @@ STUB
     # curl: one ntfy; argv and the -d body recorded.
     cat > "$STUB_BIN/curl" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$T/argv"
 while [ $# -gt 0 ]; do
   case "$1" in -H) printf '%s\n' "$2" >> "$T/ntfy-headers" ;; -d) printf '%s\n' "$2" >> "$T/ntfy-body" ;; esac
@@ -175,6 +176,25 @@ teardown() {
     [[ "$output" == *"1x Shipped: reli #1"* ]]
     [[ "$output" != *"Morning pass: needs you"* ]]
     ! grep -q '^curl ' "$T/argv"
+}
+
+@test "the snapshot lists the security findings settle accepted in the last 24h, across the rotated log, each with its link" {
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"no security finding accepted without asking in the last 24h"* ]]
+
+    printf '%s [issue-pickup] reli: #12 — accepted as a documented risk (main fix #13 merged); released to run again\n%s [issue-pickup] kith: #40 — accepted as a documented risk (`requirements/020-x.md`); released to run again\n' \
+        "$(date -Is -d '30 hours ago')" "$(date -Is -d '20 hours ago')" > "$T/logs/issue-pickup.log.1"
+    printf '%s [issue-pickup] musenmingle: #506 — accepted as a documented risk (main fix #548 merged); released to run again\n%s [issue-pickup] reli: #7 — parked\n' \
+        "$(date -Is -d '1 hour ago')" "$(date -Is -d '1 hour ago')" > "$T/logs/issue-pickup.log"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"security findings the factory accepted without asking, last 24h"* ]]
+    [[ "$output" == *"https://github.com/alexsiri7/kith/issues/40 accepted as a documented risk"* ]]
+    [[ "$output" == *"https://github.com/alexsiri7/musenmingle/issues/506 accepted as a documented risk (main fix #548 merged)"* ]]
+    [[ "$output" != *"alexsiri7/reli/issues/12"* ]]
+    [[ "$output" != *"alexsiri7/reli/issues/7"* ]]
+    [[ "$output" != *"no security finding accepted without asking"* ]]
 }
 
 @test "with no NTFY_READ_CMD override, the default path curls ntfy.sh for the last 12h" {

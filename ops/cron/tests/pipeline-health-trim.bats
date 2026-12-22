@@ -49,10 +49,10 @@ teardown() {
     [ "$status" -eq 0 ]
     grep -qx 'uv cache prune' "$CALLS"
     grep -qx 'pip cache purge' "$CALLS"
-    ! grep -q '^go ' "$CALLS"
-    ! grep -q '^bun ' "$CALLS"
-    ! grep -q '^npm ' "$CALLS"
-    ! grep -q '^journalctl ' "$CALLS"
+    ! grep -q '^go ' "$CALLS" || false
+    ! grep -q '^bun ' "$CALLS" || false
+    ! grep -q '^npm ' "$CALLS" || false
+    ! grep -q '^journalctl ' "$CALLS" || false
     [[ "$output" == *"autoclean: uv cache prune ok"* ]]
     [[ "$output" == *"autoclean: pip cache purge ok"* ]]
     [[ "$output" == *"build output skipped — no archon run snapshot"* ]]
@@ -85,15 +85,14 @@ teardown() {
 @test "--trim skips the throttle gate, the archon snapshot and every health check" {
     # A fresh stamp would make a normal tick skip; --trim must ignore it and not rewrite it.
     mkdir -p "$HOME/.config/archon-cron/state"
-    date +%s > "$HOME/.config/archon-cron/state/pipeline-health.last_run"
+    echo $(( $(date +%s) - 5 )) > "$HOME/.config/archon-cron/state/pipeline-health.last_run"
     local before; before=$(cat "$HOME/.config/archon-cron/state/pipeline-health.last_run")
-    sleep 1
     run "$SCRIPT" --trim
     [ "$status" -eq 0 ]
     [ "$(cat "$HOME/.config/archon-cron/state/pipeline-health.last_run")" = "$before" ]
     [[ "$output" != *"[throttle]"* ]]
-    ! grep -q '^archon ' "$CALLS"
-    ! grep -q '^curl ' "$CALLS"                    # no ntfy
+    ! grep -q '^archon ' "$CALLS" || false
+    ! grep -q '^curl ' "$CALLS" || false            # no ntfy
     [[ "$output" != *"=== pipeline health check ==="* ]]
     [[ "$output" == *"=== weekly trim (light autoclean) ==="* ]]
 }

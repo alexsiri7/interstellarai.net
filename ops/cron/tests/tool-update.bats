@@ -24,7 +24,7 @@ status_file() { cat "$SANDBOX/state/tool-freshness"; }
     [ "$status" -eq 0 ]
     [ ! -e "$NTFY_OUT" ]
     [ ! -e "$CALLS" ]
-    [[ "$output" == *"everything current (8 checked, 0 unknown), nothing to apply — no ntfy"* ]]
+    [[ "$output" == *"everything current (9 checked, 0 unknown), nothing to apply — no ntfy"* ]]
     grep -qx 'status=current' "$SANDBOX/state/tool-freshness"
     grep -qx 'apply_status=ok' "$SANDBOX/state/tool-freshness"
     grep -qx 'apply_count=0' "$SANDBOX/state/tool-freshness"
@@ -368,4 +368,32 @@ status_file() { cat "$SANDBOX/state/tool-freshness"; }
     [ ! -e "$SANDBOX/tools/blender-5.3.1-linux-x64.partial" ]
     [ "$(readlink "$SANDBOX/tools/blender")" = "$SANDBOX/tools/blender-5.2.3-linux-x64" ]
     grep -q '^apply: blender failed sha256 mismatch' "$SANDBOX/state/tool-freshness"
+}
+
+@test "claude behind only for the factory: the wrapper updates it, the owner's is left alone" {
+    export STUB_FACTORY_CLAUDE=2.1.283; install_fake_tools
+    sudo() { echo "sudo $*" >> "$CALLS"; ln -sfn "/versions/$LATEST_CLAUDE" "$TOOL_FRESHNESS_FACTORY_CLAUDE"; }
+    export -f sudo
+    ARCHON_RUN_AS=archon run "$SCRIPT" --apply
+    [ "$status" -eq 0 ]
+    grep -qx 'sudo -n -u archon /usr/local/bin/archon-as-archon claude-update' "$CALLS"
+    ! grep -qx 'claude update' "$CALLS"
+    grep -qx 'apply: claude upgraded 2.1.283 → 2.1.354' "$SANDBOX/state/tool-freshness"
+}
+
+@test "claude behind for both: owner first, then a factory failure is reported" {
+    export STUB_CLAUDE=2.1.353 STUB_FACTORY_CLAUDE=2.1.283; install_fake_tools
+    sudo() { echo "sudo $*" >> "$CALLS"; echo "archon-as-archon: 2.1.283 put back"; return 1; }
+    export -f sudo
+    ARCHON_RUN_AS=archon run "$SCRIPT" --apply
+    grep -qx 'claude update' "$CALLS"
+    grep -q '^apply: claude failed .*2.1.283 put back' "$SANDBOX/state/tool-freshness"
+    grep -q 'Title: Tool update FAILED: claude' "$NTFY_OUT"
+}
+
+@test "claude without the factory user: only the owner's is updated" {
+    export STUB_CLAUDE=2.1.353; install_fake_tools
+    run "$SCRIPT" --apply
+    grep -qx 'claude update' "$CALLS"
+    grep -qx 'apply: claude upgraded 2.1.353 → 2.1.354' "$SANDBOX/state/tool-freshness"
 }

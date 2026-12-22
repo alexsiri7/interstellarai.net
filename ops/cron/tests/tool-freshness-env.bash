@@ -36,6 +36,8 @@ tool_freshness_sandbox() {
     export FIXTURES="$SANDBOX/fixtures"
 
     # Installed versions.
+    export STUB_CLAUDE=2.1.354 STUB_FACTORY_CLAUDE=2.1.354 LATEST_CLAUDE=2.1.354
+    export TOOL_FRESHNESS_CLAUDE_TAGS_URL=file://claude-tags TOOL_FRESHNESS_FACTORY_CLAUDE="$SANDBOX/factory-claude"
     export STUB_BUN=1.4.2 STUB_GH=2.101.0 STUB_SHELLCHECK=0.11.0 STUB_UV=0.12.17 STUB_NODE=v24.21.0 STUB_PG=17.11 STUB_BLENDER=5.2.3
     export STUB_ARCHON_DESCRIBE=v0.10.1-14-gac9c9f21
     export STUB_ARCHON_TAG_IN_HEAD=1         # merge-base --is-ancestor result
@@ -75,11 +77,13 @@ tool_freshness_sandbox() {
     # curl: nodejs fixtures, release downloads (-o dest url → copy from
     # $FIXTURES/dl, 22 when missing like --fail), the health URL, ntfy.
     curl() {
+        if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
         local a dest="" url="" want_dest=0
         for a in "$@"; do
             if [ "$want_dest" = 1 ]; then dest="$a"; want_dest=0; continue; fi
             case "$a" in
                 -o)                   want_dest=1 ;;
+                file://claude-tags)   [ -n "$LATEST_CLAUDE" ] || return 22; printf '{"stable":"2.1.1","latest":"%s"}' "$LATEST_CLAUDE"; return 0 ;;
                 file://node-index)    cat "$FIXTURES/index.json"; return 0 ;;
                 file://node-schedule) cat "$FIXTURES/schedule.json"; return 0 ;;
                 file://blender-index/)
@@ -88,7 +92,7 @@ tool_freshness_sandbox() {
                 file://blender-index/Blender*)
                     printf '<a href="blender-%s.0-linux-x64.tar.xz">a</a>\n<a href="blender-%s-linux-x64.tar.xz">b</a>\n<a href="blender-%s-windows-x64.zip">c</a>\n' \
                         "${LATEST_BLENDER%.*}" "$LATEST_BLENDER" "$LATEST_BLENDER"; return 0 ;;
-                ntfy.sh/*)            printf '%s\n' "$@" >> "$NTFY_OUT"; return 0 ;;
+                https://ntfy.sh/*)    printf '%s\n' "$@" >> "$NTFY_OUT"; return 0 ;;
                 http://health.test/*) printf '%s' "$STUB_HEALTH"; return 0 ;;
                 https://releases.test/*) url="$a" ;;
             esac
@@ -243,6 +247,16 @@ esac
 STUB
     chmod +x "$HOME/.bun/bin/bun"
     echo "$STUB_BUN" > "$HOME/.bun/version"
+    cat > "$HOME/.local/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  --version) echo "$(cat "$HOME/.claude-version") (Claude Code)" ;;
+  update)    echo "claude update" >> "$CALLS"; echo "$LATEST_CLAUDE" > "$HOME/.claude-version" ;;
+esac
+STUB
+    chmod +x "$HOME/.local/bin/claude"
+    echo "$STUB_CLAUDE" > "$HOME/.claude-version"
+    ln -sfn "/versions/$STUB_FACTORY_CLAUDE" "$SANDBOX/factory-claude"
     make_gh_bin "$STUB_GH" "$HOME/.local/bin/gh"
     make_shellcheck_bin "$STUB_SHELLCHECK" "$HOME/.local/bin/shellcheck"
     rm -rf "$HOME/.local/opt/postgresql-17"

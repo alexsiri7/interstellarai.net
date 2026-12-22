@@ -14,7 +14,7 @@ setup() {
     echo "TICK_INTERVAL_MINUTES=59" > "$ARCHON_THROTTLE_CONF"
     export NTFY_TOPIC="test-topic"
     export CURL_ARGV="$T/curl-argv"
-    curl() { printf '%s\n' "$*" >> "$CURL_ARGV"; return "${CURL_RC:-0}"; }
+    curl() { if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi; printf '%s\n' "$*" >> "$CURL_ARGV"; return "${CURL_RC:-0}"; }
     export -f curl
 
     unset _ARCHON_THROTTLE_SH _ARCHON_HEARTBEAT_SH
