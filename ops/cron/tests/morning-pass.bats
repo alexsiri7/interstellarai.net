@@ -551,6 +551,14 @@ assert_pickup_age() {
     [[ "$output" != *"No such file or directory"* ]]
 }
 
+@test "a project whose run logs have all expired is 'no pickup in the last 30 days', not 'no run logs'" {
+    mkdir -p "$T/projects/filmduel/.archon-logs"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### last issue pickup per project/,/^### /p" <<<"$output")
+    [[ "$snap" == *"filmduel: no pickup in the last 30 days"* ]] || { echo "$snap"; return 1; }
+}
+
 @test "a project directory that exists but cannot be read is 'could not check', not 'no run logs'" {
     mkdir -p "$T/projects/filmduel/.archon-logs"
     chmod 000 "$T/projects/filmduel/.archon-logs"
