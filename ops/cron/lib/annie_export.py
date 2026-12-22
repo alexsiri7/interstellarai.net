@@ -127,6 +127,8 @@ def object_file(obj: dict, related: list[str], images: list[tuple[str, dict]], m
 
 def image_bytes(image: dict, cache: Path) -> bytes:
     """The image's bytes from the cache, downloading them only when the cache lacks its sha256."""
+    if not re.fullmatch(r"[0-9a-f]{64}", image["sha256"]):
+        raise SystemExit(f"image {image['storagePath']} has a malformed sha256 in Annie")
     cached = cache / f"{image['sha256']}.webp"
     if cached.exists():
         return cached.read_bytes()

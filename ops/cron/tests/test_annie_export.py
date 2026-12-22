@@ -196,6 +196,17 @@ class ExportTest(unittest.TestCase):
             self.export(bad)
         self.assertFalse((self.cache / f"{sha(b'something else')}.webp").exists())
 
+    def test_a_sha256_that_is_a_path_out_of_the_cache_fails_the_export_without_reading_it(self) -> None:
+        self.cache.mkdir()
+        (self.tmp / "outside.webp").write_bytes(b"not an Annie image")
+        bad = copy.deepcopy(BIBLE)
+        for traversal in ("../outside", str(self.tmp / "outside")):
+            with self.subTest(sha256=traversal):
+                bad["images"][0]["sha256"] = traversal
+                with self.assertRaises(SystemExit):
+                    self.export(bad)
+                self.assertNotIn(b"not an Annie image", self.files(self.tmp / "out").values())
+
     def test_tied_map_items_export_in_the_same_order_whatever_annie_returns(self) -> None:
         tied = copy.deepcopy(BIBLE)
         tied["maps"][0]["items"] = [
