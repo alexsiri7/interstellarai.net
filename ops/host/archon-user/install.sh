@@ -250,6 +250,22 @@ serve_healthy() {  # serve_healthy <tries>
     return 1
 }
 owner_systemctl() { run systemctl --user -M "$OWNER@" "$@"; }
+# restore_link: point $LINK back where cutover found it, as recorded in
+# $LINK_PREV (the engine's cli.ts when nothing was). Both live in $OWNER's
+# home: root opens $LINK_PREV with O_NOFOLLOW (an [ -L ] check before reading
+# could be raced), and its content is a link target, never an option to ln.
+restore_link() {
+    local prev
+    if ! prev=$(dd if="$LINK_PREV" iflag=nofollow status=none 2>/dev/null) && [ -L "$LINK_PREV" ]; then
+        done_ "$LINK_PREV is a symlink — ignored"; prev=""
+    fi
+    prev=${prev:-$ENGINE/packages/cli/src/cli.ts}
+    if [ "$(readlink "$LINK" 2>/dev/null)" = "$SHIM" ]; then
+        run ln -sfn -- "$prev" "$LINK" && run chown -h "$OWNER:$OWNER" "$LINK" && done_ "$LINK -> $prev"
+    else
+        done_ "$LINK -> $(readlink "$LINK" 2>/dev/null || echo '?') (left alone)"
+    fi
+}
 # read_secret <prompt> — one line from stdin, not echoed on a terminal.
 read_secret() {
     local v
@@ -488,12 +504,7 @@ fi
 if [ "$MODE" = rollback ]; then
     say "rollback: agent sessions run as $OWNER again"
     set_flag asiri
-    prev=$(cat "$LINK_PREV" 2>/dev/null || true); prev=${prev:-$ENGINE/packages/cli/src/cli.ts}
-    if [ "$(readlink "$LINK" 2>/dev/null)" = "$SHIM" ]; then
-        run ln -sfn "$prev" "$LINK" && run chown -h "$OWNER:$OWNER" "$LINK" && done_ "$LINK -> $prev"
-    else
-        done_ "$LINK -> $(readlink "$LINK" 2>/dev/null || echo '?') (left alone)"
-    fi
+    restore_link
     if systemctl is-active -q "$UNIT" 2>/dev/null || systemctl is-enabled -q "$UNIT" 2>/dev/null; then
         run systemctl disable --now "$UNIT" && done_ "stopped and disabled system $UNIT"
     fi

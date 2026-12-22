@@ -481,3 +481,39 @@ link_claude_to() {
     [[ "$output" == *"keeping archon's newer 2.1.354"* ]]
     [ "$(basename "$(readlink "$T/ah/.local/bin/claude")")" = 2.1.354 ]
 }
+
+# --rollback's restore_link, loaded on its own: the mode only runs as root.
+restore_link() {
+    mkdir -p "$T/home"
+    ln -sfn "$T/shim" "$T/home/archon"
+    bash -c '
+        DRY=0 OWNER=$(id -un) ENGINE="$2/engine" LINK="$2/home/archon" LINK_PREV="$2/home/archon-link.prev" SHIM="$2/shim"
+        eval "$(sed -n "/^done_()/p; /^run() {/,/^}/p; /^restore_link() {/,/^}/p" "$1")"
+        restore_link' sh "$D/install.sh" "$T"
+}
+
+@test "--rollback: the link goes back to the recorded target" {
+    mkdir -p "$T/home"
+    printf '%s' "$T/prev-cli.ts" > "$T/home/archon-link.prev"
+    run restore_link
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$T/home/archon")" = "$T/prev-cli.ts" ]
+}
+
+@test "--rollback: a recorded target that looks like an ln option is a target, not an option" {
+    mkdir -p "$T/home"
+    printf '%s' '--help' > "$T/home/archon-link.prev"
+    run restore_link
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$T/home/archon")" = '--help' ]
+}
+
+@test "--rollback: a symlinked record is not read through; the link falls back to the engine's cli.ts" {
+    mkdir -p "$T/home"
+    printf 'secret' > "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/home/archon-link.prev"
+    run restore_link
+    [ "$status" -eq 0 ]
+    [ "$(readlink "$T/home/archon")" = "$T/engine/packages/cli/src/cli.ts" ]
+    [[ "$output" != *secret* ]]
+}
