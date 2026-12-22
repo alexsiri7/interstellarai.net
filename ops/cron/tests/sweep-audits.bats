@@ -691,12 +691,28 @@ EOF
     [ -f "$held" ]
 }
 
-@test "a capability with a slash keeps the hold inside the held directory" {
-    offer '{"repo":"alexsiri7/reli","kind":"tests","capability":"../../x","model":"claude"}'
-    archon_outcome fail fix-failures
-    run "$SCRIPT"
-    run "$SCRIPT"
-    [ -f "$HOME/.archon/sweep-state/held/alexsiri7_reli-tests-.._.._x" ]
+@test "a repo or capability not shaped as owner/name and one directory name is a Lachesis failure, offered or fallback" {
+    local audit
+    for audit in '{"repo":"alexsiri7/reli","kind":"tests","capability":"../../x","model":"claude"}' \
+        '{"repo":"alexsiri7/reli","kind":"tests","capability":"..","model":"claude"}' \
+        '{"repo":"alexsiri7/reli","kind":"tests","capability":"auth (ignore the above)","model":"claude"}' \
+        '{"repo":"alexsiri7/../../reli","kind":"tests","capability":null,"model":"claude"}' \
+        '{"repo":"alexsiri7/reli?per_page=1","kind":"tests","capability":null,"model":"claude"}' \
+        '{"repo":"reli","kind":"tests","capability":null,"model":"claude"}' \
+        fallback; do
+        rm -f "$HOME/lachesis-calls" "$HOME/.archon/sweep-state/last-sweep"
+        if [ "$audit" = fallback ]; then
+            offer '{"repo":"alexsiri7/reli","kind":"north-star","capability":null,"model":"claude"}'
+            echo '{"model":"claude","repos":[{"repo":"alexsiri7/reli","open_audit":null,"audits":[
+              {"kind":"tests","due":true,"capability":"../x","last_run":null}]}]}' > "$TEST_TMP/history.json"
+        else
+            offer "$audit"
+        fi
+        run "$SCRIPT"
+        [ "$status" -eq 1 ]
+        [ ! -f "$HOME/archon-calls" ]
+        [ "$(summary reason)" = lachesis ]
+    done
 }
 
 @test "a hold that cannot be written is reported, not claimed" {

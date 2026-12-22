@@ -936,7 +936,8 @@ alternating by day; default `~/.claude:~/.claude-secondary`) with a real request
 falls back through the others; only when every account fails is the sweep skipped. Each
 sweep with an audit to run (or with Lachesis unreadable) records `outcome=ok|failed`,
 `reason=auth|workflow|no-clone|lachesis` (`lachesis`: unreachable, or an answer that
-does not parse) and the account used in `~/.archon/sweep-state/last-sweep`, which
+does not parse or names a repo that is not one `owner/name` or a capability that is not
+one `specs/` directory name) and the account used in `~/.archon/sweep-state/last-sweep`, which
 `ops/bin/pipeline-status` prints as `last sweep: OK / FAILED (auth)`
 
 ### `system-maintenance.sh`
