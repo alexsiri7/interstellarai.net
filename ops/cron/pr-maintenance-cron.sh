@@ -164,12 +164,13 @@ maintenance_launched_for() {
 # head (#472). One that completed is never relaunched: it may have answered the
 # report in a comment instead of pushing.
 correction_launched_for() {
-  local marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.corrected" since hit n
+  local marker since hit n
+  marker=$(archon_correction_marker "$PROJECT" "$1")
   [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
   ended_runs_once
   since=$(stat -c %Y "$marker")
   if archon_ended_runs_known \
-    && hit=$(archon_ended_run_since archon-assist "$(correction_prompt_prefix "$1")" "$since"); then
+    && hit=$(archon_ended_run_since "$ARCHON_CORRECTION_WORKFLOW" "$(archon_correction_prefix "$PROJECT" "$1")" "$since"); then
     n=$(correction_retries "$1" "$2")
     if [ "$n" -lt "$CORRECTION_RETRY_MAX" ]; then
       log "$PROJECT: PR #$1's review correction at ${2:0:7} ended ${hit#* } (run ${hit%% *}) without a new head — launching it again ($((n + 1))/$CORRECTION_RETRY_MAX)"
@@ -224,15 +225,9 @@ under_live_review() {
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 
-# correction_prompt_prefix <number> — how this PR's correction prompt starts,
-# which finds its runs: the " on " keeps PR #43 from matching #432's.
-correction_prompt_prefix() {
-  printf '%s' "PR #$1 on $(project_repo "$PROJECT") is green, but its latest archon review report says"
-}
-
-# correction_prompt <number> — the archon-assist prompt for a review correction.
+# correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
-  printf '%s' "$(correction_prompt_prefix "$1") ready: false, action: correct. \
+  printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
 Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
@@ -1472,12 +1467,12 @@ for PROJECT in "${PROJECTS[@]}"; do
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
       ACTIONABLE_NEED="a review correction"
-      ACTIONABLE_MARKER="corrected"
+      ACTIONABLE_MARKER=$(archon_correction_marker "$PROJECT" "$PR")
       ACTIONABLE_KEY="$SHA"
-      ACTIONABLE_RUN=(archon-assist "$(correction_prompt "$PR")")
+      ACTIONABLE_RUN=("$ARCHON_CORRECTION_WORKFLOW" "$(correction_prompt "$PR")")
     else
       ACTIONABLE_NEED="maintenance"
-      ACTIONABLE_MARKER="launched"
+      ACTIONABLE_MARKER="$MAINTENANCE_STATE_DIR/${PROJECT}-$PR.launched"
       ACTIONABLE_KEY="$SHA $STATE"
       ACTIONABLE_RUN=(archon-pr-maintenance "PR #$PR")
     fi
@@ -1494,12 +1489,11 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
-  if [ "$ACTIONABLE_MARKER" = corrected ] \
-    && [ "$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.corrected" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
+  if [ "$CORRECT" = 1 ] && [ "$(cat "$ACTIONABLE_MARKER" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
     echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
       > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"
   fi
-  echo "$ACTIONABLE_KEY" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.${ACTIONABLE_MARKER}"
+  echo "$ACTIONABLE_KEY" > "$ACTIONABLE_MARKER"
   archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[1]}" &
 
 done

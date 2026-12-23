@@ -172,19 +172,19 @@ ensure|factory clone"
 
 @test "a listed project missing only from the wrapper's list is held from pickup until every step is done" {
     first_tick
-    echo gut-tracker >> "$ARCHON_PROJECTS_FILE"
-    register alexsiri7/gut-tracker
-    mkdir -p "$BASE_DIR/gut-tracker/.git"; echo https://github.com/alexsiri7/gut-tracker.git > "$BASE_DIR/gut-tracker/.git/origin"
+    echo halfdone >> "$ARCHON_PROJECTS_FILE"
+    register alexsiri7/halfdone
+    mkdir -p "$BASE_DIR/halfdone/.git"; echo https://github.com/alexsiri7/halfdone.git > "$BASE_DIR/halfdone/.git/origin"
     touch "$T/fail/ensure"
     tick
     source "$BATS_TEST_DIRNAME/../lib/archon-projects.sh"
-    grep -q '^gut-tracker' "$ARCHON_GATE_FILE"
-    [ -n "$(project_setup_gap gut-tracker)" ]     # the factory clone is still missing
+    grep -q '^halfdone' "$ARCHON_GATE_FILE"
+    [ -n "$(project_setup_gap halfdone)" ]     # the factory clone is still missing
     rm "$T/fail/ensure"
     tick
-    [ -z "$(project_setup_gap gut-tracker)" ]
+    [ -z "$(project_setup_gap halfdone)" ]
     ! grep -q '^git clone' "$CALLS" || false               # the clone that was there is kept
-    grep -q "Project started: gut-tracker" "$T/ntfy"
+    grep -q "Project started: halfdone" "$T/ntfy"
 }
 
 @test "something else at the clone's path is never touched" {
@@ -504,16 +504,16 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 @test "a pause or cancel written while a project is being set up is kept, and nothing says it started" {
     first_tick
     register alexsiri7/newproj
-    echo gut-tracker >> "$ARCHON_PROJECTS_FILE"; register alexsiri7/gut-tracker
+    echo halfdone >> "$ARCHON_PROJECTS_FILE"; register alexsiri7/halfdone
     # the factory clone is the long step: the owner edits the list during it
-    sed -i '2i case "$*" in *ensure-clones*/newproj) echo "newproj cancelled" >> "$ARCHON_PROJECTS_FILE" ;; *ensure-clones*/gut-tracker) sed -i "s/^gut-tracker$/gut-tracker paused/" "$ARCHON_PROJECTS_FILE" ;; esac' "$T/bin/sudo"
+    sed -i '2i case "$*" in *ensure-clones*/newproj) echo "newproj cancelled" >> "$ARCHON_PROJECTS_FILE" ;; *ensure-clones*/halfdone) sed -i "s/^halfdone$/halfdone paused/" "$ARCHON_PROJECTS_FILE" ;; esac' "$T/bin/sudo"
     tick
     [ "$(line newproj)" = "newproj cancelled" ]
-    [ "$(line gut-tracker)" = "gut-tracker paused" ]
+    [ "$(line halfdone)" = "halfdone paused" ]
     ! grep -qE "Project started|Project not started" "$T/ntfy" || false
     # the wrapper's list was added to all the same, and that is still said
     [ "$(grep -c "Factory access added" "$T/ntfy")" -eq 2 ]
-    [ ! -e "$ONBOARD_STATE_DIR/setup-newproj" ] && [ ! -e "$ONBOARD_STATE_DIR/setup-gut-tracker" ]
+    [ ! -e "$ONBOARD_STATE_DIR/setup-newproj" ] && [ ! -e "$ONBOARD_STATE_DIR/setup-halfdone" ]
 }
 
 @test "a stop written while GitHub is asked about an unregistered or moved project is kept" {

@@ -869,6 +869,30 @@ make_tmp_sandbox() {
         "$H/vam_check/target/y" "$H/vam_check/target" "$H/vam_check"
 }
 
+@test "deploy-evidence keeps stdin where only archon reads it and drops files older than 14 days" {
+    dir="$T/home/.local/state/deploy-evidence"
+    mkdir -p "$dir"; touch -d '15 days ago' "$dir/old.md"
+    run "$W" deploy-evidence reli 0123456789abcdef <<<evidence
+    [ "$status" -eq 0 ]
+    [ "$output" = "$dir/reli-0123456789ab.md" ]
+    [ "$(cat "$output")" = evidence ]
+    [ "$(stat -c %a "$dir" "$output")" = $'700\n600' ]
+    [ "$(ls -A "$dir")" = reli-0123456789ab.md ]
+}
+
+@test "deploy-evidence refuses an unknown project, a bad SHA, and empty or oversized input" {
+    for args in "notaproject 0123456" "reli ../../x" "reli" "reli 0123456 x"; do
+        # shellcheck disable=SC2086 # split into arguments
+        run "$W" deploy-evidence $args <<<evidence
+        [ "$status" -eq 64 ] || { echo "not refused: $args"; return 1; }
+    done
+    run "$W" deploy-evidence reli 0123456 </dev/null
+    [ "$status" -eq 64 ]
+    run "$W" deploy-evidence reli 0123456 < <(head -c 65537 /dev/zero)
+    [ "$status" -eq 64 ]
+    [ -z "$(ls -A "$T/home/.local/state/deploy-evidence")" ]
+}
+
 @test "worktree-trim --tmp-only: removes archon's entries idle 12h in /tmp and its TMPDIR, keeps active ones" {
     make_tmp_sandbox
     run "$W" worktree-trim --tmp-only

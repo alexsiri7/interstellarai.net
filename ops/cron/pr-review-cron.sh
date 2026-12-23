@@ -66,8 +66,6 @@ source "$SCRIPT_DIR/lib/prior-review.sh"
 
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 STATE_DIR="$HOME/.archon/state/pr-review"
-# pr-maintenance-cron.sh's per-PR markers (read only: <project>-<pr>.corrected).
-MAINTENANCE_STATE_DIR="$HOME/.archon/state/pr-maintenance"
 LOG_PREFIX="[pr-review]"
 mkdir -p "$STATE_DIR"
 
@@ -117,8 +115,8 @@ reap_finished() {
 # launched a review correction for this PR at an earlier head: the current head
 # may be that correction's push, which no ship run reviewed.
 corrected_since() {
-  local marker="$MAINTENANCE_STATE_DIR/$1-$2.corrected" corrected
-  corrected=$(cat "$marker" 2>/dev/null) || return 1
+  local corrected
+  corrected=$(cat "$(archon_correction_marker "$1" "$2")" 2>/dev/null) || return 1
   [ -n "$corrected" ] && [ "$corrected" != "$3" ]
 }
 
