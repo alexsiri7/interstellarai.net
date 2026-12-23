@@ -258,7 +258,7 @@ hold_run() {
     [ "$(lachesis_kind_for archon-ship)" = implementation ]
     [ "$(lachesis_kind_for archon-triage-issue)" = triage ]
     [ "$(lachesis_kind_for archon-security-audit)" = audit ]
-    [ "$(lachesis_kind_for archon-smart-pr-review)" = audit ]
+    [ "$(lachesis_kind_for archon-smart-pr-review)" = review ]
     [ "$(lachesis_kind_for archon-architect)" = "spec work" ]
     [ "$(lachesis_kind_for archon-architect-sweep)" = "spec work" ]
     [ "$(lachesis_kind_for archon-assist)" = implementation ]
@@ -391,7 +391,7 @@ antigravity_on() {
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
     ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-smart-pr-review "review #5"
     [ "$status" -eq 0 ]
-    grep -q '^route_run {"kind":"audit"}$' "$LACHESIS_ARGV"
+    grep -q '^route_run {"kind":"review"}$' "$LACHESIS_ARGV"
     m=antigravity/gemini-3.8-flash-medium
     grep -q "^sudo -n -u archon /usr/local/bin/archon-as-archon workflow run archon-smart-pr-review --model small=$m --model medium=$m --model large=$m review #5$" "$T/argv"
     grep -qP '^\d+\tfactory\tarchon-smart-pr-review\treview #5$' "$QUOTA_LEDGER"

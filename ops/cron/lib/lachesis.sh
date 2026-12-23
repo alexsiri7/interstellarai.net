@@ -65,7 +65,8 @@ lachesis_release_issue() {
 lachesis_kind_for() {
   case "$1" in
     archon-triage-issue) echo triage ;;
-    archon-review|archon-smart-pr-review|archon-*-audit) echo audit ;;
+    archon-review|archon-smart-pr-review) echo review ;;
+    archon-*-audit) echo audit ;;
     archon-architect|archon-architect-sweep) echo "spec work" ;;
     *) echo implementation ;;
   esac
