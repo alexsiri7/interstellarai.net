@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# How a PR's checks stand, read from `gh pr view --json statusCheckRollup`.
+# How a PR's checks stand, read from `gh pr view --json statusCheckRollup`, and
+# whether main's do (main_checks_green, which reads GitHub itself).
 # Usage:
 #   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   source "$SCRIPT_DIR/lib/check-runs.sh"
 #   view=$(gh pr view "$pr" --json statusCheckRollup)
 #   checks_green "$view" && ...
 #   failed_check_names "$view"
+#   main_head=$(main_checks_green alexsiri7/reli) && ...
 #
 # A rerun, or a run a newer push cancelled, leaves the earlier run in the
 # rollup; only the newest says how the check stands (#414). A check is its
@@ -57,4 +59,34 @@ checks_but_scope() {
       elif all(IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "green"
       elif any(IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")) then "failed"
       else "pending" end' 2>/dev/null
+}
+
+# main_checks_green <owner/repo> — print main's head SHA and exit 0 when every
+# check main's branch protection requires is present and green there. A repo that
+# requires none needs all its checks green, and at least one. Exit 1 when not, 2
+# when the requirements or the checks cannot be read.
+main_checks_green() {
+  local required reply view rc=0
+  required=$(gh api "repos/$1/branches/main" 2>/dev/null \
+    | jq -ce '.protection.required_status_checks.contexts | arrays' 2>/dev/null) || return 2
+  # shellcheck disable=SC2016 # GraphQL variables, not the shell's
+  reply=$(gh api graphql -f owner="${1%%/*}" -f name="${1#*/}" -f query='
+    query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+      ref(qualifiedName: "refs/heads/main") { target { ... on Commit { oid statusCheckRollup {
+        contexts(first: 100) { pageInfo { hasNextPage } nodes {
+          ... on CheckRun { name conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
+          ... on StatusContext { context state } } } } } } } } }' 2>/dev/null) || return 2
+  view=$(printf '%s' "$reply" | jq -ce --argjson required "$required" '
+    .data.repository.ref.target
+    | select(.oid | type == "string")
+    | .statusCheckRollup.contexts as $contexts
+    | select($contexts.pageInfo.hasNextPage | not)
+    | {oid, statusCheckRollup: [$contexts.nodes[]?
+        | {workflowName: .checkSuite.workflowRun.workflow.name, name, context, conclusion, state, startedAt}
+        | select($required == [] or ((.name // .context) | IN($required[])))]}
+    | .missing = $required - [.statusCheckRollup[] | .name // .context]' 2>/dev/null) || return 2
+  printf '%s' "$view" | jq -e '.missing == []' >/dev/null || return 1
+  checks_green "$view" || rc=$?
+  case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  printf '%s' "$view" | jq -r .oid
 }

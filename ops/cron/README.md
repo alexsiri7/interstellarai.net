@@ -464,7 +464,7 @@ everything, one section.
 | Script | Cadence | What it does |
 |---|---|---|
 | `issue-pickup-cron.sh` | every 15 min | triages new issues and launches the oldest queued one |
-| `pr-maintenance-cron.sh` | every 15 min | zero-AI PR janitor: promotes green drafts, merges CLEAN PRs, marks the rest |
+| `pr-maintenance-cron.sh` | every 15 min | PR janitor: promotes green drafts, merges CLEAN PRs, closes superseded ones, marks the rest |
 | `pr-review-cron.sh` | every 5 min | fires `archon-review` on open non-draft PRs, once per head |
 | `pipeline-health-cron.sh` | every 30 min | main-CI, factory and host health checks; files issues and ntfys |
 | `story-sync.sh` | 06:30 daily | brings story changes from Annie into the game repos |
@@ -499,6 +499,7 @@ everything, one section.
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
+| `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
@@ -700,7 +701,7 @@ launch cannot be recorded is not claimed that tick (#462, see "Trust model").
 
 ### `pr-maintenance-cron.sh`
 
-zero-AI PR janitor: promotes green drafts, squash-merges CLEAN (except a PR that states
+PR janitor: promotes green drafts, squash-merges CLEAN (except a PR that states
 a merge precondition, which it labels `hold` for the owner: see "Parking a PR"), asks
 dependabot to rebase its aged same-major PRs that went BEHIND/DIRTY with green checks
 (`@dependabot rebase`, once per head SHA), files one upgrade issue for each such PR
@@ -766,6 +767,24 @@ a later tick merges it; a resume that fails is recorded for `pipeline-health-cro
 parked-run alert. After a merge it abandons any running or paused
 `archon-review`/`archon-smart-pr-review` run on that PR, so a review fired just before
 the merge does not spend its budget on a merged PR
+
+It also closes a factory PR whose review found that `main` already carries its fix (#575),
+before any phase spends an attempt on it. The newest trusted report must say not ready at
+the PR's current head; `lib/superseded.sh` then reads it, once per version of the report,
+into `superseded` or `other` and the commit or PR on `main` that carries the fix. The cron
+checks the rest itself, before and after that read: the factory opened the PR from a
+branch of the same repository and it carries no `hold` or `needs-owner-review` label;
+every issue it closes, and the one its run was launched for, is closed as completed (none
+known is a no; so is a launch record that names the PR's branch but does not settle its
+issue, while a branch with no launch on record is judged by the issues the PR closes);
+`main`'s required checks pass at its head (all its checks, where the repo requires none);
+the head is still the reviewed one; the named commit is on `main`. If any
+of these fails or cannot be read, or a live run or review holds the PR, every other phase
+treats it as before. The closing comment gives the reason and the branch is kept. Reopen
+the PR to override it: `<project>-<PR>.superseded` remembers the close, so this check does
+not close it again at that head. Label it `hold` as well to keep the other phases off it:
+one a failed run left parked can still be closed for that. `pipeline-health-cron.sh` closes
+an open escalation about the PR on its next tick
 
 ### `pr-review-cron.sh`
 
@@ -1276,7 +1295,17 @@ groups runs by workflow and check name and judges each by its newest run only, s
 a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
 for the check (#414). `checks_but_scope` is how the checks other than `unsafe-change`
 stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one that is
-not CLEAN, only when they are green
+not CLEAN, only when they are green. `main_checks_green` reads whether the checks a
+repo's `main` requires are all present and green at its head (every check, where it
+requires none), and prints that head
+
+### `lib/superseded.sh`
+
+`superseded_read` turns a review report into `superseded <#N or SHA>` or `other -` with
+one `claude -p` call that has no tools and gets the report fenced as untrusted data
+(`SUPERSEDED_CLAUDE_DIR`, default `~/.claude`; `SUPERSEDED_MODEL`; `SUPERSEDED_TIMEOUT`).
+The review workflow comes from the shared pack, whose verdict has no such outcome.
+`superseded_on_main` checks that the named PR or commit really is on `main`
 
 ### `lib/secrets.sh`
 
