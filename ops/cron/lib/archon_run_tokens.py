@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""The tokens of one archon workflow run, for sweep-audits.sh's report_audit_run.
+"""The tokens and model of one archon workflow run, for sweep-audits.sh's report_audit_run.
 
     python3 -B archon_run_tokens.py <workflow> <repo> <since>
 
 <since> is archon's UTC 'YYYY-MM-DD HH:MM:SS', taken just before the launch. The
 last run of <workflow> in <repo> (owner/name) that started at or after it and has
 finished is summed like lachesis_report.py sums every run. Prints
-{"tokens_in": N, "tokens_out": M} and exits 0; when no such run is found or the
-DB cannot be read, prints zeros, the reason on stderr, and exits 1.
+{"tokens_in": N, "tokens_out": M, "model": "<id>"} and exits 0, the model being the
+resolved one that used the most tokens, null when no node recorded one. When no such
+run is found or the DB cannot be read, prints zeros and a null model, the reason on
+stderr, and exits 1.
 
 Env: ARCHON_DB (default /mnt/ext-fast/archon-home/.archon/archon.db).
 """
@@ -31,7 +33,7 @@ def main(argv: list[str]) -> int:
         return 2
     workflow, repo, since = argv
     db = os.environ.get("ARCHON_DB", DEFAULT_DB)
-    tokens = {"tokens_in": 0, "tokens_out": 0}
+    unread = {"tokens_in": 0, "tokens_out": 0, "model": None}
     try:
         runs = [
             run
@@ -41,15 +43,14 @@ def main(argv: list[str]) -> int:
             and (run["started_at"] or "") >= since
         ]
     except (sqlite3.Error, OSError) as exc:
-        print(json.dumps(tokens))
+        print(json.dumps(unread))
         print(f"archon_run_tokens: {db}: {exc}", file=sys.stderr)
         return 1
     if not runs:
-        print(json.dumps(tokens))
+        print(json.dumps(unread))
         print(f"archon_run_tokens: no finished {workflow} run in {repo} since {since}", file=sys.stderr)
         return 1
-    run = runs[-1]
-    print(json.dumps({"tokens_in": run["tokens_in"], "tokens_out": run["tokens_out"]}))
+    print(json.dumps({key: runs[-1][key] for key in unread}))
     return 0
 
 
