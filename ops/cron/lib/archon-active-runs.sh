@@ -35,10 +35,10 @@
 #   archon_failed_runs_known || ...     # false when that listing failed
 #   archon_ended_runs_snapshot          # cancelled and failed runs, adopted or not
 #   archon_ended_runs_known || ...      # false when that listing failed
-#   hit=$(archon_ended_run_since archon-assist "$prefix" "$epoch") # "<run_id> <status>"
+#   hit=$(archon_ended_run_since "$ARCHON_CORRECTION_WORKFLOW" "$prefix" "$epoch") # "<run_id> <status>"
 #   prefix=$(archon_correction_prefix "$project" "$pr") # how a review correction's message starts
 #   marker=$(archon_correction_marker "$project" "$pr") # the head a correction was last launched for
-#   run_id=$(archon_completed_run_since archon-assist "$prefix" "$epoch") # needs no snapshot; 1 none, 2 unknown
+#   run_id=$(archon_completed_run_since "$ARCHON_CORRECTION_WORKFLOW" "$prefix" "$epoch") # needs no snapshot; 1 none, 2 unknown
 #
 # Requires: archon >= 0.10 (workflow runs --json), python3, awk.
 
@@ -604,6 +604,10 @@ archon_ended_run_since() {
     }
     END { if (found) print hit; exit found ? 0 : 1 }' "$ARCHON_ENDED_RUNS_SNAPSHOT"
 }
+
+# The workflow pr-maintenance runs a review correction with.
+# shellcheck disable=SC2034  # read by the scripts that source this library
+ARCHON_CORRECTION_WORKFLOW=archon-assist
 
 # archon_correction_prefix <project> <pr> — how the prompt of pr-maintenance's
 # review correction for this PR starts, which finds its runs: the " on " keeps

@@ -165,7 +165,7 @@ correction_launched_for() {
   ended_runs_once
   since=$(stat -c %Y "$marker")
   if archon_ended_runs_known \
-    && hit=$(archon_ended_run_since archon-assist "$(archon_correction_prefix "$PROJECT" "$1")" "$since"); then
+    && hit=$(archon_ended_run_since "$ARCHON_CORRECTION_WORKFLOW" "$(archon_correction_prefix "$PROJECT" "$1")" "$since"); then
     n=$(correction_retries "$1" "$2")
     if [ "$n" -lt "$CORRECTION_RETRY_MAX" ]; then
       log "$PROJECT: PR #$1's review correction at ${2:0:7} ended ${hit#* } (run ${hit%% *}) without a new head — launching it again ($((n + 1))/$CORRECTION_RETRY_MAX)"
@@ -220,7 +220,7 @@ under_live_review() {
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 
-# correction_prompt <number> — the archon-assist prompt for a review correction.
+# correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
 Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
@@ -1308,7 +1308,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       ACTIONABLE_NEED="a review correction"
       ACTIONABLE_MARKER=$(archon_correction_marker "$PROJECT" "$PR")
       ACTIONABLE_KEY="$SHA"
-      ACTIONABLE_RUN=(archon-assist "$(correction_prompt "$PR")")
+      ACTIONABLE_RUN=("$ARCHON_CORRECTION_WORKFLOW" "$(correction_prompt "$PR")")
     else
       ACTIONABLE_NEED="maintenance"
       ACTIONABLE_MARKER="$MAINTENANCE_STATE_DIR/${PROJECT}-$PR.launched"

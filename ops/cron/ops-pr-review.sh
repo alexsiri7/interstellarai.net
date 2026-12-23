@@ -270,7 +270,7 @@ correction_finished() {
   local marker
   marker=$(archon_correction_marker "$PROJECT" "$1")
   [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
-  archon_completed_run_since archon-assist "$(archon_correction_prefix "$PROJECT" "$1")" "$(date -r "$marker" +%s)"
+  archon_completed_run_since "$ARCHON_CORRECTION_WORKFLOW" "$(archon_correction_prefix "$PROJECT" "$1")" "$(date -r "$marker" +%s)"
 }
 
 # answered_thread <pr> <sha> — the PR comments a review after a correction
