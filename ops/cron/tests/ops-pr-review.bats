@@ -52,6 +52,7 @@ case "$1 $2" in
       *) cat "$GH/diff-$3" ;;
     esac ;;
   "issue view") cat "$GH/issue-$3.json" 2>/dev/null || echo '{"title":"Fix the thing","body":"Please fix it.","labels":[]}' ;;
+  "api --paginate") [ ! -e "$GH/comments-fail" ] || exit 1; jq -r "$5" "$GH/comments.json" 2>/dev/null ;;
   "pr comment")
     while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s\n' "$2" >> "$T/comments"; shift; done ;;
 esac
@@ -73,7 +74,7 @@ n=$(( $(cat "$T/claude-n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/claude-
 cat > "$T/prompt"; cp "$T/prompt" "$T/prompt-$n"
 if [ -e "$T/claude-out-$n" ]; then cat "$T/claude-out-$n"; else printf '%s' "$CLAUDE_OUT"; fi
 STUB
-    printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "%s/argv"\nprintf "%%b\\n" "$SUDO_OUT"\nexit "${SUDO_RC:-0}"\n' "$T" > "$STUB_BIN/sudo"
+    printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "%s/argv"\n[[ "$*" != *"workflow runs"* ]] || { cat "$T/runs.json"; exit; }\nprintf "%%b\\n" "$SUDO_OUT"\nexit "${SUDO_RC:-0}"\n' "$T" > "$STUB_BIN/sudo"
     printf '#!/usr/bin/env bash\nprintf "stat %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/stat"
     printf '#!/usr/bin/env bash\nprintf "curl %%s\\n" "$*" >> "%s/argv"\n' "$T" > "$STUB_BIN/curl"
     printf '#!/usr/bin/env bash\nprintf "self-update %%s\\n" "$*" >> "%s/argv"\nexit "${SELF_UPDATE_RC:-0}"\n' "$T" > "$OPS_SELF_UPDATE"
@@ -136,6 +137,20 @@ SUDOERS_CONCERN='[{"kind": "sudo", "arg": "", "claim": "asiri may not run sudo -
 
 review() { run "$CRON/ops-pr-review.sh"; [ "$status" -eq 0 ]; }
 calls() { grep -c "^$1" "$T/argv" || true; }
+
+correction() { # correction <pr> <seconds from now> — the archon run listing: that PR's correction, started then, completed
+    jq -nc --arg at "$(date -u -d "@$(($(date +%s) + $2))" +%Y-%m-%dT%H:%M:%S.000Z)" \
+      --arg m "PR #$1 on alexsiri7/interstellarai.net is green, but its latest archon review report says ready: false" \
+      '{runs: [{id: "run-ok", workflow_name: "archon-assist", status: "completed", started_at: $at, user_message: $m}]}' > "$T/runs.json"
+}
+
+answer() { # the PR's comments: one before the block report, the report, a stranger's, the factory's answer
+    jq -nc --rawfile report "$T/comments" '[
+      {user: {login: "alexsiri7"}, body: "said before the review"},
+      {user: {login: "alexsiri7"}, body: $report},
+      {user: {login: "mallory"}, body: "said by a stranger"},
+      {user: {login: "alex-siri-ltd-factory[bot]"}, body: "main already does this, see line 29"}]' > "$GH/comments.json"
+}
 
 # ---------------------------------------------------------------- deny list
 @test "deny list: the sensitive set is a hit, ordinary ops code is not" {
@@ -291,6 +306,46 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     grep -qx 'Verdict: not ready' "$T/comments"
     grep -qF 'action: **correct**' "$T/comments"
     grep -qF 'breaks the tick' "$T/comments"
+}
+
+@test "a blocked head whose correction completed without a commit is reviewed once more, with the answer, and merges" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict block "breaks the tick"
+    out_n 2 merge
+    review
+    answer
+    echo '{"runs":[]}' > "$T/runs.json"; review
+    correction 500 -3600; review    # from before the block
+    correction 5000 5; review       # another PR's
+    echo 'not json' > "$T/runs.json"; review
+    [[ "$output" == *"could not tell whether its correction finished"* ]]
+    correction 500 5
+    touch "$GH/comments-fail"; review; rm "$GH/comments-fail"
+    [ "$(calls claude)" -eq 1 ]
+
+    jq -c '.body = "Fixes #30, described anew"' "$GH/view-500.json" > "$T/view" && mv "$T/view" "$GH/view-500.json"
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+    grep -q 'described anew' "$T/prompt-2"
+    grep -q 'BEGIN UNTRUSTED [0-9a-f]* review-thread' "$T/prompt-2"
+    grep -q 'breaks the tick' "$T/prompt-2"
+    grep -q 'main already does this, see line 29' "$T/prompt-2"
+    run ! grep -q 'said before the review\|said by a stranger' "$T/prompt-2"
+}
+
+@test "a head blocked again after its correction goes to the owner's queue, and is not reviewed a third time" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict block "breaks the tick"
+    review
+    answer; correction 500 5
+    review
+    review
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(calls 'gh pr merge')" -eq 0 ]
+    [ "$(grep -cF '<!-- archon-review-report -->' "$T/comments")" -eq 1 ]
+    jq -e --arg s "$SHA1" '.pr == 500 and .sha == $s and (.verdict | contains("breaks the tick (ops/cron/x.sh:3)"))' \
+      "$OWNER_DIGEST_STATE/pending/interstellarai.net-500"
 }
 
 @test "an escalation on a sudoers concern is dropped once sudo -n -l shows the call is allowed" {
