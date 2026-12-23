@@ -105,6 +105,9 @@ APP_MINTER=/usr/local/lib/archon-user/factory-gh-app/factory-gh-token
 # sources this same file straight from the checkout (interstellarai.net#440
 # review R1).
 GITHUB_ORIGIN_LIB=/usr/local/lib/archon-user/github-origin.sh
+# The value-taking flags of `workflow run`, shared with the archon shim's run
+# ledger (ops/cron/lib/quota-pause.sh).
+WORKFLOW_RUN_FLAGS_LIB=/usr/local/lib/archon-user/workflow-run-flags.sh
 GITHUB_API=https://api.github.com
 # First on every session's PATH: stamps <!-- lachesis:automated --> on the issue/PR comments agents post (#298)
 GH_SHIM_DIR=/usr/local/lib/archon-user/gh-shim
@@ -128,6 +131,7 @@ if [ "${ARCHON_AS_TEST:-}" = 1 ] && [ -z "${SUDO_USER:-}" ]; then
     APP_ENV_LIB="${ARCHON_AS_APP_ENV_LIB:-$APP_ENV_LIB}"
     APP_MINTER="${ARCHON_AS_APP_MINTER:-$APP_MINTER}"
     GITHUB_ORIGIN_LIB="${ARCHON_AS_GITHUB_ORIGIN_LIB:-$GITHUB_ORIGIN_LIB}"
+    WORKFLOW_RUN_FLAGS_LIB="${ARCHON_AS_WORKFLOW_RUN_FLAGS_LIB:-$WORKFLOW_RUN_FLAGS_LIB}"
     GITHUB_API="${ARCHON_AS_GITHUB_API:-$GITHUB_API}"
     GH_SHIM_DIR="${ARCHON_AS_GH_SHIM_DIR:-$GH_SHIM_DIR}"
     SYSTEM_PATH_TAIL="${ARCHON_AS_SYSTEM_PATH_TAIL:-$SYSTEM_PATH_TAIL}"
@@ -402,8 +406,11 @@ verb_workflow() {
     local strict=0
     case "$sub" in
         run)
+            [ -r "$WORKFLOW_RUN_FLAGS_LIB" ] || die 66 "$WORKFLOW_RUN_FLAGS_LIB missing — run: sudo ops/host/archon-user/install.sh"
+            # shellcheck source=../../cron/lib/workflow-run-flags.sh
+            source "$WORKFLOW_RUN_FLAGS_LIB"
             # `name` checks only the first positional (the workflow); the rest is the message.
-            parse "--cwd --branch -b --from --from-branch --base --input --model --adopt --supersedes --conversation-id" \
+            parse "$WORKFLOW_RUN_VALUE_FLAGS" \
                   "--no-worktree --resume --dry-run --default-stubs --pause-at-gates --json --detach --quiet -q --verbose -v" \
                   1 -1 name "$@"
             strict=1 ;;

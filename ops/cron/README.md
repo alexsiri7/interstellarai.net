@@ -483,6 +483,7 @@ everything, one section.
 | `logrotate.conf` | hourly via `/usr/sbin/logrotate` | rotation for the cron logs; removes per-run logs after 30 days |
 | `lib/archon-projects.sh` | sourced by others | loads project list from `archon-projects.txt` |
 | `lib/github-origin.sh` | sourced by `pipeline-health-cron.sh`, installed for `archon-as-archon` | the "origin is a plain github.com/<owner>/<repo> URL" predicate, shared |
+| `lib/workflow-run-flags.sh` | sourced by `lib/quota-pause.sh`, installed for `archon-as-archon` | the `archon workflow run` flags that take a value, shared |
 | `lib/releases.sh` | sourced by `daily-release-cron.sh`, `pipeline-health-cron.sh`, `ops/bin/pipeline-status` | which projects the daily release covers and how |
 | `lib/claude-auth.sh` | sourced by `sweep-audits.sh`, `pipeline-health-cron.sh` | checks a Claude account with a real request |
 | `lib/usage-limit.sh` | sourced by `lib/claude-auth.sh`, `lib/ship-breaker.sh`, `lib/quota-pause.sh` | the Claude usage-limit wording, declared once for every reader to match |

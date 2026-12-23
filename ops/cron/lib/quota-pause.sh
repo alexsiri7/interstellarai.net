@@ -30,6 +30,8 @@ _QUOTA_PAUSE_SH=1
 
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
+# shellcheck source=lib/workflow-run-flags.sh
+source "$(dirname "${BASH_SOURCE[0]}")/workflow-run-flags.sh"
 
 QUOTA_PAUSE_FALLBACK="${QUOTA_PAUSE_FALLBACK:-7200}"
 
@@ -89,17 +91,15 @@ QUOTA_LEDGER_MAX="${QUOTA_LEDGER_MAX:-20000}"
 
 # quota_run_message <args after the workflow name...> — the message of an
 # `archon workflow run`, as the CLI stores it: every argument that is neither a
-# flag nor a flag's value, joined by spaces. The flags that take a value are the
-# ones archon-as-archon accepts for `workflow run`.
+# flag nor a flag's value, joined by spaces.
 quota_run_message() {
   local -a words=()
   while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --cwd|--branch|-b|--from|--from-branch|--base|--input|--model|--adopt|--supersedes|--conversation-id)
-        shift ;;
-      -*) ;;
-      *) words+=("$1") ;;
-    esac
+    if [[ " $WORKFLOW_RUN_VALUE_FLAGS " == *" $1 "* ]]; then
+      shift
+    elif [[ "$1" != -* ]]; then
+      words+=("$1")
+    fi
     [ "$#" -eq 0 ] || shift
   done
   printf '%s' "${words[*]}"
