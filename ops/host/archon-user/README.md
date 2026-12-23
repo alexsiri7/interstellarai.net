@@ -438,7 +438,8 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 - **A fully compromised asiri session can still reach root.** It can commit to the live checkout, move `refs/remotes/origin/main` locally (or push), and promote. The snapshot protects root from *archon*, which cannot write the live checkout, not from asiri.
 
 - **The factory token can merge and push to every factory repo.** That is what the factory is for, and a merge there deploys to prod through CI. Branch protection, required checks and the trust gate (`lib/trust.sh`) remain the controls.
-- **Network egress is open.** archon can send out what it can read: its repos, its own two tokens.
+- **Network egress is open.** archon can send out what it can read: its repos, its own two tokens and, once stored, the main account's token (next item).
+- **Any factory session can use the owner's main Claude account** once `--set-claude-token --account main` has stored its token (#488). Every session runs as `archon`, so it can read `claude-main.env`, and read or change the `budget-guard.json` and `plan-usage.json` that pace main. A compromised session could therefore spend main's quota past the caps or send the token out. `ARCHON_MAIN_ACCOUNT` is off by default, and off keeps the factory's own launches off main, but it does not protect the stored token: revoking the token does, at any time. Accepted by the owner on 2026-12-23.
 - **Leftovers in `/tmp`.** World-readable files other users leave there are readable (WARN in `verify.sh`, which lists the first 20). asiri's umask is 002; `umask 027` in `~/.profile` would stop new ones. pipeline-health's `/tmp` autoclean does not tidy them: it removes only known build-artifact names and asiri's *directories* idle for 3 days, never regular files (the crons keep state files such as `/tmp/.archon-active-runs.*` there). To shut archon out of the ones already there without deleting anything, run as asiri:
 
   ```bash
