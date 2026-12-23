@@ -19,6 +19,7 @@ setup() {
     export ARCHON_AS_ARCHON_BIN=/usr/local/lib/archon-user/bin/archon
     export ARCHON_AS_APP_ENV_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../host/factory-gh-app" && pwd)/app-env.sh"
     export ARCHON_AS_GITHUB_ORIGIN_LIB="$(cd "$(dirname "$BATS_TEST_FILENAME")/../lib" && pwd)/github-origin.sh"
+    export ARCHON_AS_WORKFLOW_RUN_FLAGS_LIB="${W%/*}/workflow-run-flags.sh"
     unset SUDO_USER
     # A secret in the caller's environment must never reach the child.
     export RELI_DB_URL=postgres://secret NTFY_TOPIC=secret-topic GH_TOKEN=ghp_secret CLAUDE_CONFIG_DIR=/home/asiri/.claude
@@ -108,6 +109,14 @@ setup() {
     run "$W" workflow run archon-triage-issue "triage #5" --no-worktree
     [ "$status" -eq 0 ]
     [[ "$output" == *"workflow run archon-triage-issue triage #5 --no-worktree"* ]]
+}
+
+@test "workflow run without the installed flags file is refused and names install.sh" {
+    cd "$T/owner/reli"
+    export ARCHON_AS_WORKFLOW_RUN_FLAGS_LIB="$T/missing.sh"
+    run "$W" workflow run archon-ship "fix #12"
+    [ "$status" -eq 66 ]
+    [[ "$output" == *archon-user/install.sh* ]]
 }
 
 @test "workflow run outside a project root is refused" {

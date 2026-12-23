@@ -43,7 +43,7 @@
 #      JDK, Android SDK, Playwright browsers, rustup/cargo, Flutter SDK)
 #   7. /etc/archon-user/projects, /usr/local/lib/archon-user/bin/archon,
 #      /usr/local/bin/archon-as-archon and its /usr/local/lib/archon-user/fuel_probe.py,
-#      /usr/local/lib/archon-user/github-origin.sh,
+#      /usr/local/lib/archon-user/{github-origin,workflow-run-flags}.sh,
 #      the comment-marking /usr/local/lib/archon-user/gh-shim/gh,
 #      the root-owned ops snapshot
 #      (/usr/local/lib/archon-ops, bootstrapped from the live checkout when absent)
@@ -986,6 +986,9 @@ else
     fail projects "$PROJECTS_SRC missing"
 fi
 run ln -sfn "$ENGINE/packages/cli/src/cli.ts" "$LIBDIR/bin/archon"
+# Before the wrapper, which refuses `workflow run` without it.
+if [ -r "$LIBDIR/workflow-run-flags.sh" ] && cmp -s "$SCRIPT_DIR/workflow-run-flags.sh" "$LIBDIR/workflow-run-flags.sh"; then done_ "$LIBDIR/workflow-run-flags.sh already done"
+else run install -m 0644 -o root -g root "$SCRIPT_DIR/workflow-run-flags.sh" "$LIBDIR/workflow-run-flags.sh" && done_ "installed $LIBDIR/workflow-run-flags.sh"; fi
 if [ -r "$WRAPPER_DST" ] && cmp -s "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST"; then done_ "$WRAPPER_DST already done"
 else run install -m 0755 -o root -g root "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST" && done_ "installed $WRAPPER_DST"; fi
 if [ -r "$LIBDIR/fuel_probe.py" ] && cmp -s "$SCRIPT_DIR/fuel_probe.py" "$LIBDIR/fuel_probe.py"; then done_ "$LIBDIR/fuel_probe.py already done"
