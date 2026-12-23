@@ -285,7 +285,7 @@ ensure_clone() {
     if [ ! -d "$dir/.git" ]; then
         mkdir -p "$REPOS_DIR"
         echo "archon-as-archon: cloning $GH_OWNER/$p into $dir" >&2
-        if ! sub_in "$ARCHON_HOME_DIR" git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2 \
+        if ! sub_in "$ARCHON_HOME_DIR" timeout 600 git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2 \
            && ! app_clone "$p" "$dir"; then
             die 1 "git clone https://github.com/$GH_OWNER/$p.git failed — is archon's gh token set up? (sudo ops/host/archon-user/install.sh --set-gh-token)"
         fi
@@ -303,7 +303,7 @@ app_clone() {
     # shellcheck disable=SC2016  # expanded by the sub_in'd shell
     sub_in "$ARCHON_HOME_DIR" bash -c \
         't=$("$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
-         GH_TOKEN=$t exec git -c credential.helper= -c "credential.helper=!gh auth git-credential" \
+         GH_TOKEN=$t exec timeout 600 git -c credential.helper= -c "credential.helper=!gh auth git-credential" \
              clone -q "https://github.com/$2/$3.git" "$4"' \
         _ "$APP_MINTER" "$o" "$1" "$2" >&2
 }

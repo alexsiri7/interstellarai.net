@@ -706,25 +706,31 @@ launch cannot be recorded is not claimed that tick (#462, see "Trust model").
 starts a project in the factory once it is registered in Lachesis, with no step on the
 host (#572); only under `ARCHON_RUN_AS=archon`. Each tick compares Lachesis `list_repos`
 with the project list, `~/.config/archon-cron/projects` (one
-`<repo> [active|paused|cancelled]` per line; no state means active;
-`$ARCHON_PROJECTS_FILE` moves it), and takes a registered project that is not in it
-through these steps, stopping at the first that fails: `owner` (`alexsiri7` or
-`Alex-Siri-ltd`, a plain name), `repository` (it exists, is no fork, and its name is not
-taken by another), `write access` (`archon-as-archon repo-probe`), `clone` (to
-`/mnt/ext-fast/<repo>`), `wrapper list` (`sudo -n archon-project-add`), `factory clone`
-(`archon-as-archon ensure-clones <repo>`), `list`. The list comes last, so no cron sees a
-project that is partly set up. A project that is listed but lacks its clone or its place
-in `/etc/archon-user/projects` goes through the same steps, and until they are done
-issue-pickup neither triages nor claims its issues (`project_setup_gap`).
+`<repo> [active|paused|cancelled]` per line, `Alex-Siri-ltd/<repo>` for a repository registered
+under that owner; no state means active; `$ARCHON_PROJECTS_FILE` moves it), and takes a
+registered project that is not in it through these steps, stopping at the first that
+fails: `owner` (`alexsiri7` or `Alex-Siri-ltd`, a plain name), `repository` (it exists,
+is no fork, and its name is not taken by another), `write access`
+(`archon-as-archon repo-probe`), `clone` (to `/mnt/ext-fast/<repo>`), `wrapper list`
+(`sudo -n archon-project-add`), `factory clone` (`archon-as-archon ensure-clones <repo>`), `list`.
+The list comes last, so no cron sees a project that is partly set up. A project that is
+listed but lacks its clone or its place in `/etc/archon-user/projects` goes through the
+same steps, and until they are done issue-pickup neither triages nor claims its issues
+(`project_setup_gap`).
 
 A failed step is retried every tick and sent once by ntfy, with the step's name. A
-started project gets one ntfy. A `paused` or `cancelled` line is the owner's and is never
-changed. A project Lachesis no longer lists becomes `paused unregistered`, with one ntfy;
-nothing is deleted, and registering it again starts it again. A `list_repos` that fails
-or is empty changes nothing. A host with no list starts from `archon-projects.seed`; a
-seed project its list leaves out is added as paused (or cancelled), never started.
-`--dry-run` prints what a tick would change. To pause or stop a project, set its state;
-deleting the line of a registered project starts it again.
+started project gets one ntfy. When a step after `wrapper list` fails, a second ntfy
+says the project was added to `/etc/archon-user/projects`. A `paused` or `cancelled`
+line is the owner's and is never changed. A project Lachesis no longer lists becomes
+`paused unregistered`, with one ntfy; nothing is deleted, and registering it again
+starts it again. Another owner's repository of the same name does not keep it running;
+one GitHub says it was transferred to does, and the active line is rewritten to the
+registered owner. A `list_repos` that fails or is empty changes nothing. A host with no
+list starts from `archon-projects.seed`; a seed project its list leaves out is added as
+paused (or cancelled), never started. `--dry-run` prints what a tick would change. To
+pause or stop a project, set its state; to resume it, remove the state. Do not delete
+the line: a registered project without one counts as new and starts, except one in
+`archon-projects.seed`, which comes back paused (or cancelled).
 
 ### `pr-maintenance-cron.sh`
 

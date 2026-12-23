@@ -11,7 +11,9 @@
 #
 #   <repo> [active|paused|cancelled] [unregistered] [# comment]
 #
-# <repo> is a bare name, for a repository of alexsiri7, or Alex-Siri-ltd/<name>.
+# <repo> is a bare name, for a repository of alexsiri7, or Alex-Siri-ltd/<name>:
+# the name the repository is registered under in Lachesis, whose next_issue
+# answers with it.
 # No state means active. `paused` or `cancelled` is the owner's word and stays;
 # `unregistered` is written by onboard-projects.sh, beside `paused`, for a
 # project Lachesis no longer lists.
@@ -41,7 +43,7 @@ projects_file() {
 # by onboard-projects.sh) or invalid. A line that cannot be read is invalid,
 # with the reason on stderr, so a typo never starts a project; and of several
 # lines for one project the first that is not active wins, so an appended
-# `<repo> paused` stops it.
+# `<repo> paused` stops it. The owner's word also wins over `unregistered`.
 project_entries() {
   awk '
     { line = $0; sub(/#.*/, "") }
@@ -55,10 +57,10 @@ project_entries() {
                || tolower(full) !~ /^(alexsiri7|alex-siri-ltd)\/[^\/]+$/) {
         print "archon-projects: not active, cannot read: " line > "/dev/stderr"
         state = "invalid"
-      }
+      } else full = (tolower(full) ~ /^alexsiri7\// ? "alexsiri7/" : "Alex-Siri-ltd/") name
       key = tolower(name)
       if (!(key in states)) { order[++n] = key; names[key] = name; fulls[key] = full; states[key] = state }
-      else if (states[key] == "active") states[key] = state
+      else if (states[key] == "active" || (states[key] == "unregistered" && state != "active")) states[key] = state
     }
     END { for (i = 1; i <= n; i++) print names[order[i]], fulls[order[i]], states[order[i]] }' "$1"
 }

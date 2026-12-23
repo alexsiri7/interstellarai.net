@@ -41,23 +41,37 @@ has_checkout() {
     [ -d "$1/.git" ]
 }
 
+# onboard_state_dir — where onboard-projects.sh keeps its state.
+onboard_state_dir() {
+    printf '%s\n' "${ONBOARD_STATE_DIR:-$HOME/.local/state/archon-cron/onboard}"
+}
+
 # project_setup_marker <project> — present while onboard-projects.sh is setting
 # the project up.
 project_setup_marker() {
-    printf '%s\n' "${ONBOARD_STATE_DIR:-$HOME/.local/state/archon-cron/onboard}/setup-${1,,}"
+    printf '%s\n' "$(onboard_state_dir)/setup-${1,,}"
+}
+
+# project_gate_file — the list of projects the wrapper accepts.
+project_gate_file() {
+    printf '%s\n' "${ARCHON_GATE_FILE:-/etc/archon-user/projects}"
+}
+
+# project_in_gate <project> — whether the wrapper accepts the project.
+project_in_gate() {
+    awk '{ sub(/#.*/, ""); print $1 }' "$(project_gate_file)" 2>/dev/null | grep -xF -- "$1" >/dev/null
 }
 
 # project_setup_gap <project> — what a listed project still lacks before a run
 # can be started on it, or nothing. Once runs go through the wrapper it must
 # accept the project too, or a run started on it dies with the issue claimed.
 project_setup_gap() {
-    local gate="${ARCHON_GATE_FILE:-/etc/archon-user/projects}"
     if ! has_checkout "$BASE_DIR/$1"; then
         echo "no repo at $BASE_DIR/$1"
     elif [ "${ARCHON_RUN_AS:-}" != archon ]; then
         :
-    elif ! awk '{ sub(/#.*/, ""); print $1 }' "$gate" 2>/dev/null | grep -xF -- "$1" >/dev/null; then
-        echo "$1 is not in $gate"
+    elif ! project_in_gate "$1"; then
+        echo "$1 is not in $(project_gate_file)"
     elif [ -e "$(project_setup_marker "$1")" ]; then
         echo "onboard-projects has not finished setting it up"
     fi

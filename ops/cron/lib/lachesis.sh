@@ -154,7 +154,7 @@ lachesis_handoff() {
 # pgrep guards read the target as naming only its own "#N", one line per run.
 # The first line is the note's pointer (lachesis_handoff's callers keep it
 # free of "#"); the rest is for readers of Lachesis. False when the call fails.
-# Both FastMCP list shapes are read, as in lachesis_registered.
+# Both FastMCP list shapes are read, as in lachesis_repos.
 LACHESIS_HANDOFF_MAX="${LACHESIS_HANDOFF_MAX:-3}"
 lachesis_handoff_lines() {
   local out
@@ -167,16 +167,22 @@ lachesis_handoff_lines() {
     <<<"$out" 2>/dev/null
 }
 
-# lachesis_registered <owner/repo> — true only when Lachesis list_repos lists
-# the repository (case-insensitive). Any failure is false, so the caller asks
-# the owner instead. FastMCP returns the list either as one JSON array or as
-# one JSON object per row, joined; both are read.
-lachesis_registered() {
+# lachesis_repos — the <owner/repo> of every repository Lachesis list_repos
+# lists, one per line, control characters replaced. False, with nothing on
+# stdout, when the call fails. FastMCP returns the list either as one JSON array
+# or as one JSON object per row, joined; both are read.
+lachesis_repos() {
   local out
-  out=$(lachesis_call list_repos '{}' 2>/dev/null) || return 1
-  jq -se --arg r "${1,,}" \
-    'any(.[] | (if type == "array" then .[] else . end) | .repo_name? // empty;
-         ascii_downcase == $r)' <<<"$out" >/dev/null 2>&1
+  out=$(lachesis_call list_repos '{}') || return 1
+  jq -sr '.[] | (if type == "array" then .[] else . end) | .repo_name? // empty
+    | select(type == "string") | gsub("[[:cntrl:]]"; "?")' <<<"$out"
+}
+
+# lachesis_registered <owner/repo> — true only when Lachesis lists the
+# repository (case-insensitive). Any failure is false, so the caller asks the
+# owner instead.
+lachesis_registered() {
+  lachesis_repos 2>/dev/null | grep -ixF -- "$1" >/dev/null
 }
 
 # lachesis_depend <project> <issue> <blocker> — record #<blocker> as blocking
