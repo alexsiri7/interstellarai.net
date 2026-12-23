@@ -427,14 +427,18 @@ trust_record_launch() {
 # run that opened this PR was launched for. Return 1 when that is unknown: the
 # PR's head must be the branch of the newest launch at the time GitHub says the
 # PR was created, so a run gains nothing by naming a branch of its own or
-# reusing that of an earlier, approved launch.
+# reusing that of an earlier, approved launch. Return 3 when it is unknown
+# because no launch on record ever used that branch.
 trust_launch_issue() {
-  local at
+  local at record="$TRUST_LAUNCH_DIR/$1"
   [ -n "$3" ] && at=$(date -d "$3" +%s 2>/dev/null) || return 1
+  [ -e "$record" ] || return 3
+  [ -r "$record" ] || return 1
   awk -F'\t' -v at="$at" -v head="$2" '
+    $3 == head { recorded = 1 }
     $1 ~ /^[0-9]+$/ && $1 + 0 <= at + 0 { issue = $2; branch = $3 }
-    END { if (branch == head && issue ~ /^[0-9]+$/) print issue; else exit 1 }' \
-    "$TRUST_LAUNCH_DIR/$1" 2>/dev/null
+    END { if (branch == head && issue ~ /^[0-9]+$/) print issue; else exit recorded ? 1 : 3 }' \
+    "$record" 2>/dev/null
 }
 
 # trust_issue_screened_only <project> <issue> — prints true when only automated

@@ -32,10 +32,9 @@ jobs:
         run: npm ci
 
       # Gate the toolchain (wrangler runs with the deploy secrets below) on known
-      # advisories (#483). critical, not high: every current high is fixed only by
-      # wrangler 4 (#507); raise to high when that lands.
+      # advisories (#483).
       - name: Audit dependencies
-        run: npm audit --audit-level=critical
+        run: npm audit --audit-level=high
 
       - name: Typecheck
         run: npm run typecheck

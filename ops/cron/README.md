@@ -37,6 +37,7 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 - `ANNIE_GAME_EXPORT_TOKEN` — an Annie personal API token with the `game-export` scope, which reaches only `GET /api/projects/<id>/game/export`. `story-sync.sh` uses it in bundle mode to fetch a game's bundle. Stored by `ops/cron/story-sync-token-setup`, which checks it against Annie first. Without it a bundle-mode project fails with an ntfy.
 - `NTFY_TOPIC` — private ntfy.sh topic for notifications. No fallback default; scripts fail loud if missing, except `lachesis-report.sh`, which sends one escalation per account per stale-fuel episode (no current reading within 2h, even after a probe), naming why the probe failed or did not run. Without the topic, or while ntfy.sh is unreachable, it still reports, only logs `cannot escalate: …` and retries every tick.
 - `CLAUDE_ACCOUNTS` — optional override of the colon-separated Claude config dirs `lib/claude-auth.sh` defaults to (read by `sweep-audits.sh` and `pipeline-health-cron.sh`).
+- `RAILWAY_TOKEN_<REPO>` — one optional key per Railway-hosted repository, its name in upper case with every other character as `_` (`RAILWAY_TOKEN_MUSENMINGLE`): a Railway **project token** for the production environment, read only by `pipeline-health-cron.sh` to give the run fixing a failed deploy its log and settings (`lib/railway-evidence.sh`). Railway has no read-only token, so it could also deploy; the script only sends queries. Without it the run starts without that file.
 - `CLOUDFLARE_DNS_API_TOKEN`, `SENTRY_AUTH_TOKEN` — stored, but read by no script here.
 
 **Write tokens for `google-setup.sh`.** The one job that writes to Doppler uses a separate read/write service token per product repository, `~/.config/archon-cron/google-setup/<repo>.token` (asiri, 0600), each limited to that repository's own Doppler project, config `prd`. The owner creates one with `google-setup.sh --connect-doppler <repo>`. See "Google Cloud setup".
@@ -55,7 +56,7 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 
 ### Lachesis account routing (`LACHESIS_ROUTE`, off by default)
 
-With `~/.config/archon-cron/lachesis-route` holding `LACHESIS_ROUTE=on`, every archon launch (the shim, and each launching script's `quota_may_launch`) asks Lachesis `route_run` for the workflow's kind of work and runs on the Claude account it names, `factory` or `main` (`--account main` to `archon-as-archon`) (#156). No Claude account named (Requesty or none): no launch, with Lachesis's reason in the log. The one exception is an Antigravity model (`via: antigravity`, see [the Antigravity section](#antigravity-googles-agy-cli-as-a-second-capacity-source-358)), which launches on `factory`. `main` also needs the owner's `ARCHON_MAIN_ACCOUNT=on`. An account whose own last run hit the rate limit is held until its reset (the local safety net when fuel is stale); the other account is not. `route_run` unreadable: the local rules below decide, as with the switch off. Whatever the switch, the shim records each launch's account in `~/.local/state/archon-cron/run-accounts.tsv`, which `lachesis-report.sh` reads for `report_usage`'s `account`.
+With `~/.config/archon-cron/lachesis-route` holding `LACHESIS_ROUTE=on`, every archon launch (the shim, and each launching script's `quota_may_launch`) asks Lachesis `route_run` for the workflow's kind of work (a triage run also as 1 point of work on its issue, without which Lachesis offers no model a trial; asked again without the size when the trial model cannot launch here) and runs on the Claude account it names, `factory` or `main` (`--account main` to `archon-as-archon`) (#156). No Claude account named (Requesty or none): no launch, with Lachesis's reason in the log. The one exception is an Antigravity model (`via: antigravity`, see [the Antigravity section](#antigravity-googles-agy-cli-as-a-second-capacity-source-358)), which launches on `factory`. `main` also needs the owner's `ARCHON_MAIN_ACCOUNT=on`. An account whose own last run hit the rate limit is held until its reset (the local safety net when fuel is stale); the other account is not. `route_run` unreadable: the local rules below decide, as with the switch off. Whatever the switch, the shim records each launch's account in `~/.local/state/archon-cron/run-accounts.tsv`, which `lachesis-report.sh` reads for `report_usage`'s `account`.
 
 ### Lachesis pickup (`LACHESIS_PICKUP`, off by default)
 
@@ -466,7 +467,7 @@ everything, one section.
 | Script | Cadence | What it does |
 |---|---|---|
 | `issue-pickup-cron.sh` | every 15 min | triages new issues and launches the oldest queued one |
-| `pr-maintenance-cron.sh` | every 15 min | zero-AI PR janitor: promotes green drafts, merges CLEAN PRs, marks the rest |
+| `pr-maintenance-cron.sh` | every 15 min | PR janitor: promotes green drafts, merges CLEAN PRs, closes superseded ones, marks the rest |
 | `pr-review-cron.sh` | every 5 min | fires `archon-review` on open non-draft PRs, once per head |
 | `pipeline-health-cron.sh` | every 30 min | main-CI, factory and host health checks; files issues and ntfys |
 | `story-sync.sh` | 06:30 daily | brings story changes from Annie into the game repos |
@@ -502,9 +503,11 @@ everything, one section.
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
+| `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
 | `lib/google_setup.py` | run by `google-setup.sh` | checks a project's Google declaration, creates what it asks for, lists the owner's steps |
+| `lib/railway-evidence.sh` | sourced by `pipeline-health-cron.sh` | a failed Railway deploy's log and settings, as a local file for the run |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
 | `archon-projects.txt` | data | canonical list of managed project slugs under `alexsiri7/` |
 | `ops-self-update.sh` | every 10 min | keeps this checkout on origin/main |
@@ -704,7 +707,7 @@ launch cannot be recorded is not claimed that tick (#462, see "Trust model").
 
 ### `pr-maintenance-cron.sh`
 
-zero-AI PR janitor: promotes green drafts, squash-merges CLEAN (except a PR that states
+PR janitor: promotes green drafts, squash-merges CLEAN (except a PR that states
 a merge precondition, which it labels `hold` for the owner: see "Parking a PR"), asks
 dependabot to rebase its aged same-major PRs that went BEHIND/DIRTY with green checks
 (`@dependabot rebase`, once per head SHA), files one upgrade issue for each such PR
@@ -725,11 +728,12 @@ merging, `pr-review-cron.sh` reviews the new head, and a report on an earlier he
 starts nothing. A correction whose run, started since that marker's mtime, ended
 `cancelled` or `failed` while the head did not move is launched again, up to
 `CORRECTION_RETRY_MAX` (2) times per head (`<project>-<PR>.correction-retries`); one
-that completed without pushing is not relaunched. Every squash merge carries an
-explicit subject and body built from the PR's own title and body with CI-skip tokens
-removed (`lib/ci-skip.sh`), so a snapshot commit on the branch cannot skip CI on
-`main`; a PR whose title/body cannot be read is
-left for the next tick rather than merged bare. A PR on an `archon/task-*` branch that a
+that completed without pushing is not relaunched (`ops-pr-review.sh` then reviews a
+block of its own once more). Every squash merge carries an explicit
+subject and body built from the PR's own title and body with CI-skip tokens removed
+(`lib/ci-skip.sh`), so a snapshot commit on the branch cannot skip CI on `main`; a PR
+whose title/body cannot be read is left for the next tick rather than merged bare. A PR on
+an `archon/task-*` branch that a
 failed archon run left behind (its worktree is that branch, and no run has adopted it:
 `archon workflow runs --open`) is never promoted or merged, however green — it skipped
 the run's own review and validation; adopt the run or merge it by hand. Phase 2 never
@@ -770,6 +774,24 @@ a later tick merges it; a resume that fails is recorded for `pipeline-health-cro
 parked-run alert. After a merge it abandons any running or paused
 `archon-review`/`archon-smart-pr-review` run on that PR, so a review fired just before
 the merge does not spend its budget on a merged PR
+
+It also closes a factory PR whose review found that `main` already carries its fix (#575),
+before any phase spends an attempt on it. The newest trusted report must say not ready at
+the PR's current head; `lib/superseded.sh` then reads it, once per version of the report,
+into `superseded` or `other` and the commit or PR on `main` that carries the fix. The cron
+checks the rest itself, before and after that read: the factory opened the PR from a
+branch of the same repository and it carries no `hold` or `needs-owner-review` label;
+every issue it closes, and the one its run was launched for, is closed as completed (none
+known is a no; so is a launch record that names the PR's branch but does not settle its
+issue, while a branch with no launch on record is judged by the issues the PR closes);
+`main`'s required checks pass at its head (all its checks, where the repo requires none);
+the head is still the reviewed one; the named commit is on `main`. If any
+of these fails or cannot be read, or a live run or review holds the PR, every other phase
+treats it as before. The closing comment gives the reason and the branch is kept. Reopen
+the PR to override it: `<project>-<PR>.superseded` remembers the close, so this check does
+not close it again at that head. Label it `hold` as well to keep the other phases off it:
+one a failed run left parked can still be closed for that. `pipeline-health-cron.sh` closes
+an open escalation about the PR on its next tick
 
 ### `pr-review-cron.sh`
 
@@ -819,8 +841,10 @@ tick instead of being treated as handled, plus a 2h per-project cooldown on open
 PR), prod-deploy health (status API + HTTP probe; a deploy whose Actions run fails at
 the same workflow / job / step as an open "Prod deploy failed" issue it filed, whatever
 that issue's labels, is one comment on that issue, not a new issue and run (#325); a
-deployments-API failure links no run, names no step and is filed as before; the
-archon-ship runs it fires on "Main CI red" and "Prod deploy failed" issues are settled
+deployments-API failure links no run, names no step and is filed as before; a filed
+failure names a local file with Railway's log and settings for the run to read, when
+`lib/railway-evidence.sh` could store one (#568); the archon-ship runs
+it fires on "Main CI red" and "Prod deploy failed" issues are settled
 by `lib/settle-ship-outcome.sh` when they exit, so one that ends without a PR parks its
 issue `archon:skipped` instead of leaving it `archon:in-progress`), zombie-run reaping,
 disk pressure, stall detection, PR-CI retry (fires `archon-assist` on open archon PRs
@@ -1289,7 +1313,17 @@ groups runs by workflow and check name and judges each by its newest run only, s
 a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
 for the check (#414). `checks_but_scope` is how the checks other than `unsafe-change`
 stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one that is
-not CLEAN, only when they are green
+not CLEAN, only when they are green. `main_checks_green` reads whether the checks a
+repo's `main` requires are all present and green at its head (every check, where it
+requires none), and prints that head
+
+### `lib/superseded.sh`
+
+`superseded_read` turns a review report into `superseded <#N or SHA>` or `other -` with
+one `claude -p` call that has no tools and gets the report fenced as untrusted data
+(`SUPERSEDED_CLAUDE_DIR`, default `~/.claude`; `SUPERSEDED_MODEL`; `SUPERSEDED_TIMEOUT`).
+The review workflow comes from the shared pack, whose verdict has no such outcome.
+`superseded_on_main` checks that the named PR or commit really is on `main`
 
 ### `lib/secrets.sh`
 
@@ -1306,6 +1340,28 @@ what is missing, stores the generated keys in Doppler, and keeps the repository'
 was refused; the others still run. In `~/.local/state/archon-cron/google-setup/`,
 `<repo>.json` is the state of the issue and `<repo>.faults` the failures already ntfyed.
 See "Google Cloud setup"
+
+### `lib/railway-evidence.sh`
+
+`railway_evidence PROJECT SHA [RUN_CREATED RUN_UPDATED]` prints the path of a Markdown
+file about the failed Railway deployments of that commit, at most three services (#568):
+the failed stage and its reason, the start, pre-deploy and healthcheck settings (those
+the deployment used beside those set now), the variable names, and the last 100 lines of
+the deploy log, or of the build log when the build failed. Runs hold no Railway token;
+this reads as the owner with `RAILWAY_TOKEN_<REPO>` (see "Secrets"). A deployment that
+records no commit (deployed by image or `railway up`) counts only when it was created
+while the failed Actions run ran. The service's variable values are used in memory to
+redact the text, then secret shapes, emails and IPv4 addresses go too; when the values
+cannot be read, the log and reason are withheld. Redaction can still miss a sealed
+variable's value, a value, a line of one or a URL password under 8 characters, a name or
+a phone number, so the text never goes into the issue. The file (0600; files older than
+14 days are removed when the next one is stored) is stored by
+`runas_store_deploy_evidence` in `lib/run-as.sh`: through `archon-as-archon
+deploy-evidence` in archon mode, under `~/.local/state/archon-cron/deploy-evidence/`
+otherwise. No token, a failed project lookup or deployments listing, no matching
+deployment or a failed store is one log line and no file. A later read that fails
+(settings and variables, events, log) logs nothing: the file is stored with that part
+marked `not read` or `withheld`
 
 ### `lib/pg-backup.sh`
 
@@ -1351,9 +1407,12 @@ told never to quote it, and a `~/` path is named unexpanded. `merge`: squash-mer
 the reviewed head, then made live with `ops-self-update.sh --approve-reviewed`. While a
 refused release or other `ops/**` commits wait on main it merges nothing but keeps
 reviewing, and what passed merges once they clear (#546); `block`: a review-report
-comment Phase 2 corrects. An `escalate`, and a passed PR that touches the sensitive set
-or a new network host, takes the access review (`lib/access-review.sh`): merged when it
-loosens nothing, else one comment and the owner's queue.
+comment Phase 2 corrects. When the head's correction (at most one completes per head,
+whichever report started it) completed without a new commit, the head is reviewed once
+more, with the report and the trusted comments since it in the prompt; a second block
+goes to the owner's queue (#567). An `escalate`, and a passed PR that touches the
+sensitive set or a new network host, takes the access review (`lib/access-review.sh`):
+merged when it loosens nothing, else one comment and the owner's queue.
 Every decision is logged and written as a Lachesis note; `pipeline-status` shows "ops
 PRs awaiting review"
 
@@ -1454,9 +1513,9 @@ bunx bats ops/cron/tests/
 - **Daily, from `pipeline-health-cron.sh` (`antigravity_daily`):**
   - It installs the provider plugin (`alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0`, source in alexsiri7/Archon#9) for the factory's engine when it is missing. An engine older than 0.15.0 refuses the install; the refusal is logged and retried the next day, and an install still failing on a later day sends one ntfy a day until it succeeds.
   - It probes the factory user's `agy` login with a real request (`agy models`). A failure sends one ntfy a day and opens one `human-needed` issue that names the sign-in command and quotes the error redacted (the log has it in full); the issue closes on recovery. Under `ARCHON_RUN_AS=archon` both steps run as archon, through `sudo -n -u archon setpriv --no-new-privs -- env -i …`, the same path `archon-update.sh` uses for plugins.
-- **Routing (`lib/quota-pause.sh`, under `ARCHON_RUN_AS=archon` only):** when Lachesis `route_run` answers `via: antigravity` with a model, the launch runs on the factory account, held like any factory launch while the factory's last run hit the rate limit. The archon shim adds `--model small|medium|large=antigravity/<model>` (`QUOTA_MODEL_ARGS`) right after the workflow name, so every launcher's run gets the routed model, not only the ship run. Nodes that pin a Claude model keep it. A model id that isn't plain `[a-z0-9.-]` never reaches the command line. With the switch off, or the factory not running as archon, such a route launches nothing.
+- **Routing (`lib/quota-pause.sh`, under `ARCHON_RUN_AS=archon` only):** when Lachesis `route_run` answers `via: antigravity` with a model, the launch runs on the factory account, held like any factory launch while the factory's last run hit the rate limit. The archon shim adds `--model small|medium|large=antigravity/<model>` (`QUOTA_MODEL_ARGS`) right after the workflow name, so every launcher's run gets the routed model, not only the ship run. Nodes that pin a Claude model keep it. A model id that isn't plain `[a-z0-9.-]` never reaches the command line. With the switch off, or the factory not running as archon, such a route launches nothing, except that a sized ask (triage) is then, and while the factory is held, asked again without the size.
 - **Engine config:** the archon user's `~/.archon/config.yaml` needs no `antigravity` entry. The plugin's only setting, `assistants.antigravity.binaryPath`, is for an `agy` off `PATH`, and both engine paths (`archon-as-archon` and `archon-serve.service`) put `~/.local/bin`, where `agy` installs, on it. `defaultAssistant` stays `claude`, so a run uses Antigravity only when its launch carries the flags above.
-- **Fuel:** not reported to Lachesis yet. `report_fuel` takes a Claude plan's weekly percentage, and Lachesis has no Antigravity account to report against until alexsiri7/lachesis#468 lands. Antigravity runs' usage is reported (`report_usage`, model `antigravity/<model>`) on the factory account.
+- **Fuel:** `antigravity_quota_report`, from the same pipeline-health run, reports each model group's weekly and five-hour quota to Lachesis (`report_antigravity_fuel`), which stops routing a group near its floor. Antigravity runs' usage is reported (`report_usage`, model `antigravity/<model>`) on the factory account.
 
 Owner steps before it routes anything:
 

@@ -39,6 +39,8 @@ quota_may_launch "pr-maintenance" || QUOTA_HELD=1
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/check-runs.sh
 source "$SCRIPT_DIR/lib/check-runs.sh"
+# shellcheck source=lib/superseded.sh
+source "$SCRIPT_DIR/lib/superseded.sh"
 # shellcheck source=lib/archon-active-runs.sh
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 archon_runs_snapshot
@@ -82,9 +84,12 @@ HOLD_LABEL="hold"
 # PR was released as reviewed ready at its head, one
 # (<project>-<PR>.failed-run-seen: "<sha> <epoch>") dating a parked failed
 # run's PR at its head, an empty one (<project>-<PR>.precondition-held)
-# once merge_precondition_clear has held it, and one
+# once merge_precondition_clear has held it, one
 # (<project>-<PR>.unsafe-change-rerun) holding the "<run id> <startedAt>"
-# lines of the stale unsafe-change runs unsafe_change_fresh last re-ran.
+# lines of the stale unsafe-change runs unsafe_change_fresh last re-ran, and one
+# (<project>-<PR>.superseded: "<sha> <report updated_at> <other|superseded|closed>
+# <#N, SHA or ->") holding what the review report at that head said of main
+# carrying the fix, or that the PR was closed for it.
 MAINTENANCE_STATE_DIR="$HOME/.archon/state/pr-maintenance"
 mkdir -p "$MAINTENANCE_STATE_DIR"
 # pr-review-cron.sh's per-PR markers (read only: <project>-<pr>.pid, PID:SHA
@@ -159,12 +164,13 @@ maintenance_launched_for() {
 # head (#472). One that completed is never relaunched: it may have answered the
 # report in a comment instead of pushing.
 correction_launched_for() {
-  local marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.corrected" since hit n
+  local marker since hit n
+  marker=$(archon_correction_marker "$PROJECT" "$1")
   [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
   ended_runs_once
   since=$(stat -c %Y "$marker")
   if archon_ended_runs_known \
-    && hit=$(archon_ended_run_since archon-assist "$(correction_prompt_prefix "$1")" "$since"); then
+    && hit=$(archon_ended_run_since "$ARCHON_CORRECTION_WORKFLOW" "$(archon_correction_prefix "$PROJECT" "$1")" "$since"); then
     n=$(correction_retries "$1" "$2")
     if [ "$n" -lt "$CORRECTION_RETRY_MAX" ]; then
       log "$PROJECT: PR #$1's review correction at ${2:0:7} ended ${hit#* } (run ${hit%% *}) without a new head — launching it again ($((n + 1))/$CORRECTION_RETRY_MAX)"
@@ -219,15 +225,9 @@ under_live_review() {
   log "$PROJECT: PR #$1 is under a live archon-review at ${2:0:7} — waiting for it to finish"
 }
 
-# correction_prompt_prefix <number> — how this PR's correction prompt starts,
-# which finds its runs: the " on " keeps PR #43 from matching #432's.
-correction_prompt_prefix() {
-  printf '%s' "PR #$1 on alexsiri7/$PROJECT is green, but its latest archon review report says"
-}
-
-# correction_prompt <number> — the archon-assist prompt for a review correction.
+# correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
-  printf '%s' "$(correction_prompt_prefix "$1") ready: false, action: correct. \
+  printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
 Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
@@ -508,23 +508,23 @@ report_verdict() {
   else echo unknown; fi
 }
 
-# latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>"
-# for the PR's newest trusted review report, chosen as review_not_ready_action
-# chooses it; the verdict is report_verdict's. Exit 1 when there is none, 2
-# when the comments cannot be read.
+# latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>\t
+# <updated_at>\t<base64 body>" for the PR's newest trusted review report, chosen
+# as review_not_ready_action chooses it; the verdict is report_verdict's. Exit 1
+# when there is none, 2 when the comments cannot be read.
 latest_review_report() {
-  local rows login type url b64 body reviewed
+  local rows updated login type url b64 body reviewed
   rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
     --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 2
-  while IFS=$'\t' read -r _ login type url b64; do
+  while IFS=$'\t' read -r updated login type url b64; do
     [ -n "$b64" ] || continue
     trust_comment_author_ok "$login" "$type" || continue
     body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
     reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
       | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
     # "-" for a report naming no commit: read's tab IFS would drop an empty field.
-    printf '%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url"
+    printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
     return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
@@ -649,6 +649,15 @@ unsafe_change_fresh() {
   echo wait
 }
 
+# pr_source_issue_numbers <launched issue> <linked issues> <body> — the numbers
+# of the issues a PR came from, one per line: the one its run was launched for,
+# those it links, and those its body closes with a keyword.
+pr_source_issue_numbers() {
+  printf '%s\n%s\n%s\n' "$1" "$2" \
+      "$(printf '%s' "$3" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$')" \
+    | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true
+}
+
 # pr_screened_issues <number> <view-json> <author> <headRefName> — prints "ok"
 # followed by the PR's screened-only source issues (" #44 #45", or nothing), or
 # hold <why> when they cannot be established. The issues are those the PR links,
@@ -670,9 +679,7 @@ pr_screened_issues() {
       echo "hold factory PR #$pr has no launch record: its source issue is unknown"; return
     fi
   fi
-  for n in $(printf '%s\n%s\n%s\n' "$launched" "$refs" \
-               "$(printf '%s' "$body" | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | grep -oE '[0-9]+$' | tr '\n' ' ')" \
-             | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un || true); do
+  for n in $(pr_source_issue_numbers "$launched" "$refs" "$body"); do
     if [ "$factory" = 1 ]; then
       if ! flag=$(trust_issue_screened_only "$PROJECT" "$n"); then
         echo "hold could not read the label history of linked issue #$n"; return
@@ -869,6 +876,140 @@ pr_checks_green() {
   case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
+# superseded_blocked <number> <reviewed sha> — exit 0, with why in
+# SUPERSEDED_WHY, when the PR may not be closed as superseded; exit 1 when it
+# may: the factory opened it from this repo, it is not held, its head is the
+# reviewed one, every issue it came from is closed as completed, and main is
+# green. The issue its run was launched for is one of them; only a PR whose
+# branch has no launch on record is judged without it. Everything is read
+# afresh, never from the tick's listing or the review, and what cannot be read
+# blocks. Sets SUPERSEDED_ISSUES and SUPERSEDED_MAIN for the close comment, so
+# never call it in a subshell.
+superseded_blocked() {
+  local pr="$1" repo="alexsiri7/$PROJECT" view fields state base author head oid cross created held
+  local refs body launched n issue rc=0
+  SUPERSEDED_WHY="it could not be read" SUPERSEDED_ISSUES="" SUPERSEDED_MAIN=""
+  view=$(gh pr view "$pr" --json state,author,headRefName,headRefOid,baseRefName,isCrossRepository,labels,body,createdAt,closingIssuesReferences 2>/dev/null) || return 0
+  fields=$(printf '%s' "$view" | jq -er --arg hold "$HOLD_LABEL" --arg held "$TRUST_HELD_LABEL" '
+    [.state, .baseRefName, .author.login, .headRefName, .headRefOid, (.isCrossRepository | tostring), .createdAt,
+     (.labels | any(.name == $hold or .name == $held) | tostring)]
+    | select(all(type == "string" and . != "")) | @tsv' 2>/dev/null) || return 0
+  IFS=$'\t' read -r state base author head oid cross created held <<<"$fields"
+  # An issue of this repo by number, one of another by its URL.
+  refs=$(printf '%s' "$view" | jq -er --arg here "https://github.com/$repo/issues/" \
+    '[.closingIssuesReferences[].url | ltrimstr($here)] | join(" ")' 2>/dev/null) || return 0
+  body=$(printf '%s' "$view" | jq -r '.body // ""' 2>/dev/null) || return 0
+  if [ "$state" != OPEN ] || [ "$base" != main ]; then
+    SUPERSEDED_WHY="it is not an open PR into main"; return 0
+  fi
+  if [ "$(trust_pr_level "$author" "$cross")" != full ] || ! trust_is_factory_pr "$author" "$head"; then
+    SUPERSEDED_WHY="the factory did not open it from this repo"; return 0
+  fi
+  [ "$held" = false ] || { SUPERSEDED_WHY="it is on hold"; return 0; }
+  [ "$oid" = "$2" ] || { SUPERSEDED_WHY="its head moved since the review"; return 0; }
+
+  launched=$(trust_launch_issue "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
+    SUPERSEDED_WHY="the issue its run was launched for could not be established"; return 0
+  }
+  for n in $(pr_source_issue_numbers "$launched" "$refs" "$body") \
+           $(printf '%s' "$refs" | tr ' ' '\n' | grep -vE '^[0-9]+$'); do
+    issue="$n"
+    [[ "$n" == *[!0-9]* ]] || issue="#$n"
+    state=$(gh issue view "$n" --repo "$repo" --json state,stateReason 2>/dev/null \
+      | jq -er '"\(.state) \(.stateReason)"' 2>/dev/null) || state=unreadable
+    if [ "$state" != "CLOSED COMPLETED" ]; then
+      SUPERSEDED_WHY="its issue $issue is not closed as completed ($state)"; return 0
+    fi
+    SUPERSEDED_ISSUES="${SUPERSEDED_ISSUES:+$SUPERSEDED_ISSUES, }$issue"
+  done
+  [ -n "$SUPERSEDED_ISSUES" ] || { SUPERSEDED_WHY="no issue it closes is known"; return 0; }
+
+  SUPERSEDED_MAIN=$(main_checks_green "$repo") || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    1) SUPERSEDED_WHY="main's required checks are not green" ;;
+    *) SUPERSEDED_WHY="main's checks could not be read" ;;
+  esac
+}
+
+# close_superseded_pr <number> <sha> <report updated_at> <ref> <carrier sha>
+# <report url> — close a PR whose fix main already carries; the branch stays.
+# The close is recorded first and once per head: a PR the owner reopens there is
+# theirs. A failed close puts the outcome back, so the next tick retries it.
+close_superseded_pr() {
+  local pr="$1" sha="$2" marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.superseded" carrier="$4"
+  [[ "$carrier" != "#"* ]] || carrier="$carrier ($5)"
+  if ! echo "$sha $3 closed $4" > "$marker"; then
+    log "$PROJECT: PR #$pr — could not record its close as superseded, not closing it"
+    return 0
+  fi
+  if ! gh pr close "$pr" --comment "Closing this PR as superseded: main already carries its fix, in $carrier. The review of ${sha:0:7} found it: $6
+
+Checked before closing: closed as completed: $SUPERSEDED_ISSUES; main's required checks pass at ${SUPERSEDED_MAIN:0:7}. The branch is kept: reopen this PR if it is still needed, and it will not be closed for this again at this head.
+
+<!-- lachesis:automated -->" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
+    echo "$sha $3 superseded $4" > "$marker" || true
+    log "$PROJECT: PR #$pr — could not close it as superseded (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
+    return 0
+  fi
+  log "$PROJECT: closed PR #$pr as superseded by $carrier: its review at ${sha:0:7} found the fix on main"
+}
+
+# settle_superseded_pr <number> <headRefName> <headRefOid> <body> — close the PR
+# when its review report at this head says main already carries its fix and
+# superseded_blocked finds nothing against it (#575). Otherwise do nothing: the
+# phases below treat it as any other PR. The report is read once per version,
+# and only for a PR that may be closed, so most ticks make no Claude call.
+settle_superseded_pr() {
+  local pr="$1" sha="$3" marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.superseded"
+  local report reviewed verdict url updated b64 seen_sha="" seen_updated="" outcome="" ref="" carrier rc=0
+  report=$(latest_review_report "$pr") || rc=$?
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 1 ] || log "$PROJECT: PR #$pr — could not read its comments for a review saying main already carries its fix, retrying next tick"
+    return 0
+  fi
+  IFS=$'\t' read -r reviewed verdict url updated b64 <<<"$report"
+  [ "$reviewed" = "$sha" ] && [ "$verdict" = not-ready ] || return 0
+  { read -r seen_sha seen_updated outcome ref < "$marker"; } 2>/dev/null || true
+  if [ "$seen_sha" != "$sha" ]; then outcome=""; fi
+  if [ "$outcome" = closed ]; then return 0; fi
+  if [ "$seen_updated" != "$updated" ]; then outcome=""; fi
+  if [ "$outcome" = other ]; then return 0; fi
+  # A live run may still fix the PR.
+  if under_live_review "$pr" "$sha" || archon_branch_active_run "$2" >/dev/null \
+     || pr_owned_by_live_run "$pr" "$2" "$4"; then
+    return 0
+  fi
+  if superseded_blocked "$pr" "$sha"; then
+    log "$PROJECT: PR #$pr — not checking whether main already carries its fix: $SUPERSEDED_WHY"
+    return 0
+  fi
+  if [ -z "$outcome" ]; then
+    if [ "$QUOTA_HELD" = 1 ]; then
+      log "$PROJECT: PR #$pr — its review may say main already carries its fix, not read: Claude rate limit in effect"
+      return 0
+    fi
+    if ! outcome=$(printf '%s' "$b64" | base64 -d | superseded_read); then
+      log "$PROJECT: PR #$pr — could not read whether its review says main already carries its fix, retrying next tick"
+      return 0
+    fi
+    read -r outcome ref <<<"$outcome"
+    echo "$sha $updated $outcome $ref" > "$marker" || true
+    log "$PROJECT: PR #$pr — its review at ${sha:0:7} reads as: $outcome $ref"
+    if [ "$outcome" != superseded ]; then return 0; fi
+    # The read can take minutes.
+    if superseded_blocked "$pr" "$sha"; then
+      log "$PROJECT: PR #$pr — not closing it as superseded by $ref: $SUPERSEDED_WHY"
+      return 0
+    fi
+  fi
+  if ! carrier=$(superseded_on_main "$PROJECT" "$ref"); then
+    log "$PROJECT: PR #$pr — not closing it as superseded: could not confirm that $ref is on main"
+    return 0
+  fi
+  close_superseded_pr "$pr" "$sha" "$updated" "$ref" "$carrier" "$url"
+}
+
 ENDED_RUNS_TAKEN=0
 for PROJECT in "${PROJECTS[@]}"; do
   REPO_DIR="$BASE_DIR/$PROJECT"
@@ -927,6 +1068,19 @@ for PROJECT in "${PROJECTS[@]}"; do
     done <<< "$ARCHON_PRS"
   fi
 
+  # --- Close factory PRs whose review found the fix already on main ---
+  # Before every phase that would spend an attempt on one (#575: #539 went
+  # through three and an escalation). pipeline-health-cron.sh closes any open
+  # escalation about a PR once it is closed.
+  if archon_runs_known; then
+    while IFS=$'\t' read -r PR HEAD HOLD SHA _ AUTHOR BODY; do
+      [ -n "$PR" ] || continue
+      trust_is_factory_pr "$AUTHOR" "$HEAD" || continue
+      pr_on_hold "$PR" "$HOLD" && continue
+      settle_superseded_pr "$PR" "$HEAD" "$SHA" "$BODY"
+    done <<< "$FACTORY_PRS"
+  fi
+
   # --- Retry runs that failed in the review stage, once CI is green ---
   # An archon-ship-block run whose only failure is its review stage (the
   # review model replied with prose instead of its JSON verdict, a review node
@@ -959,7 +1113,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       failed_run_released "$PR" "$RUN" && continue
       REPORT_RC=0
       REPORT=$(latest_review_report "$PR") || REPORT_RC=$?
-      IFS=$'\t' read -r REPORT_SHA REPORT_VERDICT REPORT_URL <<<"$REPORT"
+      IFS=$'\t' read -r REPORT_SHA REPORT_VERDICT REPORT_URL _ <<<"$REPORT"
       READY_AT_HEAD=0
       if [ "$REPORT_RC" = 0 ] && [ "$REPORT_SHA" = "$SHA" ] && [ "$REPORT_VERDICT" = ready ]; then
         READY_AT_HEAD=1
@@ -1311,12 +1465,12 @@ for PROJECT in "${PROJECTS[@]}"; do
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
       ACTIONABLE_NEED="a review correction"
-      ACTIONABLE_MARKER="corrected"
+      ACTIONABLE_MARKER=$(archon_correction_marker "$PROJECT" "$PR")
       ACTIONABLE_KEY="$SHA"
-      ACTIONABLE_RUN=(archon-assist "$(correction_prompt "$PR")")
+      ACTIONABLE_RUN=("$ARCHON_CORRECTION_WORKFLOW" "$(correction_prompt "$PR")")
     else
       ACTIONABLE_NEED="maintenance"
-      ACTIONABLE_MARKER="launched"
+      ACTIONABLE_MARKER="$MAINTENANCE_STATE_DIR/${PROJECT}-$PR.launched"
       ACTIONABLE_KEY="$SHA $STATE"
       ACTIONABLE_RUN=(archon-pr-maintenance "PR #$PR")
     fi
@@ -1333,12 +1487,11 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
-  if [ "$ACTIONABLE_MARKER" = corrected ] \
-    && [ "$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.corrected" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
+  if [ "$CORRECT" = 1 ] && [ "$(cat "$ACTIONABLE_MARKER" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
     echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
       > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"
   fi
-  echo "$ACTIONABLE_KEY" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.${ACTIONABLE_MARKER}"
+  echo "$ACTIONABLE_KEY" > "$ACTIONABLE_MARKER"
   archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[1]}" &
 
 done

@@ -26,7 +26,8 @@ Run by lachesis-report.sh every 15 minutes, as asiri:
    launch in the run ledger (lib/quota-pause.sh quota_record_launch), or
    LACHESIS_RUN_ACCOUNT when the ledger names none. A run whose
    previous run on the same issue and workflow failed is also reported as a retry
-   with report_run_outcome. Runs naming no number, or in a repository Lachesis
+   with report_run_outcome (a failed triage is reported as one at once, so a
+   failed trial is on record before its retry is routed). Runs naming no number, or in a repository Lachesis
    does not track, are skipped.
 
 Lachesis is called over MCP (streamable HTTP) with a factory token
@@ -82,8 +83,8 @@ KINDS = {
     "archon-ship-block": "implementation",
     "archon-pr-maintenance": "implementation",
     "archon-triage-issue": "triage",
-    "archon-review": "audit",
-    "archon-smart-pr-review": "audit",
+    "archon-review": "review",
+    "archon-smart-pr-review": "review",
     "archon-security-audit": "audit",
     "archon-test-audit": "audit",
     "archon-clean-code-audit": "audit",
@@ -542,16 +543,21 @@ def plan_usage(
         if report is None:
             continue
         key = f"{report['repo']}#{report['issue']}:{run['workflow_name']}"
+        retry = {
+            "repo": report["repo"],
+            "issue": report["issue"],
+            "kind": report["kind"],
+            "outcome": "retry",
+        }
         if failed.get(key):
-            retry = {
-                "repo": report["repo"],
-                "issue": report["issue"],
-                "kind": report["kind"],
-                "outcome": "retry",
-            }
             calls.append(("report_run_outcome", retry))
         calls.append(("report_usage", report))
         failed[key] = run["status"] == "failed"
+        # A triage may be a trial, which Lachesis gives to a trusted model only
+        # once the failure is recorded: say so now, before the retry is routed.
+        if failed[key] and report["kind"] == "triage":
+            calls.append(("report_run_outcome", retry))
+            failed[key] = False
     return calls, failed, since
 
 
