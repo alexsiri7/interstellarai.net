@@ -28,7 +28,7 @@
 [ -n "${_ARCHON_RUN_AS_SH:-}" ] && return 0
 _ARCHON_RUN_AS_SH=1
 
-# shellcheck source=lib/project-repo.sh
+# shellcheck source=project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 ARCHON_RUN_AS_FILE="${ARCHON_RUN_AS_FILE:-$HOME/.config/archon-cron/run-as}"
