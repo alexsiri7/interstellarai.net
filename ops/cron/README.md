@@ -16,7 +16,7 @@ Secrets are **never** committed here. The store of record is **Doppler** (#175).
 
 **The rule:** no agent or script prints, logs, pastes or commits a secret value: not in a chat, a log, an issue, a PR or a commit. Values move only over stdin or through 0600 files. Scripts name the keys they need; the reasons they log never carry a value.
 
-**How the factory reads them.** Every script here reads Doppler project `factory`, config `prd`, through `lib/secrets.sh`, at the point of use and by name only: `secrets_load NAME...` puts the named keys into unexported shell variables with one Doppler call, and `secret_get NAME` prints one value for the single-key readers (`lib/trust.sh`, `lib/lachesis.sh`, `ops-self-update.sh`). The whole store never lands in a script's environment, so the archon runs these scripts start inherit nothing (`lachesis-report.sh` exports its two keys to its own Python child, and `story-sync.sh` its three R2 keys to its own, nothing else). Doppler is called as `doppler secrets download --no-file --format json` with a **read-only service token**:
+**How the factory reads them.** Every script here reads Doppler project `factory`, config `prd`, through `lib/secrets.sh`, at the point of use and by name only: `secrets_load NAME...` puts the named keys into unexported shell variables with one Doppler call, and `secret_get NAME` prints one value for the single-key readers (`lib/trust.sh`, `lib/lachesis.sh`, `ops-self-update.sh`). The whole store never lands in a script's environment, so the archon runs these scripts start inherit nothing (`lachesis-report.sh` exports its two keys to its own Python child, `google-setup.sh` its `NTFY_TOPIC` to its own, and `story-sync.sh` its three R2 keys to its own, nothing else). Doppler is called as `doppler secrets download --no-file --format json` with a **read-only service token**:
 
 ```
 $ARCHON_CRON_DOPPLER_TOKEN   (default: ~/.config/archon-cron/doppler.token, asiri, chmod 600)
@@ -38,6 +38,8 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 - `NTFY_TOPIC` — private ntfy.sh topic for notifications. No fallback default; scripts fail loud if missing, except `lachesis-report.sh`, which sends one escalation per account per stale-fuel episode (no current reading within 2h, even after a probe), naming why the probe failed or did not run. Without the topic, or while ntfy.sh is unreachable, it still reports, only logs `cannot escalate: …` and retries every tick.
 - `CLAUDE_ACCOUNTS` — optional override of the colon-separated Claude config dirs `lib/claude-auth.sh` defaults to (read by `sweep-audits.sh` and `pipeline-health-cron.sh`).
 - `CLOUDFLARE_DNS_API_TOKEN`, `SENTRY_AUTH_TOKEN` — stored, but read by no script here.
+
+**Write tokens for `google-setup.sh`.** The one job that writes to Doppler uses a separate read/write service token per product repository, `~/.config/archon-cron/google-setup/<repo>.token` (asiri, 0600), each limited to that repository's own Doppler project, config `prd`. The owner creates one with `google-setup.sh --connect-doppler <repo>`. See "Google Cloud setup".
 
 **Adding a secret.** From the author's logged-in CLI (the service token is read-only), with the value on stdin from its source and never typed on a command line, e.g. `openssl rand -hex 32 | doppler secrets set NAME --project factory --config prd`. Then add the name to the `secrets_load` call of the script that needs it.
 
@@ -468,6 +470,7 @@ everything, one section.
 | `pr-review-cron.sh` | every 5 min | fires `archon-review` on open non-draft PRs, once per head |
 | `pipeline-health-cron.sh` | every 30 min | main-CI, factory and host health checks; files issues and ntfys |
 | `story-sync.sh` | 06:30 daily | brings story changes from Annie into the game repos |
+| `google-setup.sh` | hourly (at :40); `--connect-doppler` by the owner | sets up Google Cloud for the projects that declare it |
 | `sweep-audits.sh` | 02:00 daily | runs the codebase audits Lachesis plans |
 | `system-maintenance.sh` | 04:00 Sundays | host upkeep: packages, snaps, journal, disk health |
 | `archon-update.sh` | 03:00 Sundays; every 10 min while deferred | merges and proves the newest upstream Archon release, then swaps onto it |
@@ -501,6 +504,7 @@ everything, one section.
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
+| `lib/google_setup.py` | run by `google-setup.sh` | checks a project's Google declaration, creates what it asks for, lists the owner's steps |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
 | `archon-projects.txt` | data | canonical list of managed project slugs under `alexsiri7/` |
 | `ops-self-update.sh` | every 10 min | keeps this checkout on origin/main |
@@ -987,6 +991,15 @@ never gets two issues. An annotation whose issue could not be filed (or whose se
 failed) stays open in Annie and is retried next run, with one ntfy. These are bridge
 issues (`annie-annotation`, see the trust model): screened before the factory works them
 
+### `google-setup.sh`
+
+runs `lib/google_setup.py` over every project in `archon-projects.txt`, with the owner's
+`gcloud` login, under a `flock`. `--dry-run` reads everything, prints what it would do and
+changes nothing. `--connect-doppler <repo>` is run by the owner, once per project, from a
+session where the Doppler CLI is logged in: it creates the Doppler project when there is
+none and stores a write token for its `prd` config without printing it; a token that still
+works is kept. See "Google Cloud setup"
+
 ### `sweep-audits.sh`
 
 the codebase audits Lachesis plans (#161): up to `SWEEP_MAX_AUDITS` (default 3) per
@@ -1284,6 +1297,15 @@ not CLEAN, only when they are green
 through the read-only service token, `secrets.env` as the fallback, nothing exported
 (see "Secrets")
 
+### `lib/google_setup.py`
+
+`parse_declaration` checks a repository's `.archon/google.json`, which is untrusted, and
+refuses it whole on any violation. The rest reads what the Google project has, creates
+what is missing, stores the generated keys in Doppler, and keeps the repository's
+"Google setup: steps for the owner" issue current. Exits 1 when any repository failed or
+was refused; the others still run. State per repository is in
+`~/.local/state/archon-cron/google-setup/<repo>.json`. See "Google Cloud setup"
+
 ### `lib/pg-backup.sh`
 
 the project list (`PG_BACKUP_PROJECTS`) and its URL variables (`pg_backup_url_vars`),
@@ -1364,6 +1386,37 @@ ends every run by telling the owner what is next for `ops-approve.sh` (see "Held
 `lib/owner-paths.sh` (sourced by `held-pr-review.sh`, `ops-pr-review.sh`): the paths a
 change to which takes the access review. `lib/access-review.sh` (sourced by the same two):
 that review.
+
+## Google Cloud setup
+
+A project that needs Google Cloud says so in `.archon/google.json` on its default branch. `google-setup.sh` reads it every hour, does what it can with the owner's `gcloud` login, and files one issue in that repository, `Google setup: steps for the owner` (`human-needed`), with the rest. The issue is edited as steps are finished and closes when none remain. A project's request goes out on the first tick after it is in `archon-projects.txt` and its declaration is on the default branch.
+
+```json
+{
+  "version": 1,
+  "audience": "personal",
+  "apis": ["health.googleapis.com", "calendar-json.googleapis.com"],
+  "service_accounts": [{"name": "sync", "roles": [], "key": "GOOGLE_SYNC_KEY"}],
+  "api_keys": [{"name": "web", "apis": ["calendar-json.googleapis.com"], "secret": "GOOGLE_WEB_API_KEY"}],
+  "oauth": {
+    "origins": ["https://gut.example.net"],
+    "redirect_uris": ["https://gut.example.net/auth/google/callback"],
+    "scopes": ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"]
+  }
+}
+```
+
+- `version` (1) and `audience` are required. `personal` apps share one Google project and one consent screen; a `public` app gets its own.
+- `apis` and `roles` take only what `ALLOWED_APIS` and `ALLOWED_ROLES` in `lib/google_setup.py` list. To add one, open a PR here; the owner approves it. A role in the shared project reaches every personal app, so only roles that open no data belong there.
+- `name` is up to 11 lower-case letters and digits. `key` and `secret` are Doppler names starting with `GOOGLE_`; the value lands in the Doppler project named after the repository, config `prd`. A service account without `key` gets none.
+- `oauth` creates nothing: Google has no API for a web OAuth client or an external consent screen, so its values go into the owner's steps, which count as done once `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are in Doppler. A later change to `oauth` is therefore not noticed: ask the owner for it.
+- Any violation refuses the whole file: nothing is done, and one ntfy per version of the file names the field and the rule.
+
+**Which Google project.** The job finds projects by label only: `factory-shared=yes` for the shared one, `factory-repo=<repo>` (with `.` as `_`) for an app's own. It creates one when there is no match and stops when there are two. To use an existing project, the owner adds the label: `gcloud alpha projects update <id> --update-labels=factory-repo=<repo>`.
+
+**What it never does.** It deletes nothing, overwrites no Doppler name, and touches no billing. In a project with a billing account it changes nothing at all and lists the work for the owner, so nothing here can cost money without the owner. Removing something from the declaration removes nothing at Google; the log says it is no longer declared. Secret values pass only through pipes, never a log, an issue or a command line. Archon runs get neither the login nor the write tokens.
+
+**When something is stuck.** A failure is retried every hour and ntfyed once until it changes or clears. A service account key can be read only when it is created, so one that did not reach Doppler becomes an owner step to delete it. If a write token was revoked, run `--connect-doppler` again.
 
 ## Morning pass
 
