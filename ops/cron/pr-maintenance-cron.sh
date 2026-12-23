@@ -891,8 +891,9 @@ pr_checks_green() {
 # blocks. Sets SUPERSEDED_ISSUES and SUPERSEDED_MAIN for the close comment, so
 # never call it in a subshell.
 superseded_blocked() {
-  local pr="$1" repo="alexsiri7/$PROJECT" view fields state base author head oid cross created held
+  local pr="$1" repo view fields state base author head oid cross created held
   local refs body launched n issue rc=0
+  repo=$(project_repo "$PROJECT")
   SUPERSEDED_WHY="it could not be read" SUPERSEDED_ISSUES="" SUPERSEDED_MAIN=""
   view=$(gh pr view "$pr" --json state,author,headRefName,headRefOid,baseRefName,isCrossRepository,labels,body,createdAt,closingIssuesReferences 2>/dev/null) || return 0
   fields=$(printf '%s' "$view" | jq -er --arg hold "$HOLD_LABEL" --arg held "$TRUST_HELD_LABEL" '

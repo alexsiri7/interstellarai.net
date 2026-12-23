@@ -63,7 +63,8 @@ superseded_read() (
 # (#N or a SHA) stands for when main contains it. Exit 1 when that cannot be
 # confirmed.
 superseded_on_main() {
-  local repo="alexsiri7/$1" view oid status
+  local repo view oid status
+  repo=$(project_repo "$1")
   if [[ "$2" == "#"* ]]; then
     view=$(gh pr view "${2#\#}" --repo "$repo" --json state,baseRefName,mergeCommit 2>/dev/null) || return 1
     oid=$(printf '%s' "$view" | jq -r '
