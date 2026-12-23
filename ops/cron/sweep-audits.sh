@@ -5,8 +5,9 @@
 # capability, model, already checked against its pace and budget), runs the
 # archon workflow for that kind in the repo's clone, and reports the run with
 # report_audit_run: outcome (clean, findings when it filed an issue or opened
-# a PR, failed), the issues it filed and its tokens. A failed run is reported
-# too, so Lachesis keeps it due. Nothing offered: nothing runs.
+# a PR, failed), the issues it filed, its tokens and the model that ran it. A
+# failed run is reported too, so Lachesis keeps it due. Nothing offered: nothing
+# runs.
 #
 # Up to SWEEP_MAX_AUDITS (default 3) audits run per night, one after another,
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
@@ -333,7 +334,7 @@ sweep_once() {
   # run whose findings GitHub would not show is reported failed, so Lachesis
   # keeps it due instead of recording it clean.
   report_audit() {
-    local issues="[]" prs=0 tokens args
+    local issues="[]" prs=0 usage args
     outcome=failed issue_list=""
     if [ "$1" = ok ]; then
       if read_findings "$(date -u -d "@$since_epoch" +%FT%TZ)"; then
@@ -346,17 +347,17 @@ sweep_once() {
         notify "Sweep unread: $repo_name" "$sweep_name ran, but GitHub would not show what it filed; reported failed so Lachesis keeps it due" default warning
       fi
     fi
-    tokens=$(python3 -B "$SCRIPT_DIR/lib/archon_run_tokens.py" "$workflow" "$repo" \
-      "$(date -u -d "@$since_epoch" '+%F %T')") || log "the run's tokens could not be read — reporting 0"
-    jq -e 'has("tokens_in")' <<<"$tokens" >/dev/null 2>&1 || tokens='{"tokens_in":0,"tokens_out":0}'
+    usage=$(python3 -B "$SCRIPT_DIR/lib/archon_run_tokens.py" "$workflow" "$repo" \
+      "$(date -u -d "@$since_epoch" '+%F %T')") || log "the run's tokens could not be read — reporting 0 and the offered model"
+    jq -e 'has("tokens_in")' <<<"$usage" >/dev/null 2>&1 || usage='{"tokens_in":0,"tokens_out":0}'
     args=$(jq -nc --arg repo "$repo" --arg kind "$kind" --arg outcome "$outcome" \
-      --arg at "$(date -u -Iseconds)" --arg model "$model" --arg cap "$capability" \
-      --argjson issues "$issues" --argjson t "$tokens" \
-      '{repo: $repo, kind: $kind, outcome: $outcome, finished_at: $at, model: $model,
-        issues: $issues, tokens_in: $t.tokens_in, tokens_out: $t.tokens_out}
+      --arg at "$(date -u -Iseconds)" --arg offered "$model" --arg cap "$capability" \
+      --argjson issues "$issues" --argjson u "$usage" \
+      '{repo: $repo, kind: $kind, outcome: $outcome, finished_at: $at, model: ($u.model // $offered),
+        issues: $issues, tokens_in: $u.tokens_in, tokens_out: $u.tokens_out}
        + (if $cap == "" then {} else {capability: $cap} end)')
     if lachesis_call report_audit_run "$args" >/dev/null; then
-      log "reported: outcome=$outcome issues=${issue_list:-none} tokens=$(jq -r '"\(.tokens_in) in / \(.tokens_out) out"' <<<"$tokens")"
+      log "reported: outcome=$outcome issues=${issue_list:-none} $(jq -r '"model=\(.model) tokens=\(.tokens_in) in / \(.tokens_out) out"' <<<"$args")"
     else
       log "report_audit_run failed for $sweep_name on $repo_name"
       notify "Sweep not reported: $repo_name" "$sweep_name ($outcome) could not be reported to Lachesis; Lachesis keeps it due and will offer it again" default warning

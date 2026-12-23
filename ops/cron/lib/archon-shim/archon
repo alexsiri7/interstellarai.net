@@ -44,12 +44,13 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         source "$shim_lib/lachesis.sh" 2>/dev/null || true
         QUOTA_RUN_KIND=$(lachesis_kind_for "${3:-}" 2>/dev/null || echo implementation)
         export QUOTA_RUN_KIND
+        run_message=$(quota_run_message "${@:4}")
         # A triage run is 1 point of work on the issue its message names, in the
         # project the launcher stands in. Without a size Lachesis offers no
         # trial, so no new model would ever earn trust.
         QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE=""
         if [ "$QUOTA_RUN_KIND" = triage ]; then
-            if [[ "${4:-}" =~ \#([0-9]+) ]]; then
+            if [[ "$run_message" =~ \#([0-9]+) ]]; then
                 QUOTA_RUN_SIZE=1 QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
             fi
         fi
@@ -65,7 +66,7 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         # Not held and not routed: no output, the factory runs it. Held and
         # main took it, or routed: its one log line.
         [ -n "$held" ] && echo "$held" >&2
-        quota_record_launch "$QUOTA_ACCOUNT" "${3:-}" "${4:-}"
+        quota_record_launch "$QUOTA_ACCOUNT" "${3:-}" "$run_message"
         # An Antigravity route's tier flags, right after the workflow name.
         [ "${#QUOTA_MODEL_ARGS[@]}" -eq 0 ] || set -- "$1" "$2" "$3" "${QUOTA_MODEL_ARGS[@]}" "${@:4}"
         [ "$QUOTA_ACCOUNT" = factory ] || set -- --account "$QUOTA_ACCOUNT" "$@"

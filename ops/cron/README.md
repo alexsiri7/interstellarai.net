@@ -488,7 +488,7 @@ everything, one section.
 | `lib/releases.sh` | sourced by `daily-release-cron.sh`, `pipeline-health-cron.sh`, `ops/bin/pipeline-status` | which projects the daily release covers and how |
 | `lib/claude-auth.sh` | sourced by `sweep-audits.sh`, `pipeline-health-cron.sh` | checks a Claude account with a real request |
 | `lib/usage-limit.sh` | sourced by `lib/claude-auth.sh`, `lib/ship-breaker.sh`, `lib/quota-pause.sh` | the Claude usage-limit wording, declared once for every reader to match |
-| `lib/archon_run_tokens.py` | run by `sweep-audits.sh` | the tokens of a workflow's last finished run |
+| `lib/archon_run_tokens.py` | run by `sweep-audits.sh` | the tokens and model of a workflow's last finished run |
 | `lib/gh-factory.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `sweep-audits.sh`, `ops/bin/pipeline-status` | can the factory's GitHub identity open PRs? |
 | `lib/heartbeat.sh` | sourced by `issue-pickup-cron.sh`, `pipeline-health-cron.sh`, `morning-pass.sh` | notices a cron that stopped ticking |
 | `lib/human-labels.sh` | sourced by `issue-pickup-cron.sh`, `morning-pass.sh`, `sweep-audits.sh`, `screen-bridge-issues.sh` and three libs | the human-intent labels |
@@ -1095,7 +1095,8 @@ the label its workflow files findings with: `security`, `requirements-gap`,
 `clean-code`, or — for the requirements kind's grouped undocumented-behaviour issue —
 `enhancement` (matched by title, not label)) or `failed` (the workflow failed, or
 GitHub would not show what it filed, with an ntfy), the issues it filed, its tokens
-from archon.db (`lib/archon_run_tokens.py`), the model and capability Lachesis named;
+and the model that used the most of them from archon.db (`lib/archon_run_tokens.py`; the
+model Lachesis named when none is recorded), and the capability Lachesis named;
 a failed run is reported too, so Lachesis keeps it due, and a report Lachesis refuses
 gets an ntfy. An audit whose workflow fails at the same node (the first
 `[<node>] Failed:` in its log; a
@@ -1245,8 +1246,10 @@ reader at once
 ### `lib/archon_run_tokens.py`
 
 `<workflow> <repo> <since>`: the input/output tokens of the last finished run of that
-workflow in that repo started since `<since>`, summed from archon.db (`ARCHON_DB`) as
-`lib/lachesis_report.py` sums every run; zeros and exit 1 when there is none
+workflow in that repo started since `<since>`, and the resolved model that used the most
+of them, taken from archon.db (`ARCHON_DB`) as `lib/lachesis_report.py` summarises every
+run; the model is null when no node recorded one; zeros, a null model and exit 1 when
+there is no such run
 
 ### `lib/gh-factory.sh`
 
