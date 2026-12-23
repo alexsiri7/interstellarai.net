@@ -16,8 +16,9 @@
 # on any account (it has to reach the owner's personal repos until they move
 # to the organisation), so an installation someone else adds is ignored.
 #
-# Exits 1 when no token can be had as things are configured, and with curl's
-# status when a request to GitHub failed.
+# Exits 1 when no token can be had as things are configured, which includes
+# GitHub refusing a request (a 4xx that is not a rate limit: a revoked key, a
+# suspended installation), and with curl's status when GitHub gave no verdict.
 #
 # Env overrides (tests): FACTORY_APP_DIR, FACTORY_APP_CACHE, GITHUB_API,
 # FACTORY_APP_NOW (epoch seconds).
@@ -50,11 +51,31 @@ jwt() {
     printf '%s.%s\n' "$unsigned" "$sig"
 }
 
+# refused <headers file> <body> — whether GitHub said no, not "not now".
+refused() {
+    local status
+    status=$(sed -nE 's#^HTTP/[0-9.]+ ([0-9]{3}).*#\1#p' "$1" | tail -n 1)
+    case "$status" in
+        429) return 1 ;;
+        403) ! { grep -qiE '^retry-after:|^x-ratelimit-remaining: *0[^0-9]*$' "$1" || grep -qi 'rate limit' <<<"$2"; } ;;
+        4??) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 api() { # api METHOD PATH  (JWT auth)
-    curl -fsS -X "$1" "$API$2" \
+    local headers body rc=0
+    headers=$(mktemp) || return 75
+    body=$(curl -sS --fail-with-body -D "$headers" -X "$1" "$API$2" \
         -H "Authorization: Bearer $JWT" \
         -H "Accept: application/vnd.github+json" \
-        -H "X-GitHub-Api-Version: 2022-11-28"
+        -H "X-GitHub-Api-Version: 2022-11-28") || rc=$?
+    if [ "$rc" != 0 ] && refused "$headers" "$body"; then
+        echo "factory-gh-token: GitHub refused $1 $2" >&2; rc=1
+    fi
+    rm -f "$headers"
+    [ "$rc" = 0 ] || return "$rc"
+    printf '%s\n' "$body"
 }
 
 mode=token owner="${FACTORY_APP_OWNER:-}"

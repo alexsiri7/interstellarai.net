@@ -682,7 +682,7 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 # as stuck (e.g. previous run died from rate-limit or crash) and re-queue.
 # Uses the issue events API to find when the in-progress label was last added.
 # The repo is the one the owner's clone's origin names, falling back to
-# alexsiri7/<project>: gh's label filter is a search, and search at a moved
+# the owner the project list names: gh's label filter is a search, and search at a moved
 # repo's old owner lists nothing (filmduel#984 stuck in-progress, #424).
 unstick_stale() {
   local project="$1"

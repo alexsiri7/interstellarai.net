@@ -28,10 +28,18 @@ host_projects_file() {
   printf '%s\n' "${ARCHON_PROJECTS_FILE:-$HOME/.config/archon-cron/projects}"
 }
 
-# projects_file — the list to read now.
+# onboard_state_dir — where onboard-projects.sh keeps its state.
+onboard_state_dir() {
+  printf '%s\n' "${ONBOARD_STATE_DIR:-$HOME/.local/state/archon-cron/onboard}"
+}
+
+# projects_file — the list to read now. A host list onboard-projects.sh has
+# seen and that is gone is still the answer, so the crons stop instead of
+# running the seed without the owner's pauses.
 projects_file() {
   if [ -n "${ARCHON_PROJECTS_FILE:-}" ] \
-      || { [ -z "${BATS_TEST_FILENAME:-}" ] && [ -f "$(host_projects_file)" ]; }; then
+      || { [ -z "${BATS_TEST_FILENAME:-}" ] \
+           && { [ -f "$(host_projects_file)" ] || [ -e "$(onboard_state_dir)/list-seen" ]; }; }; then
     host_projects_file
   else
     printf '%s\n' "$_PROJECTS_SEED"

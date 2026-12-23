@@ -41,11 +41,6 @@ has_checkout() {
     [ -d "$1/.git" ]
 }
 
-# onboard_state_dir — where onboard-projects.sh keeps its state.
-onboard_state_dir() {
-    printf '%s\n' "${ONBOARD_STATE_DIR:-$HOME/.local/state/archon-cron/onboard}"
-}
-
 # project_setup_marker <project> — present while onboard-projects.sh is setting
 # the project up.
 project_setup_marker() {

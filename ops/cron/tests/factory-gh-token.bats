@@ -23,7 +23,13 @@ setup() {
     cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$ARGV"
-url="" fails="${STUB_FAILS:-}"
+url="" fails="${STUB_FAILS:-}" headers="" prev=""
+for a in "$@"; do [ "$prev" != -D ] || headers="$a"; prev="$a"; done
+if [ -n "${STUB_STATUS:-}" ]; then   # GitHub answers with this status
+    printf 'HTTP/2 %s \r\n%s\r\n' "$STUB_STATUS" "${STUB_HEADER:-x-ratelimit-remaining: 4999}" > "$headers"
+    printf '%s' "${STUB_BODY:-}"
+    exit 22
+fi
 for a in "$@"; do [[ "$a" == http*://* ]] && url="$a"; done
 [ -z "$fails" ] || [[ "$url" != *"$fails" ]] || exit 22
 case "$url" in
@@ -123,4 +129,22 @@ app_env() {  # app_env <space-separated FACTORY_APP_OWNERS>
         STUB_FAILS="$path" run "$SCRIPT" --owner good-login
         [ "$status" -eq 22 ]
     done
+}
+
+@test "a request GitHub refuses exits like a missing installation; a rate limit or its own error does not" {
+    app_env "good-login"
+    for status in 401 403 404 422; do
+        STUB_STATUS="$status" run "$SCRIPT" --owner good-login
+        [ "$status" -eq 1 ] || { echo "not a refusal: $output"; return 1; }
+    done
+    STUB_STATUS=429 run "$SCRIPT" --owner good-login
+    [ "$status" -eq 22 ]
+    STUB_STATUS=502 run "$SCRIPT" --owner good-login
+    [ "$status" -eq 22 ]
+    STUB_STATUS=403 STUB_HEADER='x-ratelimit-remaining: 0' run "$SCRIPT" --owner good-login
+    [ "$status" -eq 22 ]
+    STUB_STATUS=403 STUB_HEADER='retry-after: 60' run "$SCRIPT" --owner good-login
+    [ "$status" -eq 22 ]
+    STUB_STATUS=403 STUB_BODY='{"message":"You have exceeded a secondary rate limit."}' run "$SCRIPT" --owner good-login
+    [ "$status" -eq 22 ]
 }

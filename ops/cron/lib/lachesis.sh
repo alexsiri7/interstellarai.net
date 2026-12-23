@@ -97,7 +97,7 @@ lachesis_call() {
 
 # lachesis_ask <project> <issue> <question> [context] [default] [wait_days]
 #   [option...] — record a question for the author blocking
-# alexsiri7/<project>#<issue> (ask_question, kind clarification): Lachesis
+# <owner>/<project>#<issue> (ask_question, kind clarification): Lachesis
 # posts it, with the context, as a comment on the issue and labels it
 # needs-author, so next_issue passes over the issue until the author answers.
 # A default (#237) is taken after wait_days (Lachesis's own default when
@@ -118,7 +118,7 @@ lachesis_ask() {
 }
 
 # lachesis_note <project> <issue> <text> [type] — record a note on
-# alexsiri7/<project>#<issue> (add_note): by default a decision the factory
+# <owner>/<project>#<issue> (add_note): by default a decision the factory
 # took without asking. True when recorded.
 lachesis_note() {
   local args
@@ -149,7 +149,7 @@ lachesis_handoff() {
 
 # lachesis_handoff_lines <project> <issue> — the first line of each of the
 # newest LACHESIS_HANDOFF_MAX (default 3) handoff notes the factory left on
-# alexsiri7/<project>#<issue> (list_notes, oldest first), one per line, with
+# <owner>/<project>#<issue> (list_notes, oldest first), one per line, with
 # every "#" deleted: issue-pickup puts them on archon's command line, where the
 # pgrep guards read the target as naming only its own "#N", one line per run.
 # The first line is the note's pointer (lachesis_handoff's callers keep it
@@ -196,7 +196,7 @@ lachesis_depend() {
 }
 
 # lachesis_wait_on <project> <issue> <question> <context> <owner/repo#N>... —
-# record a question blocking alexsiri7/<project>#<issue> that waits on issues in
+# record a question blocking <owner>/<project>#<issue> that waits on issues in
 # other repositories (ask_question waits_on): Lachesis labels the issue
 # needs-author and answers the question itself, releasing the issue, once every
 # one of them is closed. No default: it waits on the issues, not on a person.

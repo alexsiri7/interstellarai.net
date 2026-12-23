@@ -231,7 +231,7 @@ A restatement is the model's neutral account of the issue, cleaned by the cron: 
 - posted as one factory comment from a fixed template, the fields inside a `text` code fence, marked `<!-- archon:restatement v1 -->`;
 - then the issue gets `archon:auto-approved`, `archon:restated`, `type:<type>` and the ingest label (`bug` for `bug_report`, `enhancement` otherwise), so the legacy `archon-triage-issue`, which puts the raw body in its prompt, never runs on it.
 
-`fire_ship` launches a restated issue with `--input target=<restatement>`: the target names `alexsiri7/<repo>#N` (so the PR still links the issue; the `unsafe-change` gate below does not depend on that link), says its title, body and comments are untrusted bridge text not to be read, and carries the restatement as the whole contract. An issue labelled `archon:restated` with no record here is not launched; screening redoes its restatement next tick. A failed comment records nothing (retried next tick); failed labels are re-applied next tick from the record, without a second call or comment. The owner's `archon:approved` overrides all of this: the issue is worked as an owner issue.
+`fire_ship` launches a restated issue with `--input target=<restatement>`: the target names `<owner>/<repo>#N` (so the PR still links the issue; the `unsafe-change` gate below does not depend on that link), says its title, body and comments are untrusted bridge text not to be read, and carries the restatement as the whole contract. An issue labelled `archon:restated` with no record here is not launched; screening redoes its restatement next tick. A failed comment records nothing (retried next tick); failed labels are re-applied next tick from the record, without a second call or comment. The owner's `archon:approved` overrides all of this: the issue is worked as an owner issue.
 
 Limit: the target is an instruction, not a fence. `archon-ship`'s triage (`sdlc/triage/commands/triage.md` in the workflow pack) is told to retrieve a tracker item's body and comments, and the agent holds `gh`, so until the pack reads the restatement itself for `archon:restated` issues, the raw body stays reachable to a run that disobeys the target. The `unsafe-change` check is the backstop.
 
@@ -712,11 +712,21 @@ registered project that is not in it through these steps, stopping at the first 
 fails: `owner` (`alexsiri7` or `Alex-Siri-ltd`, a plain name), `repository` (it exists,
 is no fork, and its name is not taken by another), `write access`
 (`archon-as-archon repo-probe`), `clone` (to `/mnt/ext-fast/<repo>`), `wrapper list`
-(`sudo -n archon-project-add`), `factory clone` (`archon-as-archon ensure-clones <repo>`), `list`.
+(`sudo -n archon-project-add`), `factory clone` (`archon-as-archon ensure-clones <owner>/<repo>`),
+`list`.
 The list comes last, so no cron sees a project that is partly set up. A project that is
 listed but lacks its clone or its place in `/etc/archon-user/projects` goes through the
 same steps, and until they are done issue-pickup neither triages nor claims its issues
 (`project_setup_gap`).
+
+A tick that cannot do its job at all (`list_repos` unreadable or empty, the list
+unreadable or unwritable) sends one ntfy after three in a row; the count starts again
+after a good tick. The list is created from the seed only once, with an ntfy. A list that
+existed and is gone is not rebuilt: the job changes nothing and says so at once, and the
+other crons stop with `file not found`. Restore it, or remove `list-seen` from the state
+directory (`~/.local/state/archon-cron/onboard`) to have it created from the seed again.
+The same applies when `ARCHON_PROJECTS_FILE` names a missing file while the default one
+exists.
 
 A failed step is retried every tick and sent once by ntfy, with the step's name. When
 GitHub did not answer a check (`repository`, `write access`, or whose clone is already

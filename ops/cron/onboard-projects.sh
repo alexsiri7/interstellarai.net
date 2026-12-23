@@ -14,12 +14,19 @@
 # of the same name is a different one, unless GitHub says it was transferred.
 # Nothing is ever deleted.
 #
+# A tick that cannot do its job (list_repos unreadable, the list unreadable or
+# unwritable) is reported once after JOB_FAILURE_TICKS in a row. A list that
+# existed and is gone is never rebuilt from the seed: that would drop the
+# owner's pauses. It is reported at once.
+#
 # Only under ARCHON_RUN_AS=archon: in the other modes no wrapper list is in use.
 #
 # Usage: onboard-projects.sh [--dry-run]    # print what a tick would change
 #
 # State in $ONBOARD_STATE_DIR (default ~/.local/state/archon-cron/onboard):
 #   setup-<name>   the steps are under way (project_setup_gap holds pickup)
+#   list-seen      the list has existed; while it is there a missing list stops
+#   job-<step>     how many ticks in a row could not do their job at <step>
 #   failed-<key>   the failures already reported, one "<1|2> <step>" per line
 #   outbox/        ntfys not delivered yet: title on line 1, then the message;
 #                  a failure's is failed-<key>:<1|2>-<step>
@@ -73,7 +80,9 @@ if [ "$DRY_RUN" = 1 ]; then
   LIST="$SANDBOX/projects" ONBOARD_STATE_DIR="$SANDBOX/state"
 fi
 export ARCHON_PROJECTS_FILE="$LIST"
-(umask 077; mkdir -p "$ONBOARD_STATE_DIR/outbox" "$(dirname "$LIST")") || exit 1
+(umask 077; mkdir -p "$ONBOARD_STATE_DIR/outbox") || exit 1
+# A failure here shows when the list is written, where it is reported.
+(umask 077; mkdir -p "$(dirname "$LIST")") || true
 
 if [ "$DRY_RUN" = 0 ]; then
   exec 9>"$ONBOARD_STATE_DIR/lock"
@@ -102,6 +111,24 @@ flush_outbox() {
   done
 }
 
+# ------------------------------------------------------------- the job itself
+JOB_FAILURE_TICKS=3
+
+# job_failed <step> <why> [ticks] — the tick could not do its job. Sent once,
+# when it has failed this way <ticks> ticks in a row.
+job_failed() {
+  local count="$ONBOARD_STATE_DIR/job-${1// /-}" n=0
+  log "$2"
+  [ ! -f "$count" ] || read -r n < "$count"
+  n=$((n + 1))
+  echo "$n" > "$count"
+  [ "$n" -eq "${3:-$JOB_FAILURE_TICKS}" ] || return 0
+  queue_ntfy "job-${1// /-}" "Project onboarding is failing" \
+    "onboard-projects.sh failed at step '$1': $2. Until this is fixed no project is started or paused. It is retried every 15 minutes and not reported again."
+}
+
+job_recovered() { rm -f "$ONBOARD_STATE_DIR"/job-* "$ONBOARD_STATE_DIR"/outbox/job-*; }
+
 # ---------------------------------------------------------------------- list
 # replace_list <text> — becomes the list, in one move. Never an empty one: a
 # list that lost its lines would make every paused project look new.
@@ -115,8 +142,12 @@ replace_list() {
 
 # set_state <name> <state> [owner/repo] — the state of the project's line, and
 # the repository when given; its comment is kept. A new line when it has none.
+# The owner may have edited the list since the tick read it, so it is read
+# again: 3, and nothing written, when the project is stopped by their word.
 set_state() {
-  local add="${3:-}" text
+  local add="${3:-}" text now
+  now=$(project_entries "$LIST" 2>/dev/null | awk -v n="${1,,}" 'tolower($1) == n { print $3 }')
+  case "$now" in paused|cancelled|invalid) return 3 ;; esac
   text=$(awk -v key="${1,,}" -v state="$2" -v add="${add#alexsiri7/}" '
     {
       i = index($0, "#"); body = i ? substr($0, 1, i - 1) : $0; comment = i ? "  " substr($0, i) : ""
@@ -139,8 +170,12 @@ seed_list() {
       grep -vE '^[[:space:]]*(#|$)' "$_PROJECTS_SEED"
     )" || return 1
     log "created $OWNER_LIST from $(basename "$_PROJECTS_SEED")"
+    queue_ntfy list-created "Project list created" \
+      "onboard-projects.sh found no $OWNER_LIST and created it from $(basename "$_PROJECTS_SEED"): the projects the seed has as active run. If you had a list elsewhere, or had stopped other projects, set them to paused in that file."
     return 0
   fi
+  # An unreadable list would look empty, and be rewritten without its lines.
+  [ -r "$LIST" ] || return 1
   missing=$({ project_entries "$LIST" 2>/dev/null | sed 's/^/list /'; project_entries "$_PROJECTS_SEED" | sed 's/^/seed /'; } \
     | awk '$1 == "list" { listed[tolower($2)] = 1; next }
            !(tolower($2) in listed) { sub(/^alexsiri7\//, "", $3); print $3, ($4 == "active" ? "paused" : $4) }')
@@ -245,7 +280,8 @@ set_up() {
 
   if [ "$DRY_RUN" = 1 ]; then
     log "would start $full: $(project_setup_gap "$name"); clone, wrapper list, factory clone, list"
-    set_state "$name" active "$full"
+    set_state "$name" active "$full"; rc=$?
+    [ "$rc" = 3 ] || return "$rc"
     return 0
   fi
   STEP="clone"
@@ -262,16 +298,23 @@ set_up() {
   fi
   STEP="factory clone"
   # Its stdout only says which clone failed; the reason is on stderr.
-  if ! out=$(runas_wrapper ensure-clones "$name" 2>&1 >/dev/null); then
+  # With the owner the probe measured: the wrapper's list holds only the name.
+  if ! out=$(runas_wrapper ensure-clones "$repo" 2>&1 >/dev/null); then
     log "$full: ensure-clones: $out"
     WHY=$(last_line "$out"); return 1
   fi
   STEP="list"
   queue_ntfy "started-${name,,}" "Project started: $name" \
     "$full is registered in Lachesis, was let through the factory's wrapper and has started in the factory: issues, reviews, audits and daily releases. To stop it, set $name to paused or cancelled in $OWNER_LIST."
-  if ! set_state "$name" active "$full"; then
+  set_state "$name" active "$full"; rc=$?
+  if [ "$rc" != 0 ]; then
     rm -f "$ONBOARD_STATE_DIR/outbox/started-${name,,}"
-    WHY="cannot write $OWNER_LIST"; return 1
+    if [ "$rc" != 3 ]; then WHY="cannot write $OWNER_LIST"; return 1; fi
+    # Stopped while it was being set up: not started, and nothing has failed.
+    # A queued "access added" message still goes out.
+    rm -f "$(project_setup_marker "$name")"
+    log "$full: stopped in $OWNER_LIST while it was being set up — not started"
+    return 0
   fi
   rm -f "$(project_setup_marker "$name")" "$ONBOARD_STATE_DIR/outbox/added-${name,,}"
   log "$full: started"
@@ -312,13 +355,25 @@ report_failure() {
 }
 
 # ---------------------------------------------------------------------- tick
+# give_up <status> <step> <why> [ticks]
+give_up() { job_failed "$2" "$3" "${4:-}"; flush_outbox; exit "$1"; }
+
+SEEN="$ONBOARD_STATE_DIR/list-seen"
+if [ -e "$LIST" ]; then
+  : > "$SEEN"
+elif [ -e "$SEEN" ]; then
+  give_up 1 "list" "$OWNER_LIST is gone — nothing changed. Restore it, or remove $(onboard_state_dir)/list-seen to have it created from the seed again" 1
+elif [ "$(host_projects_file)" != "$HOME/.config/archon-cron/projects" ] && [ -e "$HOME/.config/archon-cron/projects" ]; then
+  give_up 1 "list" "ARCHON_PROJECTS_FILE names $OWNER_LIST, which does not exist, but $HOME/.config/archon-cron/projects does — nothing changed. Remove the assignment if the list was moved there" 1
+fi
+
 mapfile -t REGISTERED < <(lachesis_repos)
 if [ "${#REGISTERED[@]}" -eq 0 ]; then
-  log "Lachesis list_repos could not be read or is empty — nothing changed"
-  flush_outbox
-  exit 0
+  give_up 0 "list_repos" "Lachesis list_repos could not be read or is empty — nothing changed"
 fi
-if ! seed_list; then log "cannot write $OWNER_LIST"; exit 1; fi
+if ! seed_list; then give_up 1 "list" "cannot read or write $OWNER_LIST"; fi
+: > "$SEEN"
+UNWRITTEN=""
 
 registered_repo() {   # registered_repo <owner/repo>
   printf '%s\n' "${REGISTERED[@]}" | grep -ixF -- "$1" >/dev/null
@@ -341,12 +396,21 @@ while read -r name listed state; do
   if [ "$state" != active ] || registered_repo "$listed"; then continue; fi
   registered_as "$name" "$listed"
   case $? in
-    0) if set_state "$name" active "${NOW%%/*}/$name"; then log "$name: $listed is registered as $NOW now — list updated"
-       else log "$name: cannot write $OWNER_LIST"; fi
+    0) set_state "$name" active "${NOW%%/*}/$name"
+       case $? in
+         0) log "$name: $listed is registered as $NOW now — list updated" ;;
+         3) log "$name: stopped in $OWNER_LIST meanwhile — left as it is" ;;
+         *) UNWRITTEN="$name" ;;
+       esac
        continue ;;
     2) log "$name: cannot tell whether $listed is still registered, left as it is: $WHY"; continue ;;
   esac
-  if ! set_state "$name" "paused unregistered"; then log "$name: cannot write $OWNER_LIST"; continue; fi
+  set_state "$name" "paused unregistered"
+  case $? in
+    0) ;;
+    3) log "$name: stopped in $OWNER_LIST meanwhile — left as it is"; continue ;;
+    *) UNWRITTEN="$name"; continue ;;
+  esac
   log "$name: no longer registered in Lachesis — paused"
   queue_ntfy "unregistered-${name,,}" "Project paused: $name" \
     "$listed is not registered in Lachesis any more, so the factory stopped picking it up. Nothing was deleted; it starts again when it is registered again."
@@ -357,7 +421,7 @@ done < <(project_entries "$LIST")
 for full in "${REGISTERED[@]}"; do
   entries=$(project_entries "$LIST" 2>/dev/null)
   # Without the list a paused project cannot be told from a new one.
-  if [ -z "$entries" ]; then log "$OWNER_LIST cannot be read — stopping"; exit 1; fi
+  if [ -z "$entries" ]; then give_up 1 "list" "$OWNER_LIST cannot be read — stopping"; fi
   entry="${full##*/}" name="" listed="" state=""
   read -r name listed state < <(awk -v n="${entry,,}" 'tolower($1) == n' <<<"$entries")
   case "$state" in
@@ -384,6 +448,9 @@ for full in "${REGISTERED[@]}"; do
     report_failure "$full" $?
   fi
 done
+
+if [ -n "$UNWRITTEN" ]; then job_failed "list" "cannot write $OWNER_LIST (project $UNWRITTEN)"
+else job_recovered; fi
 
 flush_outbox
 log "${#REGISTERED[@]} registered, $(project_entries "$LIST" 2>/dev/null | grep -c ' active$') active"

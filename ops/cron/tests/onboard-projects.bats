@@ -65,15 +65,17 @@ unregister() { grep -vxF "$1" "$T/registered" > "$T/r"; mv "$T/r" "$T/registered
 tick() { mkdir -p "$HOME/.local"; ln -sfn "$T/bin" "$HOME/.local/bin"; run "$SCRIPT" "$@"; echo "$output"; [ "$status" -eq 0 ]; }
 line() { grep -E "^([A-Za-z-]+/)?$1( |\$)" "$ARCHON_PROJECTS_FILE"; }
 ntfys() { wc -l < "$T/ntfy"; }
+# the tick that creates the list: it says so, and nothing else is sent
+first_tick() { tick; [ "$(ntfys)" -eq 1 ]; grep -q "^Title: Project list created | " "$T/ntfy"; : > "$T/ntfy"; }
 
 @test "a new project: every step in order, listed last, announced once, and the next tick does nothing" {
-    tick; [ "$(ntfys)" -eq 0 ]; : > "$CALLS"
+    first_tick; : > "$CALLS"
     register alexsiri7/newproj
     tick
     [ "$(grep -v '^gh' "$CALLS" | sed -E 's# [^ ]*/\.onboard\.[A-Za-z0-9]+/clone$##')" = "sudo -u archon /usr/local/bin/archon-as-archon repo-probe alexsiri7/newproj
 git clone -q https://github.com/alexsiri7/newproj.git
 sudo project-add alexsiri7/newproj
-sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
+sudo -u archon /usr/local/bin/archon-as-archon ensure-clones alexsiri7/newproj" ]
     [ -d "$BASE_DIR/newproj/.git" ]
     [ -z "$(find "$BASE_DIR" -maxdepth 1 -name '.onboard*')" ]
     [ "$(line newproj)" = "newproj active" ]
@@ -87,7 +89,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
 }
 
 @test "paused and cancelled projects are not started by the first run, with no list yet" {
-    tick
+    first_tick
     [ "$(line punland)" = "punland paused" ]
     [ "$(line word-coach-annie)" = "word-coach-annie paused" ]
     [ "$(line impackto-ops)" = "impackto-ops cancelled" ]
@@ -111,7 +113,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
 }
 
 @test "a project the owner paused, cancelled or mistyped the state of is left alone" {
-    tick
+    first_tick
     for s in paused cancelled pasued; do echo "own-$s $s" >> "$ARCHON_PROJECTS_FILE"; register "alexsiri7/own-$s"; done
     before=$(cat "$ARCHON_PROJECTS_FILE")
     tick
@@ -120,7 +122,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
 }
 
 @test "a foreign owner or a malformed name reaches no path and no command, and is reported once" {
-    tick
+    first_tick
     register evil/proj
     register 'alexsiri7/../../etc'
     register 'alexsiri7/a b'
@@ -134,7 +136,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
 }
 
 @test "a fork, a repository that moved to a foreign owner and a name in use are refused before the write probe" {
-    tick
+    first_tick
     register alexsiri7/forked;  echo "alexsiri7/forked alexsiri7/forked true" >> "$T/github"
     register alexsiri7/moved;   echo "alexsiri7/moved evil/moved false" >> "$T/github"
     register Alex-Siri-ltd/reli; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
@@ -146,7 +148,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
 }
 
 @test "each failed step leaves the project unlisted, is reported once by name, and is finished on a later tick" {
-    tick
+    first_tick
     while IFS='|' read -r flag step; do
         : > "$T/ntfy"
         register "alexsiri7/half-$flag"
@@ -169,7 +171,7 @@ ensure|factory clone"
 }
 
 @test "a listed project missing only from the wrapper's list is held from pickup until every step is done" {
-    tick
+    first_tick
     echo gut-tracker >> "$ARCHON_PROJECTS_FILE"
     register alexsiri7/gut-tracker
     mkdir -p "$BASE_DIR/gut-tracker/.git"; echo https://github.com/alexsiri7/gut-tracker.git > "$BASE_DIR/gut-tracker/.git/origin"
@@ -186,7 +188,7 @@ ensure|factory clone"
 }
 
 @test "something else at the clone's path is never touched" {
-    tick
+    first_tick
     mkdir -p "$BASE_DIR/archon-home"; echo keep > "$BASE_DIR/archon-home/file"
     register alexsiri7/archon-home
     tick
@@ -196,7 +198,7 @@ ensure|factory clone"
 }
 
 @test "an unregistered project is paused, deletes nothing, and starts again when it is registered again" {
-    tick
+    first_tick
     sed -i 's/^reli$/reli  # my note/' "$ARCHON_PROJECTS_FILE"
     unregister alexsiri7/reli
     tick; tick
@@ -209,7 +211,7 @@ ensure|factory clone"
 }
 
 @test "a stopped project stays as the owner left it when it is unregistered and registered again" {
-    tick
+    first_tick
     sed -i 's/^reli$/reli paused/; s/^kith$/kith cancelled/' "$ARCHON_PROJECTS_FILE"
     before=$(cat "$ARCHON_PROJECTS_FILE")
     unregister alexsiri7/reli; unregister alexsiri7/kith
@@ -222,7 +224,7 @@ ensure|factory clone"
 }
 
 @test "a transferred repository is listed as Lachesis registers it, from either side of the transfer" {
-    tick
+    first_tick
     printf '%s Alex-Siri-ltd/moved false\n' alexsiri7/moved Alex-Siri-ltd/moved >> "$T/github"
     register alexsiri7/moved
     tick
@@ -237,7 +239,7 @@ ensure|factory clone"
 }
 
 @test "an unregistered project is paused though another repository of its name is registered" {
-    tick
+    first_tick
     unregister alexsiri7/reli; register evil/reli
     unregister alexsiri7/kith; register Alex-Siri-ltd/kith
     echo "Alex-Siri-ltd/kith Alex-Siri-ltd/kith false" >> "$T/github"
@@ -251,7 +253,7 @@ ensure|factory clone"
 }
 
 @test "a project is left as it is while GitHub cannot say whether it was transferred" {
-    tick
+    first_tick
     unregister alexsiri7/reli; register Alex-Siri-ltd/reli
     stub gh 'echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1'
     tick
@@ -260,7 +262,7 @@ ensure|factory clone"
 }
 
 @test "a foreign repository named like a running project is never looked up" {
-    tick
+    first_tick
     register evil/reli
     tick
     grep -q "Project not started: reli | evil/reli" "$T/ntfy"
@@ -268,7 +270,7 @@ ensure|factory clone"
 }
 
 @test "a name clash is never answered by cancelling the project that runs" {
-    tick
+    first_tick
     register Alex-Siri-ltd/reli
     tick
     [ "$(ntfys)" -eq 1 ]
@@ -276,7 +278,7 @@ ensure|factory clone"
 }
 
 @test "while a move has both names registered nothing is reported, and a later failure still is" {
-    tick
+    first_tick
     printf '%s Alex-Siri-ltd/reli false\n' alexsiri7/reli Alex-Siri-ltd/reli >> "$T/github"
     register Alex-Siri-ltd/reli
     tick
@@ -291,7 +293,7 @@ ensure|factory clone"
 }
 
 @test "a name clash that ends is reported again if the project fails later" {
-    tick
+    first_tick
     register Alex-Siri-ltd/reli; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
     tick
     [ "$(ntfys)" -eq 1 ]
@@ -303,7 +305,7 @@ ensure|factory clone"
 }
 
 @test "a GitHub error is reported with its reason, and does not blame the repository" {
-    tick
+    first_tick
     register alexsiri7/newproj
     cp "$T/bin/gh" "$T/gh.ok"
     stub gh 'echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1'
@@ -318,7 +320,7 @@ ensure|factory clone"
 blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 
 @test "an outage at any lookup blames nothing, and a refusal found there later is still sent, once" {
-    tick
+    first_tick
     # the other owner's repository of the name
     register Alex-Siri-ltd/org; echo "Alex-Siri-ltd/org Alex-Siri-ltd/org false" >> "$T/github"
     # the repository the list has, for one that was unregistered
@@ -343,7 +345,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a write probe GitHub did not answer blames nothing, and a real refusal later is still sent" {
-    tick
+    first_tick
     register alexsiri7/newproj; touch "$T/fail/probe-unanswered"
     tick; tick
     [ "$(ntfys)" -eq 1 ]
@@ -356,7 +358,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "while a move has both names registered an outage is not reported" {
-    tick
+    first_tick
     register Alex-Siri-ltd/reli
     echo alexsiri7/reli > "$T/outage"
     tick
@@ -364,7 +366,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a registered repository GitHub does not have is refused, not taken for an outage" {
-    tick
+    first_tick
     register alexsiri7/gone; echo "alexsiri7/gone missing" >> "$T/github"
     tick
     grep -q "step 'repository': .*unregister or rename" "$T/ntfy"
@@ -374,7 +376,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a GitHub call or a clone that hangs is cut off, and reported as that" {
-    tick
+    first_tick
     register alexsiri7/newproj
     cp "$T/bin/gh" "$T/gh.ok"
     stub gh 'exec sleep 20'
@@ -394,7 +396,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "one project's success keeps the unsent failure of another whose name extends its own" {
-    tick
+    first_tick
     register alexsiri7/foo; register alexsiri7/foo-web
     touch "$T/fail/ntfy" "$T/fail/clone"
     tick
@@ -409,14 +411,14 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a failed factory clone is reported with its reason" {
-    tick
+    first_tick
     register alexsiri7/newproj; touch "$T/fail/ensure"
     tick
     grep -q "step 'factory clone': fatal: no space left" "$T/ntfy"
 }
 
 @test "a repository GitHub has renamed reaches no command and is reported once" {
-    tick
+    first_tick
     register alexsiri7/oldname; echo "alexsiri7/oldname alexsiri7/newname false" >> "$T/github"
     tick; tick
     ! grep -qE '^(sudo|git)' "$CALLS" || false
@@ -441,7 +443,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a list that disappears during a tick stops it: no paused project is taken for a new one" {
-    tick
+    first_tick
     register alexsiri7/aaa
     # the write probe of the first new project is where the list goes away
     sort -o "$T/registered" "$T/registered"
@@ -452,7 +454,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "a failed or empty list_repos changes nothing" {
-    tick
+    first_tick
     before=$(cat "$ARCHON_PROJECTS_FILE")
     touch "$T/fail/lachesis"; tick
     rm "$T/fail/lachesis"; : > "$T/registered"; tick
@@ -461,7 +463,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "an Alex-Siri-ltd project is listed with its owner, and the crons address it there" {
-    tick
+    first_tick
     register Alex-Siri-ltd/orgproj
     printf 'Alex-Siri-ltd/orgproj Alex-Siri-ltd/orgproj false\nalexsiri7/orgproj missing\n' >> "$T/github"
     tick
@@ -473,7 +475,7 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
 }
 
 @test "an undelivered ntfy goes out on a later tick" {
-    tick
+    first_tick
     register alexsiri7/newproj
     touch "$T/fail/ntfy"; tick
     [ "$(line newproj)" = "newproj active" ]
@@ -497,4 +499,115 @@ blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
     register alexsiri7/newproj
     ARCHON_RUN_AS=drain tick
     [ ! -s "$CALLS" ] && [ ! -e "$ARCHON_PROJECTS_FILE" ]
+}
+
+@test "a pause or cancel written while a project is being set up is kept, and nothing says it started" {
+    first_tick
+    register alexsiri7/newproj
+    echo gut-tracker >> "$ARCHON_PROJECTS_FILE"; register alexsiri7/gut-tracker
+    # the factory clone is the long step: the owner edits the list during it
+    sed -i '2i case "$*" in *ensure-clones*/newproj) echo "newproj cancelled" >> "$ARCHON_PROJECTS_FILE" ;; *ensure-clones*/gut-tracker) sed -i "s/^gut-tracker$/gut-tracker paused/" "$ARCHON_PROJECTS_FILE" ;; esac' "$T/bin/sudo"
+    tick
+    [ "$(line newproj)" = "newproj cancelled" ]
+    [ "$(line gut-tracker)" = "gut-tracker paused" ]
+    ! grep -qE "Project started|Project not started" "$T/ntfy" || false
+    # the wrapper's list was added to all the same, and that is still said
+    [ "$(grep -c "Factory access added" "$T/ntfy")" -eq 2 ]
+    [ ! -e "$ONBOARD_STATE_DIR/setup-newproj" ] && [ ! -e "$ONBOARD_STATE_DIR/setup-gut-tracker" ]
+}
+
+@test "a stop written while GitHub is asked about an unregistered or moved project is kept" {
+    first_tick
+    unregister alexsiri7/reli; register Alex-Siri-ltd/reli
+    echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
+    unregister alexsiri7/kith; register Alex-Siri-ltd/kith
+    printf '%s Alex-Siri-ltd/kith false\n' alexsiri7/kith Alex-Siri-ltd/kith >> "$T/github"
+    sed -i '2i case "$*" in *repos/alexsiri7/reli*) sed -i "s/^reli$/reli cancelled/" "$ARCHON_PROJECTS_FILE" ;; *repos/alexsiri7/kith*) sed -i "s/^kith$/kith paused/" "$ARCHON_PROJECTS_FILE" ;; esac' "$T/bin/gh"
+    # reli is another repository there (paused unregistered), kith the same one (rewritten)
+    sed -i 's#^alexsiri7/reli .*##' "$T/github"
+    tick
+    [ "$(line reli)" = "reli cancelled" ]
+    [ "$(line kith)" = "kith paused" ]
+    ! grep -q "Project paused" "$T/ntfy" || false
+}
+
+crons_load() {
+    env -u ARCHON_PROJECTS_FILE -u BATS_TEST_FILENAME bash -c \
+        'source "$1"; load_archon_projects P; echo "${P[*]}"' _ "$BATS_TEST_DIRNAME/../lib/archon-projects.sh"
+}
+
+@test "a list that existed and is gone is not rebuilt: reported once, and the crons stop" {
+    export ARCHON_PROJECTS_FILE="$HOME/.config/archon-cron/projects"
+    first_tick
+    sed -i 's/^reli$/reli paused/' "$ARCHON_PROJECTS_FILE"
+    mv "$ARCHON_PROJECTS_FILE" "$T/kept"
+    : > "$CALLS"
+    mkdir -p "$HOME/.local"; ln -sfn "$T/bin" "$HOME/.local/bin"
+    run "$SCRIPT"; [ "$status" -eq 1 ]
+    run "$SCRIPT"; [ "$status" -eq 1 ]
+    [ ! -e "$ARCHON_PROJECTS_FILE" ] && [ ! -s "$CALLS" ]
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "^Title: Project onboarding is failing | .*step 'list': .* is gone" "$T/ntfy"
+    run crons_load
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"file not found: $ARCHON_PROJECTS_FILE"* ]]
+    mv "$T/kept" "$ARCHON_PROJECTS_FILE"
+    tick
+    [ "$(line reli)" = "reli paused" ]
+}
+
+@test "removing list-seen has a lost list created from the seed again, with a notice" {
+    first_tick
+    rm "$ARCHON_PROJECTS_FILE" "$ONBOARD_STATE_DIR/list-seen"
+    first_tick
+    [ "$(line reli)" = reli ]
+}
+
+@test "ARCHON_PROJECTS_FILE naming a missing file beside the default list changes nothing" {
+    mkdir -p "$HOME/.config/archon-cron"
+    echo "reli paused" > "$HOME/.config/archon-cron/projects"
+    mkdir -p "$HOME/.local"; ln -sfn "$T/bin" "$HOME/.local/bin"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -e "$ARCHON_PROJECTS_FILE" ] && [ ! -s "$CALLS" ]
+    grep -q "step 'list': ARCHON_PROJECTS_FILE names" "$T/ntfy"
+}
+
+@test "list_repos failing tick after tick is reported once, and counted anew after a good tick" {
+    first_tick
+    touch "$T/fail/lachesis"
+    tick; tick
+    [ "$(ntfys)" -eq 0 ]
+    tick; tick
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "^Title: Project onboarding is failing | .*step 'list_repos'" "$T/ntfy"
+    rm "$T/fail/lachesis"; tick
+    touch "$T/fail/lachesis"; tick; tick
+    [ "$(ntfys)" -eq 1 ]
+    tick
+    [ "$(ntfys)" -eq 2 ]
+}
+
+@test "a list that cannot be written tick after tick is reported, and left as it is" {
+    first_tick
+    unregister alexsiri7/reli
+    before=$(cat "$ARCHON_PROJECTS_FILE")
+    chmod a-w "$T/config"
+    tick; tick; tick
+    chmod u+w "$T/config"
+    [ "$(cat "$ARCHON_PROJECTS_FILE")" = "$before" ]
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "step 'list': cannot write" "$T/ntfy"
+}
+
+@test "an unreadable list is not rewritten" {
+    first_tick
+    echo "mine paused" >> "$ARCHON_PROJECTS_FILE"
+    before=$(cat "$ARCHON_PROJECTS_FILE")
+    chmod a-r "$ARCHON_PROJECTS_FILE"
+    mkdir -p "$HOME/.local"; ln -sfn "$T/bin" "$HOME/.local/bin"
+    run "$SCRIPT"
+    chmod u+r "$ARCHON_PROJECTS_FILE"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$ARCHON_PROJECTS_FILE")" = "$before" ]
 }
