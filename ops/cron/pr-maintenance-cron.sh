@@ -885,9 +885,11 @@ pr_checks_green() {
 # SUPERSEDED_WHY, when the PR may not be closed as superseded; exit 1 when it
 # may: the factory opened it from this repo, it is not held, its head is the
 # reviewed one, every issue it came from is closed as completed, and main is
-# green. Everything is read afresh, never from the tick's listing or the review,
-# and what cannot be read blocks. Sets SUPERSEDED_ISSUES and SUPERSEDED_MAIN for
-# the close comment, so never call it in a subshell.
+# green. The issue its run was launched for is one of them; only a PR whose
+# branch has no launch on record is judged without it. Everything is read
+# afresh, never from the tick's listing or the review, and what cannot be read
+# blocks. Sets SUPERSEDED_ISSUES and SUPERSEDED_MAIN for the close comment, so
+# never call it in a subshell.
 superseded_blocked() {
   local pr="$1" repo="alexsiri7/$PROJECT" view fields state base author head oid cross created held
   local refs body launched n issue rc=0
@@ -911,7 +913,9 @@ superseded_blocked() {
   [ "$held" = false ] || { SUPERSEDED_WHY="it is on hold"; return 0; }
   [ "$oid" = "$2" ] || { SUPERSEDED_WHY="its head moved since the review"; return 0; }
 
-  launched=$(trust_launch_issue "$PROJECT" "$head" "$created") || launched=""
+  launched=$(trust_launch_issue "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
+    SUPERSEDED_WHY="the issue its run was launched for could not be established"; return 0
+  }
   for n in $(pr_source_issue_numbers "$launched" "$refs" "$body") \
            $(printf '%s' "$refs" | tr ' ' '\n' | grep -vE '^[0-9]+$'); do
     issue="$n"
@@ -963,8 +967,12 @@ Checked before closing: closed as completed: $SUPERSEDED_ISSUES; main's required
 # and only for a PR that may be closed, so most ticks make no Claude call.
 settle_superseded_pr() {
   local pr="$1" sha="$3" marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.superseded"
-  local report reviewed verdict url updated b64 seen_sha="" seen_updated="" outcome="" ref="" carrier
-  report=$(latest_review_report "$pr") || return 0
+  local report reviewed verdict url updated b64 seen_sha="" seen_updated="" outcome="" ref="" carrier rc=0
+  report=$(latest_review_report "$pr") || rc=$?
+  if [ "$rc" != 0 ]; then
+    [ "$rc" = 1 ] || log "$PROJECT: PR #$pr — could not read its comments for a review saying main already carries its fix, retrying next tick"
+    return 0
+  fi
   IFS=$'\t' read -r reviewed verdict url updated b64 <<<"$report"
   [ "$reviewed" = "$sha" ] && [ "$verdict" = not-ready ] || return 0
   { read -r seen_sha seen_updated outcome ref < "$marker"; } 2>/dev/null || true
@@ -1000,7 +1008,7 @@ settle_superseded_pr() {
       return 0
     fi
   fi
-  if ! carrier=$(superseded_on_main "$PROJECT" "$pr" "$ref"); then
+  if ! carrier=$(superseded_on_main "$PROJECT" "$ref"); then
     log "$PROJECT: PR #$pr — not closing it as superseded: could not confirm that $ref is on main"
     return 0
   fi

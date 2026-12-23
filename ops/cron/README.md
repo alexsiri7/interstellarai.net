@@ -775,13 +775,16 @@ into `superseded` or `other` and the commit or PR on `main` that carries the fix
 checks the rest itself, before and after that read: the factory opened the PR from a
 branch of the same repository and it carries no `hold` or `needs-owner-review` label;
 every issue it closes, and the one its run was launched for, is closed as completed (none
-known is a no); `main`'s required checks pass at its head (all its checks, where the repo
-requires none); the head is still the reviewed one; the named commit is on `main`. If any
+known is a no; so is a launch record that names the PR's branch but does not settle its
+issue, while a branch with no launch on record is judged by the issues the PR closes);
+`main`'s required checks pass at its head (all its checks, where the repo requires none);
+the head is still the reviewed one; the named commit is on `main`. If any
 of these fails or cannot be read, or a live run or review holds the PR, every other phase
 treats it as before. The closing comment gives the reason and the branch is kept. Reopen
-the PR to override it: `<project>-<PR>.superseded` remembers the close, so it is not closed
-again at that head. `pipeline-health-cron.sh` closes an open escalation about the PR on its
-next tick
+the PR to override it: `<project>-<PR>.superseded` remembers the close, so this check does
+not close it again at that head. Label it `hold` as well to keep the other phases off it:
+one a failed run left parked can still be closed for that. `pipeline-health-cron.sh` closes
+an open escalation about the PR on its next tick
 
 ### `pr-review-cron.sh`
 

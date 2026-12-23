@@ -5,7 +5,7 @@
 #
 #   source "$SCRIPT_DIR/lib/superseded.sh"
 #   superseded_read < report
-#   superseded_on_main <project> <pr> <ref>
+#   superseded_on_main <project> <ref>
 #
 # superseded_read is `claude -p` with no tools and no MCP servers in an empty
 # directory, and the report is fenced as untrusted data. Its answer closes
@@ -59,20 +59,19 @@ superseded_read() (
       then "superseded \(.carried_by)" else "other -" end' 2>/dev/null
 )
 
-# superseded_on_main <project> <pr> <ref> — print the full SHA of the commit
-# <ref> (#N, a PR other than <pr>, or a SHA) stands for when main contains it.
-# Exit 1 when main does not, 2 when that cannot be read.
+# superseded_on_main <project> <ref> — print the full SHA of the commit <ref>
+# (#N or a SHA) stands for when main contains it. Exit 1 when that cannot be
+# confirmed.
 superseded_on_main() {
   local repo="alexsiri7/$1" view oid status
-  if [[ "$3" == "#"* ]]; then
-    [ "$3" != "#$2" ] || return 1
-    view=$(gh pr view "${3#\#}" --repo "$repo" --json state,baseRefName,mergeCommit 2>/dev/null) || return 2
+  if [[ "$2" == "#"* ]]; then
+    view=$(gh pr view "${2#\#}" --repo "$repo" --json state,baseRefName,mergeCommit 2>/dev/null) || return 1
     oid=$(printf '%s' "$view" | jq -r '
-      select(.state == "MERGED" and .baseRefName == "main") | .mergeCommit.oid // empty' 2>/dev/null) || return 2
+      select(.state == "MERGED" and .baseRefName == "main") | .mergeCommit.oid // empty' 2>/dev/null) || return 1
     [ -n "$oid" ] || return 1
   else
-    oid=$(gh api "repos/$repo/commits/$3" --jq .sha 2>/dev/null) || return 2
+    oid=$(gh api "repos/$repo/commits/$2" --jq .sha 2>/dev/null) || return 1
   fi
-  status=$(gh api "repos/$repo/compare/main...$oid" --jq .status 2>/dev/null) || return 2
+  status=$(gh api "repos/$repo/compare/main...$oid" --jq .status 2>/dev/null) || return 1
   case "$status" in behind|identical) printf '%s\n' "$oid" ;; *) return 1 ;; esac
 }

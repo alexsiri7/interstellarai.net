@@ -179,6 +179,22 @@ CASES
     [ "$(closes)" = 1 ]
 }
 
+@test "a launch record that names the branch but not its issue keeps the PR open and unread" {
+    source "$CRON_DIR/lib/trust.sh"
+    mkdir -p "$TRUST_LAUNCH_DIR"
+    # A later launch, of another branch, came before the PR was opened.
+    printf '1766300000\t530\t%s\n1766300060\t531\tarchon/task-archon-ship-other\n' "$BRANCH" > "$TRUST_LAUNCH_DIR/proj"
+    echo '{"state": "OPEN", "stateReason": ""}' > "$G/issue-530.json"
+    edit pr-539 '.body = "Refs #530. Closes #538"'
+    tick
+    [ "$(closes)" = 0 ]
+    [ "$(reads)" = 0 ]
+    # Launches of other branches only: the PR is judged by what it closes.
+    sed -i 1d "$TRUST_LAUNCH_DIR/proj"
+    tick
+    [ "$(closes)" = 1 ]
+}
+
 @test "a repo that requires no checks: closed when all of main's are green" {
     required
     main_checks ci:SUCCESS deploy:SKIPPED
@@ -218,8 +234,9 @@ CASES
     [ "$(closes)" = 1 ]
 }
 
-@test "a superseded that names nothing usable closes nothing" {
-    answer superseded "the other PR"
+@test "a superseded that names neither a PR nor a SHA closes nothing, though main contains it" {
+    cp "$G/commits_1289e24.json" "$G/commits_main.json"
+    answer superseded main
     tick
     [ "$(reads)" = 1 ]
     [ "$(closes)" = 0 ]
