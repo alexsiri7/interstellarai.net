@@ -1264,9 +1264,7 @@ head_aged() { HEAD_FIXTURE='{"sha":"aaa","ts":"'"$(date -u -d "@$(( $(date +%s) 
     check_prod_deploy "test-project"
 
     [ "$(cat "$STATE_DIR/evidence-args")" = "test-project aaa 2026-09-16T01:46:08Z 2026-09-16T01:49:29Z" ]
-    grep -qxF '**Railway evidence**: `/state/test-project-aaa.md`' "$STATE_DIR/issue-body"
-    grep -q '^1\. Read `/state/test-project-aaa.md`' "$STATE_DIR/issue-body"
-    grep -q '^4\. Fix on a branch' "$STATE_DIR/issue-body"
+    grep -q '^\*\*Railway evidence\*\*: `/state/test-project-aaa.md` .*untrusted' "$STATE_DIR/issue-body"
     assert_settled_launch health-prod-deploy-aaa
     assert_settle_parks_filed_body
 }

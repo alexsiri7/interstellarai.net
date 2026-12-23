@@ -1300,11 +1300,14 @@ records no commit (deployed by image or `railway up`) counts only when it was cr
 while the failed Actions run ran. The service's variable values are used in memory to
 redact the text, then secret shapes, emails and IPv4 addresses go too; when the values
 cannot be read, the log and reason are withheld. Redaction can still miss a sealed
-variable's value, a name or a phone number, so the text never goes into the issue. The
-file (0600, kept 14 days) is stored by `runas_store_deploy_evidence` in `lib/run-as.sh`:
+variable's value, a value, a line of one or a URL password under 8 characters, a name or
+a phone number, so the text never goes into the issue. The file (0600; files older than
+14 days are removed when the next one is stored) is stored by `runas_store_deploy_evidence` in `lib/run-as.sh`:
 through `archon-as-archon deploy-evidence` in archon mode, under
-`~/.local/state/archon-cron/deploy-evidence/` otherwise. No token, no matching
-deployment or a failed read is one log line and no file
+`~/.local/state/archon-cron/deploy-evidence/` otherwise. No token, a
+failed project lookup or deployments listing, no matching deployment or a failed store is
+one log line and no file. A later read that fails (settings and variables, events, log)
+logs nothing: the file is stored with that part marked `not read` or `withheld`
 
 ### `lib/pg-backup.sh`
 

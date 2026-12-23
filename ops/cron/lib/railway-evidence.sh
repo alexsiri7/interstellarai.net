@@ -15,8 +15,10 @@
 # Some repositories are public, so the issue gets only the file's path, and the
 # text is redacted before it is stored: the service's own variable values
 # first (without them no log text is stored), then secret shapes, emails and
-# IPv4 addresses. Those values, like the token, stay in unexported variables
-# and pipes: not in a here-string, which bash may spill to a temp file.
+# IPv4 addresses. A value, a line of one or a URL password under 8 characters
+# is left in: blanking every "8080" or "true" would ruin the log. The
+# values, like the token, stay in unexported variables and pipes: not in a
+# here-string, which bash may spill to a temp file.
 
 [ -n "${_RAILWAY_EVIDENCE_SH:-}" ] && return 0
 _RAILWAY_EVIDENCE_SH=1
@@ -28,6 +30,7 @@ RAILWAY_EVIDENCE_SERVICES=3
 # Per service, so three of them fit runas_store_deploy_evidence's 64 KiB.
 RAILWAY_LOG_LINES=100
 RAILWAY_LOG_BYTES=15000
+RAILWAY_SPAN_BYTES=2000
 
 # railway_gql <token> <query> <variables-json> — the answer's data object.
 # Exit 1, silently, on any error; the caller says what it could not read.
@@ -44,11 +47,12 @@ railway_gql() {
 
 # railway_redact <service-variables-json> — stdin to stdout, redacted, each line
 # cut to 500 characters. Control sequences go first so none can split a value.
+# Empty variables (they could not be read) leave the pattern redaction.
 railway_redact() {
   jq -Rsr --slurpfile variables <(printf '%s' "$1") '
     def plain: gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("[\u0000-\u0008\u000b-\u001f\u007f]"; "");
     # Railway sets RAILWAY_* itself (service name, domain), tokens aside.
-    ([$variables[0] | to_entries[]
+    ([$variables[0] // {} | to_entries[]
       | select((.key | startswith("RAILWAY_") | not) or (.key | contains("TOKEN")))
       | .value | strings
       | ., scan("://[^:/@]*:([^/@]+)@")[0]
@@ -60,8 +64,8 @@ railway_redact() {
     | jq -Rr '.[0:500]'
 }
 
-# railway_span <service-variables-json> — stdin redacted, as a code span.
-railway_span() { md_span "$(railway_redact "$1")"; }
+# railway_span <service-variables-json> — stdin redacted and cut, as a code span.
+railway_span() { md_span "$(railway_redact "$1" | head -c "$RAILWAY_SPAN_BYTES")"; }
 
 # railway_setting <field> <service-variables-json> — the field of the settings
 # object on stdin, telling an unset one from an object that could not be read.
@@ -86,55 +90,54 @@ railway_log() {
     .[$log] | sort_by(.timestamp)[] | "\(.timestamp[0:19]) \(.message)"' 2>/dev/null
 }
 
-# railway_log_tail — the last lines of stdin that fit the per-service limits.
-railway_log_tail() {
-  tail -n "$RAILWAY_LOG_LINES" | jq -Rnr --argjson max "$RAILWAY_LOG_BYTES" '
-    reduce ([inputs] | reverse[]) as $line ({size: 0, lines: []};
-      .size += ($line | utf8bytelength) + 1
-      | if .size <= $max then .lines += [$line] else . end)
-    | .lines | reverse[]'
-}
-
 # railway_deployment_section <token> <scope-json> <deployment-json> — one
 # service's part of the document.
 railway_deployment_section() {
   local token="$1" scope="$2" deployment="$3"
-  local id service instance="" variables="" known="{}"
+  local id service instance="" variables=""
   id=$(printf '%s' "$deployment" | jq -r '.id')
   service=$(printf '%s' "$deployment" | jq -r '.serviceId')
   # shellcheck disable=SC2016 # GraphQL variables
   if instance=$(railway_gql "$token" 'query($p:String!,$e:String!,$s:String!){serviceInstance(environmentId:$e,serviceId:$s){startCommand preDeployCommand healthcheckPath healthcheckTimeout} variablesForServiceDeployment(projectId:$p,environmentId:$e,serviceId:$s)}' \
       "$(jq -c --arg s "$service" '. + {$s}' <<<"$scope")"); then
     variables=$(printf '%s' "$instance" | jq -c '.variablesForServiceDeployment | objects')
-    [ -z "$variables" ] || known="$variables"
   fi
 
-  local events event="" step="" stage="not read" reason="not read"
+  # A step that neither errored nor was left unfinished did not fail; the last
+  # one still tells how far the deploy got, and which log to show.
+  local withheld="withheld: the service's variables could not be read, so it could not be redacted"
+  local events event step="" stage="not read" reason="not read"
   # shellcheck disable=SC2016 # GraphQL variables
-  if events=$(railway_gql "$token" 'query($d:String!){deploymentEvents(id:$d,first:100){edges{node{step createdAt completedAt payload{error reason detail}}}}}' \
+  if events=$(railway_gql "$token" 'query($d:String!){deploymentEvents(id:$d,first:100){edges{node{step createdAt completedAt payload{error reason detail skipped}}}}}' \
       "$(jq -nc --arg d "$id" '{$d}')"); then
     event=$(printf '%s' "$events" | jq -c '
       [.deploymentEvents.edges[].node] | sort_by(.createdAt)
-      | (map(select(.payload.error)) | last) // (map(select(.completedAt == null)) | last) // last // {}')
+      | ((map(select(.payload.error)) | last)
+         // (map(select(.completedAt == null and (.payload.skipped | not))) | last)
+         | objects | .failed = true) // last // {}')
     step=$(printf '%s' "$event" | jq -r '.step // empty')
     stage="none recorded"
-    [ -z "$step" ] || stage=$(md_span "$step")
-    reason=$(printf '%s' "$event" | jq -r '.payload | .error // .reason // .detail // empty')
-    if [ -n "$reason" ]; then reason=$(printf '%s' "$reason" | railway_span "$known"); else reason="none given"; fi
+    [ -z "$step" ] || stage="none recorded; the last recorded step is $(md_span "$step")"
+    reason=""
+    if [ "$(printf '%s' "$event" | jq -r '.failed')" = true ]; then
+      stage=$(md_span "$step")
+      reason=$(printf '%s' "$event" | jq -r '.payload | .error // .reason // .detail // empty')
+    fi
+    if [ -z "$reason" ]; then reason="none given"
+    elif [ -z "$variables" ]; then reason="$withheld"
+    else reason=$(printf '%s' "$reason" | railway_span "$variables"); fi
   fi
 
-  local withheld="withheld: the service's variables could not be read, so it could not be redacted"
-  [ -n "$variables" ] || reason="$withheld"
-  printf '\n## Service %s\n\n' "$(printf '%s' "$deployment" | jq -r '.service.name' | railway_span "$known")"
+  printf '\n## Service %s\n\n' "$(printf '%s' "$deployment" | jq -r '.service.name' | railway_span "$variables")"
   printf -- '- Deployment: %s\n- Status: %s\n- Failed stage: %s\n- Reason: %s\n' \
-    "$(md_span "$id")" "$(printf '%s' "$deployment" | jq -r '.status' | railway_span "$known")" "$stage" "$reason"
+    "$(md_span "$id")" "$(printf '%s' "$deployment" | jq -r '.status' | railway_span "$variables")" "$stage" "$reason"
 
   printf '\n### Deploy settings\n\n'
   local label field
   while IFS='|' read -r label field; do
     printf -- '- %s\n  - used by this deployment: %s\n  - set on the service now: %s\n' "$label" \
-      "$(printf '%s' "$deployment" | jq -c '.meta.serviceManifest.deploy' 2>/dev/null | railway_setting "$field" "$known")" \
-      "$(printf '%s' "$instance" | jq -c '.serviceInstance' 2>/dev/null | railway_setting "$field" "$known")"
+      "$(printf '%s' "$deployment" | jq -c '.meta.serviceManifest.deploy' 2>/dev/null | railway_setting "$field" "$variables")" \
+      "$(printf '%s' "$instance" | jq -c '.serviceInstance' 2>/dev/null | railway_setting "$field" "$variables")"
   done <<'FIELDS'
 Start command|startCommand
 Pre-deploy command|preDeployCommand
@@ -146,7 +149,7 @@ FIELDS
   if [ -n "$variables" ]; then
     md_fence "$(printf '%s' "$variables" \
       | jq -r 'to_entries | sort_by(.key)[] | .key + (if .value == null then " (sealed)" else "" end)' \
-      | railway_redact "$known")"
+      | railway_redact "$variables")"
   else
     echo "not read"
   fi
@@ -163,7 +166,8 @@ FIELDS
   if [ -z "$text" ]; then echo "The build and deploy logs are both empty."; return; fi
   title="Deploy log"; [ "$log" = deploymentLogs ] || title="Build log"
   printf '%s, last lines:\n\n' "$title"
-  md_fence "$(printf '%s' "$text" | railway_redact "$known" | railway_log_tail)"
+  md_fence "$(printf '%s' "$text" | railway_redact "$variables" \
+    | tail -n "$RAILWAY_LOG_LINES" | tail -c "$RAILWAY_LOG_BYTES")"
 }
 
 # railway_failed_deployments <sha> [run-created run-updated] — from the

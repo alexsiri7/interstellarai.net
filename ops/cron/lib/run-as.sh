@@ -97,19 +97,18 @@ runas_release_branch() {
   esac
 }
 
-# runas_store_deploy_evidence <project> <sha> — keep stdin (at most 64 KiB) for
-# 14 days in a file only the user the runs run as can read; prints its path.
-# archon-as-archon's verb_deploy_evidence is the archon-mode twin.
+# runas_store_deploy_evidence <project> <sha> — keep stdin in a file only the
+# user the runs run as can read, and print its path. Each store removes the
+# files older than 14 days. In archon mode archon-as-archon's
+# verb_deploy_evidence does this, and refuses more than 64 KiB.
 runas_store_deploy_evidence() {
   if runas_archon; then runas_wrapper deploy-evidence "$1" "$2"; return; fi
-  local dir="$HOME/.local/state/archon-cron/deploy-evidence" tmp size
-  mkdir -p "$dir" && chmod 700 "$dir" && tmp=$(mktemp "$dir/.incoming.XXXXXX") || return 1
-  head -c 65537 > "$tmp"
-  size=$(stat -c %s "$tmp")
-  if [ "$size" -eq 0 ] || [ "$size" -gt 65536 ]; then rm -f "$tmp"; return 1; fi
-  mv -f "$tmp" "$dir/$1-${2:0:12}.md" || return 1
+  local dir="$HOME/.local/state/archon-cron/deploy-evidence"
+  local file="$dir/$1-${2:0:12}.md"
+  mkdir -p "$dir" && chmod 700 "$dir" || return 1
+  (umask 077; cat > "$file") || { rm -f "$file"; return 1; }
   find "$dir" -type f -mmin +20160 -delete
-  printf '%s\n' "$dir/$1-${2:0:12}.md"
+  printf '%s\n' "$file"
 }
 
 # runas_serve_restart [unit] — restart the archon server wherever it runs:

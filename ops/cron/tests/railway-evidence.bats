@@ -104,6 +104,49 @@ logs() {  # <field> <message>...
     run ! grep -q railway-project-token "$T/curl-argv"
 }
 
+@test "no part of a variable value gets out of a setting, one line of it, a Railway token or a longer value" {
+    answer serviceInstance "$(jq -nc '{
+        serviceInstance: {startCommand: "serve --key startkeyvalue"},
+        variablesForServiceDeployment: {START: "startkeyvalue", RAILWAY_API_TOKEN: "railwayownvalue",
+            PEM: "first pem line\nsecond pem line", ESCAPED: "third pem line\\nfourth pem line",
+            SHORT: "abcdefgh", LONG: "abcdefgh12345zz"}}')"
+    deployments "$(deployment d1 api FAILED "$SHA" 2026-12-22T14:55:27Z \
+        | jq -c '.meta.serviceManifest.deploy.startCommand = "run --key startkeyvalue"')"
+    logs deploymentLogs 'got second pem line' 'got fourth pem line' 'got railwayownvalue' 'got abcdefgh12345zz'
+    run railway_evidence my.app "$SHA"
+    [ "$status" -eq 0 ]
+    path="$output"
+    for secret in startkeyvalue 'pem line' railwayownvalue abcdefgh 12345zz; do
+        run ! grep -qF -- "$secret" "$path"
+    done
+    grep -qF 'run --key' "$path"
+    grep -qF 'serve --key' "$path"
+    [ "$(grep -c ' got ' "$path")" -eq 4 ]
+}
+
+@test "a step that finished without an error, or was skipped, is not called the failed one" {
+    deployments "$(deployment d1 api CRASHED "$SHA" 2026-12-22T14:55:27Z)"
+    for completed in '"2026-12-22T14:59:02Z"' null; do
+        answer deploymentEvents '{"deploymentEvents":{"edges":[
+            {"node":{"step":"HEALTHCHECK","createdAt":"2026-12-22T14:58:00Z","completedAt":"2026-12-22T14:59:00Z","payload":null}},
+            {"node":{"step":"DRAIN_INSTANCES","createdAt":"2026-12-22T14:59:01Z","completedAt":'"$completed"',"payload":{"skipped":true,"reason":"no previous"}}}]}}'
+        run railway_evidence my.app "$SHA"
+        [ "$status" -eq 0 ]
+        grep -qxF -- '- Failed stage: none recorded; the last recorded step is `DRAIN_INSTANCES`' "$output"
+        run ! grep -q 'no previous' "$output"
+    done
+}
+
+@test "a step left unfinished is the failed one when none errored" {
+    answer deploymentEvents '{"deploymentEvents":{"edges":[
+        {"node":{"step":"HEALTHCHECK","createdAt":"2026-12-22T14:58:00Z","completedAt":null,"payload":{"detail":"attempt 3"}}},
+        {"node":{"step":"DRAIN_INSTANCES","createdAt":"2026-12-22T14:59:01Z","completedAt":"2026-12-22T14:59:02Z","payload":null}}]}}'
+    run railway_evidence my.app "$SHA"
+    [ "$status" -eq 0 ]
+    grep -qxF -- '- Failed stage: `HEALTHCHECK`' "$output"
+    grep -qxF -- '- Reason: `attempt 3`' "$output"
+}
+
 @test "a failed build shows the build log" {
     events BUILD_IMAGE 'npm ci failed'
     run railway_evidence my.app "$SHA"
@@ -112,7 +155,8 @@ logs() {  # <field> <message>...
     run ! grep -q 'migration(s)' "$path"
 }
 
-@test "a long log keeps its newest lines within the store's size limit" {
+@test "a long log keeps its newest lines, and with a long reason still fits the wrapper's 64 KiB" {
+    events PRE_DEPLOY_COMMAND "$(printf 'é%.0s' {1..60000} | fold -w 400)"
     answer deploymentLogs "$(jq -nc '{deploymentLogs: [range(200) | {timestamp: "2026-12-22T14:\(1000 + .)", message: "line \(.) \("x" * 900)"}]}')"
     deployments "$(deployment d1 api FAILED "$SHA" 2026-12-22T14:55:27Z)" \
         "$(deployment d2 web FAILED "$SHA" 2026-12-22T14:55:28Z)" \
@@ -122,6 +166,7 @@ logs() {  # <field> <message>...
     path="$output"
     [ "$(grep -c 'line 199 ' "$path")" -eq 3 ]
     run ! grep -q 'line 99 ' "$path"
+    [ "$(stat -c %s "$path")" -le 65536 ]
 }
 
 @test "only a service whose newest deployment of this commit failed is reported" {

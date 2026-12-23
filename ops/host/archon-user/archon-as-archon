@@ -57,9 +57,10 @@
 #   branch-release <project> <archon/task-*>
 #                                    detach the worktree of the finished run on that
 #                                    branch, so a later run can check the branch out
-#   deploy-evidence <project> <sha>  keep stdin (at most 64 KiB) for 14 days in a file
-#                                    archon's runs can read, and print its path: what
-#                                    the owner's cron read about a failed deploy (#568)
+#   deploy-evidence <project> <sha>  keep stdin (at most 64 KiB) in a file archon's
+#                                    runs can read, and print its path: what the
+#                                    owner's cron read about a failed deploy (#568).
+#                                    Files older than 14 days are removed each time
 #   bun-upgrade                      `bun upgrade` of archon's own bun
 #   claude-update                    `claude update` of archon's own Claude Code, then
 #                                    one opus request; the previous version is put
@@ -758,7 +759,7 @@ verb_branch_release() {
 }
 
 # The owner's side is runas_store_deploy_evidence (ops/cron/lib/run-as.sh),
-# which stores the same way when the runs are the owner's own.
+# which writes the file itself when the runs are the owner's own.
 verb_deploy_evidence() {
     { [ "$#" -eq 2 ] && is_project "$1" && [[ "$2" =~ ^[0-9a-f]{7,40}$ ]]; } \
         || refuse "deploy-evidence <project> <sha>"
