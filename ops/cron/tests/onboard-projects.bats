@@ -24,9 +24,12 @@ setup() {
     stub lachesis '[ ! -e "$T/fail/lachesis" ] || exit 2
 jq -Rn "[inputs | {repo_name: .}]" "$T/registered"'
     # $T/github: "<asked owner/repo> <full_name> <fork>"; alexsiri7/* exists unless listed otherwise
-    : > "$T/github"
+    # $T/outage: the repositories GitHub answers with a 502, one per line
+    : > "$T/github"; : > "$T/outage"
     stub gh 'echo "gh $*" >> "$CALLS"
-r="${2#repos/}"; row=$(grep -i "^$r " "$T/github" | tail -n 1)
+r="${2#repos/}"
+if grep -qixF "$r" "$T/outage"; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi
+row=$(grep -i "^$r " "$T/github" | tail -n 1)
 if [ -z "$row" ]; then case "$r" in alexsiri7/*) row="$r $r false" ;; esac; fi
 if [ -z "$row" ] || [[ "$row" == *" missing" ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
 read -r _ full fork <<<"$row"
@@ -38,7 +41,7 @@ mkdir -p "$4/.git"; echo "$3" > "$4/.git/origin"'
     stub sudo 'shift; echo "sudo $*" >> "$CALLS"
 case "$*" in
   "project-add "*) [ ! -e "$T/fail/add" ] || { echo "add broke" >&2; exit 1; }; echo "${2##*/}  # $2" >> "$ARCHON_GATE_FILE" ;;
-  *" repo-probe "*) [ ! -e "$T/fail/probe" ] || { echo "cannot write" >&2; exit 1; } ;;
+  *" repo-probe "*) [ ! -e "$T/fail/probe-unanswered" ] || { echo "no answer" >&2; exit 75; }; [ ! -e "$T/fail/probe" ] || { echo "cannot write" >&2; exit 1; } ;;
   *" ensure-clones "*) [ ! -e "$T/fail/ensure" ] || { echo "fatal: no space left" >&2; echo "FAILED ${@: -1}"; exit 1; } ;;
   *) exit 64 ;;
 esac'
@@ -244,6 +247,7 @@ ensure|factory clone"
     [ "$(grep -c 'Project paused' "$T/ntfy")" -eq 2 ]
     [ "$(grep -c 'Project not started' "$T/ntfy")" -eq 2 ]
     ! grep -qE '^(sudo|git)' "$CALLS" || false
+    ! grep -q 'repos/evil' "$CALLS" || false
 }
 
 @test "a project is left as it is while GitHub cannot say whether it was transferred" {
@@ -253,6 +257,14 @@ ensure|factory clone"
     tick
     [ "$(line reli)" = reli ]
     [ "$(ntfys)" -eq 0 ]
+}
+
+@test "a foreign repository named like a running project is never looked up" {
+    tick
+    register evil/reli
+    tick
+    grep -q "Project not started: reli | evil/reli" "$T/ntfy"
+    [ ! -s "$CALLS" ]
 }
 
 @test "a name clash is never answered by cancelling the project that runs" {
@@ -301,6 +313,64 @@ ensure|factory clone"
     cp "$T/gh.ok" "$T/bin/gh"
     tick
     [ "$(line newproj)" = "newproj active" ]
+}
+
+blames_nothing() { ! grep -qE 'unregister|cancelled' "$T/ntfy"; }
+
+@test "an outage at any lookup blames nothing, and a refusal found there later is still sent, once" {
+    tick
+    # the other owner's repository of the name
+    register Alex-Siri-ltd/org; echo "Alex-Siri-ltd/org Alex-Siri-ltd/org false" >> "$T/github"
+    # the repository the list has, for one that was unregistered
+    sed -i 's/^reli$/reli paused unregistered/' "$ARCHON_PROJECTS_FILE"
+    unregister alexsiri7/reli; register Alex-Siri-ltd/reli
+    echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
+    # the origin of the clone that is there
+    register alexsiri7/cloned; mkdir -p "$BASE_DIR/cloned/.git"
+    echo https://github.com/alexsiri7/other.git > "$BASE_DIR/cloned/.git/origin"
+    printf 'alexsiri7/%s\n' org reli other > "$T/outage"
+    tick; tick
+    [ "$(ntfys)" -eq 3 ]
+    [ "$(grep -c "step '\(repository\|clone\)': GitHub: gh: Bad Gateway" "$T/ntfy")" -eq 3 ]
+    blames_nothing
+    : > "$T/outage"
+    tick
+    tick
+    [ "$(ntfys)" -eq 6 ]
+    grep -q "org is .*step 'repository': alexsiri7/org is a different repository" "$T/ntfy"
+    grep -q "reli is .*step 'repository': .* has alexsiri7/reli under that name" "$T/ntfy"
+    grep -q "cloned is .*step 'clone': .* is not a clone of" "$T/ntfy"
+}
+
+@test "a write probe GitHub did not answer blames nothing, and a real refusal later is still sent" {
+    tick
+    register alexsiri7/newproj; touch "$T/fail/probe-unanswered"
+    tick; tick
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "step 'write access': no answer" "$T/ntfy"
+    blames_nothing
+    rm "$T/fail/probe-unanswered"; touch "$T/fail/probe"
+    tick; tick
+    [ "$(ntfys)" -eq 2 ]
+    grep -q "step 'write access': cannot write" "$T/ntfy"
+}
+
+@test "while a move has both names registered an outage is not reported" {
+    tick
+    register Alex-Siri-ltd/reli
+    echo alexsiri7/reli > "$T/outage"
+    tick
+    [ "$(ntfys)" -eq 0 ]
+}
+
+@test "a registered repository GitHub does not have is refused, not taken for an outage" {
+    tick
+    register alexsiri7/gone; echo "alexsiri7/gone missing" >> "$T/github"
+    tick
+    grep -q "step 'repository': .*unregister or rename" "$T/ntfy"
+    echo alexsiri7/gone > "$T/outage"      # says nothing new
+    tick
+    [ "$(ntfys)" -eq 1 ]
 }
 
 @test "a GitHub call or a clone that hangs is cut off, and reported as that" {

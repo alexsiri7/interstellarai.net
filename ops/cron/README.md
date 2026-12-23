@@ -718,18 +718,20 @@ listed but lacks its clone or its place in `/etc/archon-user/projects` goes thro
 same steps, and until they are done issue-pickup neither triages nor claims its issues
 (`project_setup_gap`).
 
-A failed step is retried every tick and sent once by ntfy, with the step's name; when
-GitHub did not answer, it says so. While a repository is being moved and both its names
-are registered, the second is not reported. A
-started project gets one ntfy. When a step after `wrapper list` fails, a second ntfy
-says the project was added to `/etc/archon-user/projects`. A `paused` or `cancelled`
-line is the owner's and is never changed. A project Lachesis no longer lists becomes
-`paused unregistered`, with one ntfy; nothing is deleted, and registering it again
-starts it again. Another owner's repository of the same name does not keep it running;
-one GitHub says it was transferred to does, and the active line is rewritten to the
-registered owner. A `list_repos` that fails or is empty changes nothing. A host with no
-list starts from `archon-projects.seed`; a seed project its list leaves out is added as
-paused (or cancelled), never started. `--dry-run` prints what a tick would change. To
+A failed step is retried every tick and sent once by ntfy, with the step's name. When
+GitHub did not answer a check (`repository`, `write access`, or whose clone is already
+there), the ntfy says nothing is known to be wrong with the repository, and a refusal at
+that step later is still sent. A failed clone is reported with git's own error or as cut
+off. While a repository is being moved and both its names are registered, the second is
+not reported. A started project gets one ntfy. When a step after `wrapper list` fails, a
+second ntfy says the project was added to `/etc/archon-user/projects`. A `paused` or
+`cancelled` line is the owner's and is never changed. A project Lachesis no longer lists
+becomes `paused unregistered`, with one ntfy; nothing is deleted, and registering it
+again starts it again. Another owner's repository of the same name does not keep it
+running; one GitHub says it was transferred to does, and the active line is rewritten to
+the registered owner. A `list_repos` that fails or is empty changes nothing. A host with
+no list starts from `archon-projects.seed`; a seed project its list leaves out is added
+as paused (or cancelled), never started. `--dry-run` prints what a tick would change. To
 pause or stop a project, set its state; to resume it, remove the state. Do not delete
 the line: a registered project without one counts as new and starts, except one in
 `archon-projects.seed`, which comes back paused (or cancelled).

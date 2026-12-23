@@ -648,6 +648,7 @@ STUB
     [[ "$output" != *ghs_apptoken* ]]
     run "$W" repo-probe alexsiri7/notlisted          # no installation token for it
     [ "$status" -eq 1 ]
+    [[ "$output" == *"gets no token for alexsiri7"* ]]
     for bad in evil/x alexsiri7/a/b alexsiri7/a..b alexsiri7/-x x; do
         run "$W" repo-probe "$bad"
         [ "$status" -eq 64 ]
@@ -683,16 +684,62 @@ STUB
     chmod +x "$T/home/.local/bin/timeout" "$T/home/.local/bin/git"
     run "$W" ensure-clones reli
     [ "$status" -eq 1 ]
-    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"token set up"* ]]
+    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"failed"* ]]
     SECONDS=0
     run "$W" repo-probe alexsiri7/notlisted
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 75 ]
     printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
     cp "$T/home/.local/bin/git" "$T/home/.local/bin/curl"
     run "$W" repo-probe Alex-Siri-ltd/filmduel
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 75 ]
     cp "$T/home/.local/bin/git" "$T/minter"
     run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+    [ "$SECONDS" -lt 15 ]
+}
+
+@test "repo-probe tells an error on GitHub's side from a refusal" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    while read -r answer want; do
+        printf '#!/usr/bin/env bash\nprintf %s\n' "$answer" > "$T/home/.local/bin/curl"
+        run "$W" repo-probe Alex-Siri-ltd/filmduel
+        [ "$status" -eq "$want" ] || { echo "$answer: $status"; return 1; }
+    done <<<"403 1
+404 1
+429 75
+502 75
+000 75"
+    printf '#!/usr/bin/env bash\nexit 22\n' > "$T/minter"      # its request to GitHub failed
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+}
+
+@test "a clone through the App: git's own error, its limit and the token minter's limits" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    rm -rf "$T/home/repos"
+    printf '#!/usr/bin/env bash\nshift; exec %s 1 "$@"\n' "$(command -v timeout)" > "$T/home/.local/bin/timeout"
+    app_git() {   # what git does when it has the App's token
+        printf '#!/usr/bin/env bash\n[ -n "${GH_TOKEN:-}" ] || { echo "fatal: repository not found" >&2; exit 128; }\n%s\n' "$1" > "$T/home/.local/bin/git"
+        chmod +x "$T/home/.local/bin/git" "$T/home/.local/bin/timeout"
+    }
+    app_git 'echo "fatal: error: 502" >&2; exit 128'
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"git clone of filmduel failed: fatal: error: 502"* ]]
+    app_git 'exec sleep 20'
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"failed"* ]]
+    cp "$T/minter" "$T/minter.ok"
+    SECONDS=0
+    # the token for the clone itself: the second one asked for
+    sed "2i [ \"\$1\" != --owner ] || mkdir $T/minted 2>/dev/null || exec sleep 20" "$T/minter.ok" > "$T/minter"
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ] && [ -d "$T/minted" ]
+    sed '2i [ "$1" != --installations ] || exec sleep 20' "$T/minter.ok" > "$T/minter"
+    run "$W" ensure-clones filmduel
     [ "$status" -eq 1 ]
     [ "$SECONDS" -lt 15 ]
 }

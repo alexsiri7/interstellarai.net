@@ -20,9 +20,9 @@
 #
 # State in $ONBOARD_STATE_DIR (default ~/.local/state/archon-cron/onboard):
 #   setup-<name>   the steps are under way (project_setup_gap holds pickup)
-#   failed-<key>   the failed steps already reported, one per line
+#   failed-<key>   the failures already reported, one "<1|2> <step>" per line
 #   outbox/        ntfys not delivered yet: title on line 1, then the message;
-#                  a failure's is failed-<key>:<step>
+#                  a failure's is failed-<key>:<1|2>-<step>
 
 set -uo pipefail
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
@@ -151,7 +151,8 @@ seed_list() {
 
 # ------------------------------------------------------------------ one project
 # The steps set STEP before they start and WHY when they fail. They return 1
-# when they refuse or fail, 2 when GitHub did not answer.
+# when they refuse or fail, 2 when GitHub did not answer, which is no verdict on
+# the repository.
 STEP="" WHY=""
 
 last_line() { tail -n 1 <<<"$1" | cut -c1-200; }
@@ -229,7 +230,7 @@ clone_project() {
 
 # set_up <registered owner/repo> <listed name or ""> <listed owner/repo or "">
 set_up() {
-  local full="$1" name="$2" repo out new CANONICAL=""
+  local full="$1" name="$2" repo out rc new CANONICAL=""
   STEP="owner"
   if ! plainly_named "$full"; then
     WHY="not a plainly named repository of alexsiri7 or Alex-Siri-ltd"; return 1
@@ -239,7 +240,8 @@ set_up() {
   name="${name:-${CANONICAL##*/}}"
   full="${full%%/*}/$name" repo="${CANONICAL%%/*}/$name"
   STEP="write access"
-  if ! out=$(runas_wrapper repo-probe "$repo" 2>&1); then WHY=$(last_line "$out"); return 1; fi
+  out=$(runas_wrapper repo-probe "$repo" 2>&1); rc=$?
+  if [ "$rc" != 0 ]; then WHY=$(last_line "$out"); [ "$rc" != 75 ] || return 2; return 1; fi
 
   if [ "$DRY_RUN" = 1 ]; then
     log "would start $full: $(project_setup_gap "$name"); clone, wrapper list, factory clone, list"
@@ -287,24 +289,26 @@ clear_failures() {
   rm -f "$ONBOARD_STATE_DIR/$key" "$ONBOARD_STATE_DIR/outbox/$key":*
 }
 
-# report_failure <owner/repo> <1|2> — the failed STEP, once until the project is
-# up. 2 when it failed only because GitHub did not answer.
+# report_failure <owner/repo> <1|2> — the failed STEP, with the status it
+# returned. Each status is sent once until the project is up: a 2 must not hide a
+# later 1, and after a 1 a 2 has nothing to add.
 report_failure() {
-  local shown key reported advice
+  local shown key reported again="this step is not reported again" advice
   shown=$(tr -c '[:alnum:]._/\n-' '?' <<<"${1:0:120}")
   key=$(failure_key "$1")
   reported="$ONBOARD_STATE_DIR/$key"
   log "$shown: failed at step '$STEP': $WHY"
-  grep -qxF -- "$STEP" "$reported" 2>/dev/null && return 0
+  grep -qxF -e "1 $STEP" -e "$2 $STEP" "$reported" 2>/dev/null && return 0
   case "$2:$STEP" in
-    2:*) advice="GitHub did not answer, so nothing is known to be wrong with the repository." ;;
+    2:*) again="reported again only if it fails for another reason than GitHub not answering"
+         advice="Nothing is known to be wrong with the repository." ;;
     # The list knows projects by bare name, which may be another project's here.
     1:owner|1:repository) advice="To stop trying, unregister or rename that repository." ;;
     *) advice="To stop trying, set '${shown##*/} cancelled' in $OWNER_LIST." ;;
   esac
-  queue_ntfy "$key:${STEP// /-}" "Project not started: ${shown##*/}" \
-    "$shown is registered in Lachesis, but setting it up failed at step '$STEP': $WHY. It is retried every 15 minutes and this step is not reported again. $advice" \
-    && echo "$STEP" >> "$reported"
+  queue_ntfy "$key:$2-${STEP// /-}" "Project not started: ${shown##*/}" \
+    "$shown is registered in Lachesis, but setting it up failed at step '$STEP': $WHY. It is retried every 15 minutes and $again. $advice" \
+    && echo "$2 $STEP" >> "$reported"
 }
 
 # ---------------------------------------------------------------------- tick

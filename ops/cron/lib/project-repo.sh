@@ -76,8 +76,9 @@ project_repo() {
 # project_repo_names <name> — every <owner>/<repo> the project can go by. The
 # list names the owner Lachesis has it registered under; after a transfer GitHub
 # answers with the new owner, and archon keeps the one it first recorded, in its
-# database and workspace paths. onboard-projects.sh refuses two repositories
-# that share a name, so each of these is the project.
+# database and workspace paths. This assumes the two owners never hold different
+# repositories of one name: onboard-projects.sh looks for one only when it sets
+# up an Alex-Siri-ltd repository, and nothing checks lines written by hand.
 project_repo_names() {
   printf '%s\n' "alexsiri7/$1" "Alex-Siri-ltd/$1"
 }

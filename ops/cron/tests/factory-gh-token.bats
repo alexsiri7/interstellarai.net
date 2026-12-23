@@ -23,8 +23,9 @@ setup() {
     cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$ARGV"
-url=""
+url="" fails="${STUB_FAILS:-}"
 for a in "$@"; do [[ "$a" == http*://* ]] && url="$a"; done
+[ -z "$fails" ] || [[ "$url" != *"$fails" ]] || exit 22
 case "$url" in
     */app/installations)
         if [ -n "${STUB_INSTALLATIONS:-}" ]; then printf '%s' "$STUB_INSTALLATIONS"
@@ -112,4 +113,14 @@ app_env() {  # app_env <space-separated FACTORY_APP_OWNERS>
     [ "$output" = ghs_realtoken_for_2002 ]
     grep -q '/app/installations/2002/access_tokens' "$ARGV"
     ! grep -q '/app/installations/1001/access_tokens' "$ARGV"
+}
+
+@test "a failed request to GitHub does not exit like a missing installation" {
+    app_env "good-login other-login"
+    run "$SCRIPT" --owner other-login
+    [ "$status" -eq 1 ]
+    for path in /app/installations /access_tokens; do
+        STUB_FAILS="$path" run "$SCRIPT" --owner good-login
+        [ "$status" -eq 22 ]
+    done
 }
