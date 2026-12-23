@@ -106,6 +106,22 @@ load_lib() { unset _ARCHON_RUN_AS_SH; source "$LIB/run-as.sh"; }
     [ "$status" -eq 0 ]
 }
 
+@test "deploy evidence: asiri mode keeps it in a 0600 file, archon mode hands it to the wrapper" {
+    load_lib
+    dir="$HOME/.local/state/archon-cron/deploy-evidence"
+    mkdir -p "$dir"; touch -d '15 days ago' "$dir/old.md"
+    path=$(echo evidence | runas_store_deploy_evidence reli 0123456789abcdef)
+    [ "$path" = "$dir/reli-0123456789ab.md" ]
+    [ "$(cat "$path")" = evidence ]
+    [ "$(stat -c %a "$path")" = 600 ]
+    [ "$(ls -A "$dir")" = reli-0123456789ab.md ]
+    export ARCHON_RUN_AS=archon
+    load_lib
+    printf '#!/usr/bin/env bash\necho "$*"; cat\n' > "$T/bin/sudo"
+    run runas_store_deploy_evidence reli 0123456789abcdef <<<evidence
+    [ "$output" = $'-n -u archon /usr/local/bin/archon-as-archon deploy-evidence reli 0123456789abcdef\nevidence' ]
+}
+
 @test "drain mode: launching scripts skip the tick" {
     export ARCHON_RUN_AS=drain
     load_lib

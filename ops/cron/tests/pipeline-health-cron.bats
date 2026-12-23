@@ -1180,6 +1180,7 @@ setup_prod_deploy_env() {
     load_fn prod_deploy_failure_comment
     load_fn check_prod_deploy
     load_escalation_closes
+    railway_evidence() { return 1; }  # as without a Railway token
 }
 
 PROD_DEPLOY_ALERTS_FIXTURE='[
@@ -1251,6 +1252,43 @@ head_aged() { HEAD_FIXTURE='{"sha":"aaa","ts":"'"$(date -u -d "@$(( $(date +%s) 
     [ -f "$STATE_DIR/prod-deploy-failed-test-project-aaa" ]
     assert_settled_launch health-prod-deploy-aaa
     assert_settle_parks_filed_body
+}
+
+@test "check_prod_deploy names the stored Railway evidence in the issue, and only its path" {
+    setup_prod_deploy_env
+    source "${SCRIPT_FILE%/*}/lib/markdown.sh"
+    HEAD_RUNS_FIXTURE='[{"name":"Staging → Production Pipeline","conclusion":"failure","createdAt":"2026-09-16T01:46:08Z","updatedAt":"2026-09-16T01:49:29Z","url":"https://example.com/runs/3"}]'
+    railway_evidence() { printf '%s\n' "$*" > "$STATE_DIR/evidence-args"; echo "/state/test-project-aaa.md"; }
+    stub_gh_for_prod_deploy
+
+    check_prod_deploy "test-project"
+
+    [ "$(cat "$STATE_DIR/evidence-args")" = "test-project aaa 2026-09-16T01:46:08Z 2026-09-16T01:49:29Z" ]
+    grep -q '^\*\*Railway evidence\*\*: `/state/test-project-aaa.md` .*untrusted' "$STATE_DIR/issue-body"
+    assert_settled_launch health-prod-deploy-aaa
+    assert_settle_parks_filed_body
+}
+
+@test "check_prod_deploy without Railway evidence files the issue as it did before" {
+    setup_prod_deploy_env
+    HEAD_DEPLOYMENTS_FIXTURE='[{"id":7,"sha":"aaa","environment":"production","created_at":"2026-09-16T01:49:26Z"}]'
+    DEPLOY_STATUS_FIXTURE=failure
+    railway_evidence() { printf '%s|' "$@" > "$STATE_DIR/evidence-args"; return 1; }
+    stub_gh_for_prod_deploy
+
+    check_prod_deploy "test-project"
+
+    # A deployments-API signal has no run to match a commitless deployment to.
+    [ "$(cat "$STATE_DIR/evidence-args")" = "test-project|aaa|||" ]
+    [ "$(sed -n '/^\*\*Deployed at/,$p' "$STATE_DIR/issue-body")" = '**Deployed at**: 2026-09-16T01:49:26Z
+
+Auto-filed by `pipeline-health-cron.sh`. Prod deploy is a pipeline bottleneck — archon has been fired immediately. This issue is tagged `archon:in-progress` so the pickup cron will not double-fire.
+
+### Steps
+1. Inspect deploy logs at https://github.com/alexsiri7/test-project/deployments
+2. Identify root cause (Railway config? env var? build error? migration?)
+3. Fix on a branch, land, confirm next deploy goes green' ]
+    assert_settled_launch health-prod-deploy-aaa
 }
 
 # ── check_prod_deploy: one open issue per failing deploy step (#325) ───────

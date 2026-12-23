@@ -37,6 +37,7 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 - `ANNIE_GAME_EXPORT_TOKEN` — an Annie personal API token with the `game-export` scope, which reaches only `GET /api/projects/<id>/game/export`. `story-sync.sh` uses it in bundle mode to fetch a game's bundle. Stored by `ops/cron/story-sync-token-setup`, which checks it against Annie first. Without it a bundle-mode project fails with an ntfy.
 - `NTFY_TOPIC` — private ntfy.sh topic for notifications. No fallback default; scripts fail loud if missing, except `lachesis-report.sh`, which sends one escalation per account per stale-fuel episode (no current reading within 2h, even after a probe), naming why the probe failed or did not run. Without the topic, or while ntfy.sh is unreachable, it still reports, only logs `cannot escalate: …` and retries every tick.
 - `CLAUDE_ACCOUNTS` — optional override of the colon-separated Claude config dirs `lib/claude-auth.sh` defaults to (read by `sweep-audits.sh` and `pipeline-health-cron.sh`).
+- `RAILWAY_TOKEN_<REPO>` — one optional key per Railway-hosted repository, its name in upper case with every other character as `_` (`RAILWAY_TOKEN_MUSENMINGLE`): a Railway **project token** for the production environment, read only by `pipeline-health-cron.sh` to give the run fixing a failed deploy its log and settings (`lib/railway-evidence.sh`). Railway has no read-only token, so it could also deploy; the script only sends queries. Without it the run starts without that file.
 - `CLOUDFLARE_DNS_API_TOKEN`, `SENTRY_AUTH_TOKEN` — stored, but read by no script here.
 
 **Adding a secret.** From the author's logged-in CLI (the service token is read-only), with the value on stdin from its source and never typed on a command line, e.g. `openssl rand -hex 32 | doppler secrets set NAME --project factory --config prd`. Then add the name to the `secrets_load` call of the script that needs it.
@@ -502,6 +503,7 @@ everything, one section.
 | `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
+| `lib/railway-evidence.sh` | sourced by `pipeline-health-cron.sh` | a failed Railway deploy's log and settings, as a local file for the run |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
 | `archon-projects.txt` | data | canonical list of managed project slugs under `alexsiri7/` |
 | `ops-self-update.sh` | every 10 min | keeps this checkout on origin/main |
@@ -835,8 +837,10 @@ tick instead of being treated as handled, plus a 2h per-project cooldown on open
 PR), prod-deploy health (status API + HTTP probe; a deploy whose Actions run fails at
 the same workflow / job / step as an open "Prod deploy failed" issue it filed, whatever
 that issue's labels, is one comment on that issue, not a new issue and run (#325); a
-deployments-API failure links no run, names no step and is filed as before; the
-archon-ship runs it fires on "Main CI red" and "Prod deploy failed" issues are settled
+deployments-API failure links no run, names no step and is filed as before; a filed
+failure names a local file with Railway's log and settings for the run to read, when
+`lib/railway-evidence.sh` could store one (#568); the archon-ship runs
+it fires on "Main CI red" and "Prod deploy failed" issues are settled
 by `lib/settle-ship-outcome.sh` when they exit, so one that ends without a PR parks its
 issue `archon:skipped` instead of leaving it `archon:in-progress`), zombie-run reaping,
 disk pressure, stall detection, PR-CI retry (fires `archon-assist` on open archon PRs
@@ -1313,6 +1317,28 @@ The review workflow comes from the shared pack, whose verdict has no such outcom
 `secrets_load NAME...` / `secret_get NAME`: named keys from Doppler `factory/prd`
 through the read-only service token, `secrets.env` as the fallback, nothing exported
 (see "Secrets")
+
+### `lib/railway-evidence.sh`
+
+`railway_evidence PROJECT SHA [RUN_CREATED RUN_UPDATED]` prints the path of a Markdown
+file about the failed Railway deployments of that commit, at most three services (#568):
+the failed stage and its reason, the start, pre-deploy and healthcheck settings (those
+the deployment used beside those set now), the variable names, and the last 100 lines of
+the deploy log, or of the build log when the build failed. Runs hold no Railway token;
+this reads as the owner with `RAILWAY_TOKEN_<REPO>` (see "Secrets"). A deployment that
+records no commit (deployed by image or `railway up`) counts only when it was created
+while the failed Actions run ran. The service's variable values are used in memory to
+redact the text, then secret shapes, emails and IPv4 addresses go too; when the values
+cannot be read, the log and reason are withheld. Redaction can still miss a sealed
+variable's value, a value, a line of one or a URL password under 8 characters, a name or
+a phone number, so the text never goes into the issue. The file (0600; files older than
+14 days are removed when the next one is stored) is stored by
+`runas_store_deploy_evidence` in `lib/run-as.sh`: through `archon-as-archon
+deploy-evidence` in archon mode, under `~/.local/state/archon-cron/deploy-evidence/`
+otherwise. No token, a failed project lookup or deployments listing, no matching
+deployment or a failed store is one log line and no file. A later read that fails
+(settings and variables, events, log) logs nothing: the file is stored with that part
+marked `not read` or `withheld`
 
 ### `lib/pg-backup.sh`
 
