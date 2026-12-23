@@ -347,6 +347,23 @@ triage_goes_to_main() {
     triage_goes_to_main
 }
 
+@test "route on: a triage trial agy can take launches on agy, asked once" {
+    route_on; sized_trial
+    echo "ANTIGRAVITY=on" > "$T/home/.config/archon-cron/antigravity"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12"
+    [ "$status" -eq 0 ]
+    m=antigravity/gemini-3.8-flash-medium
+    grep -q "archon-as-archon workflow run archon-triage-issue --model small=$m --model medium=$m --model large=$m triage #12$" "$T/argv"
+    [ "$(grep -c '^route_run ' "$LACHESIS_ARGV")" -eq 1 ]
+}
+
+@test "route on: a sized triage answered with Requesty is asked again without the size" {
+    route_on; sized_trial "echo '{\"via\": \"requesty\", \"model\": \"x\"}'"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    triage_goes_to_main
+}
+
 @test "route on: a refused sized ask is asked again without the size" {
     route_on; sized_trial "exit 1"
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"

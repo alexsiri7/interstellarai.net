@@ -173,6 +173,12 @@ quota_route_account() {
   reason=$(jq -r '.reason // ""' <<<"$json")
   # shellcheck source=lib/antigravity.sh
   source "$(dirname "${BASH_SOURCE[0]}")/antigravity.sh"
+  # A sized ask may draw a Requesty trial, which nothing here can launch.
+  if [ -n "${QUOTA_RUN_SIZE:-}" ] && [ "$via" != allowance ] \
+      && [ "$via" != "$ANTIGRAVITY_PROVIDER_ID" ]; then
+    QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
+    return
+  fi
   if [ "$via" = "$ANTIGRAVITY_PROVIDER_ID" ]; then
     # An Antigravity model (lib/antigravity.sh, #358): its tiers go to agy, and
     # any node that pins Claude runs on the factory account, so the factory's
