@@ -127,7 +127,7 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
     [ ! -s "$CALLS" ]
     [ "$(ntfys)" -eq 5 ]
     [ "$(grep -c "failed at step 'owner'" "$T/ntfy")" -eq 5 ]
-    ! grep -qE 'evil|etc|-rf' "$ARCHON_PROJECTS_FILE"
+    ! grep -qE 'evil|etc|-rf' "$ARCHON_PROJECTS_FILE" || false
 }
 
 @test "a fork, a repository that moved to a foreign owner and a name in use are refused before the write probe" {
@@ -137,9 +137,9 @@ sudo -u archon /usr/local/bin/archon-as-archon ensure-clones newproj" ]
     register Alex-Siri-ltd/reli; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
     register Alex-Siri-ltd/taken; echo "Alex-Siri-ltd/taken Alex-Siri-ltd/taken false" >> "$T/github"
     tick
-    ! grep -qE '^(sudo|git)' "$CALLS"
+    ! grep -qE '^(sudo|git)' "$CALLS" || false
     [ "$(grep -c "failed at step 'repository'" "$T/ntfy")" -eq 4 ]
-    ! grep -qE 'forked|moved|taken|Alex-Siri-ltd' "$ARCHON_PROJECTS_FILE"
+    ! grep -qE 'forked|moved|taken|Alex-Siri-ltd' "$ARCHON_PROJECTS_FILE" || false
 }
 
 @test "each failed step leaves the project unlisted, is reported once by name, and is finished on a later tick" {
@@ -178,7 +178,7 @@ ensure|factory clone"
     rm "$T/fail/ensure"
     tick
     [ -z "$(project_setup_gap gut-tracker)" ]
-    ! grep -q '^git clone' "$CALLS"               # the clone that was there is kept
+    ! grep -q '^git clone' "$CALLS" || false               # the clone that was there is kept
     grep -q "Project started: gut-tracker" "$T/ntfy"
 }
 
@@ -188,7 +188,7 @@ ensure|factory clone"
     register alexsiri7/archon-home
     tick
     [ "$(cat "$BASE_DIR/archon-home/file")" = keep ]
-    ! grep -qE '^git clone|project-add' "$CALLS"
+    ! grep -qE '^git clone|project-add' "$CALLS" || false
     grep -q "failed at step 'clone'" "$T/ntfy"
 }
 
@@ -243,7 +243,7 @@ ensure|factory clone"
     [ "$(line kith)" = "kith paused unregistered" ]
     [ "$(grep -c 'Project paused' "$T/ntfy")" -eq 2 ]
     [ "$(grep -c 'Project not started' "$T/ntfy")" -eq 2 ]
-    ! grep -qE '^(sudo|git)' "$CALLS"
+    ! grep -qE '^(sudo|git)' "$CALLS" || false
 }
 
 @test "a project is left as it is while GitHub cannot say whether it was transferred" {
@@ -260,7 +260,7 @@ ensure|factory clone"
     register Alex-Siri-ltd/reli
     tick
     [ "$(ntfys)" -eq 1 ]
-    ! grep -q cancelled "$T/ntfy"
+    ! grep -q cancelled "$T/ntfy" || false
 }
 
 @test "while a move has both names registered nothing is reported, and a later failure still is" {
@@ -297,7 +297,7 @@ ensure|factory clone"
     stub gh 'echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1'
     tick
     grep -q "step 'repository': GitHub: gh: Bad Gateway (HTTP 502)" "$T/ntfy"
-    ! grep -qE 'unregister|cancelled' "$T/ntfy"
+    ! grep -qE 'unregister|cancelled' "$T/ntfy" || false
     cp "$T/gh.ok" "$T/bin/gh"
     tick
     [ "$(line newproj)" = "newproj active" ]
@@ -335,7 +335,7 @@ ensure|factory clone"
     rm "$T/fail/ntfy"
     tick
     grep -q "Project not started: foo-web | .*step 'clone'" "$T/ntfy"
-    ! grep -q "Project not started: foo |" "$T/ntfy"
+    ! grep -q "Project not started: foo |" "$T/ntfy" || false
 }
 
 @test "a failed factory clone is reported with its reason" {
@@ -349,8 +349,8 @@ ensure|factory clone"
     tick
     register alexsiri7/oldname; echo "alexsiri7/oldname alexsiri7/newname false" >> "$T/github"
     tick; tick
-    ! grep -qE '^(sudo|git)' "$CALLS"
-    ! grep -qE 'oldname|newname' "$ARCHON_PROJECTS_FILE"
+    ! grep -qE '^(sudo|git)' "$CALLS" || false
+    ! grep -qE 'oldname|newname' "$ARCHON_PROJECTS_FILE" || false
     [ "$(ntfys)" -eq 1 ]
 }
 
@@ -378,7 +378,7 @@ ensure|factory clone"
     sed -i '2i case "$*" in *repo-probe*) rm -f "$ARCHON_PROJECTS_FILE" ;; esac' "$T/bin/sudo"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    ! grep -qE 'punland|word-coach-annie|impackto-ops' "$CALLS"
+    ! grep -qE 'punland|word-coach-annie|impackto-ops' "$CALLS" || false
 }
 
 @test "a failed or empty list_repos changes nothing" {
@@ -420,7 +420,7 @@ ensure|factory clone"
     [[ "$output" != *"would start alexsiri7/punland"* ]]
     [ ! -e "$ARCHON_PROJECTS_FILE" ] && [ ! -e "$ONBOARD_STATE_DIR" ] && [ ! -e "$BASE_DIR/newproj" ]
     [ "$(ntfys)" -eq 0 ]
-    ! grep -qE 'git clone|project-add|ensure-clones' "$CALLS"
+    ! grep -qE 'git clone|project-add|ensure-clones' "$CALLS" || false
 }
 
 @test "outside ARCHON_RUN_AS=archon it does nothing" {
