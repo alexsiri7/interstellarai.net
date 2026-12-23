@@ -23,20 +23,16 @@ TOKEN_DIR="$HOME/.config/archon-cron/google-setup"
 STATE_DIR="$HOME/.local/state/archon-cron/google-setup"
 # shellcheck source=lib/archon-projects.sh
 . "$CRON_DIR/lib/archon-projects.sh"
+# shellcheck source=lib/human-labels.sh
+. "$CRON_DIR/lib/human-labels.sh"
+# shellcheck source=lib/secrets.sh
+. "$CRON_DIR/lib/secrets.sh"
 load_archon_projects PROJECTS
 
 usage() { echo "usage: $0 [--dry-run | --connect-doppler <repo>]" >&2; exit 2; }
 
-# token_works <file> — Doppler accepts the token. The empty configuration keeps
-# the CLI off the owner's own login.
-token_works() {
-  local cfg rc=0
-  cfg=$(mktemp -d) || return 1
-  DOPPLER_TOKEN=$(tr -d '[:space:]' < "$1") doppler --configuration "$cfg/doppler.yaml" \
-    secrets --only-names --json >/dev/null 2>&1 || rc=$?
-  rm -rf "$cfg"
-  return "$rc"
-}
+# token_works <file> — Doppler accepts the token.
+token_works() { ARCHON_CRON_DOPPLER_TOKEN="$1" secrets_doppler_json >/dev/null 2>&1; }
 
 connect_doppler() {
   local repo="$1" project known=0 listing
@@ -86,7 +82,6 @@ for p in "${PROJECTS[@]}"; do
   ARGS+=("$p=$gh_repo")
 done
 
-# shellcheck source=lib/secrets.sh
-. "$CRON_DIR/lib/secrets.sh"
 secrets_load NTFY_TOPIC
-NTFY_TOPIC="${NTFY_TOPIC:-}" python3 "$CRON_DIR/lib/google_setup.py" "${ARGS[@]}"
+NTFY_TOPIC="${NTFY_TOPIC:-}" HUMAN_NEEDED_LABEL="$HUMAN_NEEDED_LABEL" GOOGLE_SETUP_TOKEN_DIR="$TOKEN_DIR" \
+  python3 "$CRON_DIR/lib/google_setup.py" "${ARGS[@]}"

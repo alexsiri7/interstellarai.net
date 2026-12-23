@@ -15,7 +15,7 @@ setup() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$*" in
-  *"--only-names"*) [ "$DOPPLER_TOKEN" = good ] ;;
+  *"secrets download"*) [ "$DOPPLER_TOKEN" = good ] && echo '{}' ;;
   "projects --json") printf '%s\n' "${LISTED:-[]}" ;;
   *"tokens create"*) [ -z "${NO_TOKEN:-}" ] && printf 'dp.st.SENTINEL' ;;
 esac
@@ -68,6 +68,22 @@ STUB
     run "$CRON/google-setup.sh" --dry-run
     [ "$status" -eq 0 ]
     [ "$output" = "--dry-run gut-tracker=alexsiri7/gut-tracker moved=Alex-Siri-ltd/moved" ]
+}
+
+@test "a run does nothing while another holds the lock" {
+    printf '#!/usr/bin/env bash\ntouch "$HOME/ran"\n' > "$HOME/.local/bin/python3"
+    chmod +x "$HOME/.local/bin/python3"
+    state="$HOME/.local/state/archon-cron/google-setup"
+    mkdir -p "$state"
+    exec 8>"$state/lock"
+    flock -n 8
+    run "$CRON/google-setup.sh"
+    [ "$status" -eq 0 ]
+    [ -n "$output" ]
+    [ ! -e "$HOME/ran" ]
+    exec 8>&-
+    run "$CRON/google-setup.sh"
+    [ -e "$HOME/ran" ]
 }
 
 @test "google-setup.sh passes shellcheck" {

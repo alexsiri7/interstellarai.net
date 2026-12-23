@@ -69,14 +69,17 @@ p = w["projects"].get(flags.get("project", ""))
 def named(*prefix): return words[:len(prefix)] == list(prefix)
 if named("projects", "list"):
     end(json.dumps([{"projectId": k, "labels": v["labels"]} for k, v in w["projects"].items()]))
+if named("auth", "list"): end(json.dumps([{"account": "owner@example.net", "status": "ACTIVE"}]))
 if named("projects", "create"):
     k, _, v = flags["labels"].partition("=")
-    w["projects"][words[2]] = {"labels": {k: v}, "billing": False, "apis": [], "accounts": {}, "bindings": [], "keys": []}
+    w["projects"][words[2]] = {"labels": {k: v}, "billing": {"name": "x/billingInfo", "billingEnabled": False}, "apis": [], "accounts": {}, "bindings": [{"role": "roles/owner", "members": ["user:owner@example.net"]}], "keys": []}
     end()
 if named("billing"):
-    end(json.dumps({"name": "x/billingInfo", "billingEnabled": w["projects"][words[3]]["billing"]}))
+    end(json.dumps(w["projects"][words[3]]["billing"]))
 if named("projects", "get-iam-policy"):
-    end(json.dumps({"bindings": w["projects"][words[2]]["bindings"]}))
+    policy = w["projects"][words[2]]["bindings"]
+    if policy is None: end("", 1, "ERROR: [owner@example.net] does not have permission to access projects instance [x:getIamPolicy] (or it may not exist)")
+    end(json.dumps({"bindings": policy}))
 if named("projects", "add-iam-policy-binding"):
     w["projects"][words[2]]["bindings"].append({"role": flags["role"], "members": [flags["member"]]}); end()
 if named("services", "list"): end(json.dumps([{"config": {"name": a}} for a in p["apis"]]))
@@ -94,6 +97,7 @@ end("", 99, "stub: unknown " + line)
 '''
 
 READS = (
+    "auth list",
     "projects list",
     "projects get-iam-policy",
     "billing projects describe",
@@ -111,6 +115,7 @@ class World:
         self.home = home
         self.path = home / "world.json"
         self.alerts: list[tuple[str, str, str]] = []
+        self.ntfy_works = True
         self.save(calls=[], fail=[], projects={}, doppler={}, declaration=json.dumps(GUT))
 
     @property
@@ -153,6 +158,9 @@ class World:
             lines.append(f"{call['tool']} {line}")
         return lines
 
+    def state_file(self, suffix: str = "json") -> Path:
+        return self.home / f".local/state/archon-cron/google-setup/gut-tracker.{suffix}"
+
     def body(self) -> str:
         """The owner's issue as the last tick wrote it."""
         return next(c["stdin"] for c in self.data["calls"] if "--body-file" in c["args"])
@@ -168,12 +176,14 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("NTFY_TOPIC", "topic")
+    monkeypatch.setenv("HUMAN_NEEDED_LABEL", "human-needed")
+    monkeypatch.setenv("GOOGLE_SETUP_TOKEN_DIR", str(tmp_path / ".config/archon-cron/google-setup"))
     world = World(tmp_path)
     monkeypatch.setenv("WORLD", str(world.path))
 
     def notify(title: str, message: str, url: str = "") -> bool:
         world.alerts.append((title, message, url))
-        return True
+        return world.ntfy_works
 
     monkeypatch.setattr(gs, "notify", notify)
     return world
@@ -255,9 +265,12 @@ def test_a_refusal_does_not_repeat_the_rejected_text(world: World, capsys: pytes
 # ---------------------------------------------------------------- setup
 
 
-def test_no_declaration_does_nothing(world: World) -> None:
+def test_no_declaration_does_nothing_but_still_writes_the_heartbeat(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     world.save(declaration=None)
     assert world.tick() == 0
+    assert capsys.readouterr().out
     assert len(world.data["calls"]) == 1
     assert world.alerts == []
 
@@ -276,7 +289,7 @@ def test_a_first_run_sets_everything_up_and_a_second_changes_nothing(world: Worl
     ((email, keys),) = project["accounts"].items()
     assert email.endswith(f"-sync@{project_id}.iam.gserviceaccount.com")
     assert keys == 1
-    assert project["bindings"] == [
+    assert project["bindings"][1:] == [
         {"role": "roles/serviceusage.serviceUsageConsumer", "members": [f"serviceAccount:{email}"]}
     ]
     created = next(c for c in world.data["calls"] if "--api-target=service=calendar-json.googleapis.com" in c["args"])
@@ -301,7 +314,7 @@ def test_secret_values_travel_only_on_dopplers_stdin(
         assert call["topic"] is None
         assert (call["token"] == "dp.st.prd.gut") == (call["tool"] == "doppler")
         assert call["file_log_off"] == ("1" if call["tool"] == "gcloud" else None)
-    state = (world.home / ".local/state/archon-cron/google-setup/gut-tracker.json").read_text()
+    state = world.state_file().read_text()
     assert "SENTINEL" not in capsys.readouterr().out + str(world.alerts) + state
 
 
@@ -315,7 +328,7 @@ def test_a_failing_secret_command_logs_no_output(
     world.connect()
     world.save(fail=[command])
     assert world.tick() == 1
-    state = (world.home / ".local/state/archon-cron/google-setup/gut-tracker.json").read_text()
+    state = world.state_file().read_text()
     assert "SENTINEL" not in capsys.readouterr().out + str(world.alerts) + state
     assert "steps need the owner" in world.body()
 
@@ -338,15 +351,25 @@ def test_an_api_key_created_but_not_stored_is_stored_next_time(world: World) -> 
     assert not any("api-keys create" in line for line in world.changes())
 
 
-def test_a_lost_service_account_key_becomes_an_owner_step(world: World) -> None:
+def test_an_account_key_missing_from_doppler_becomes_an_owner_step(world: World) -> None:
     world.connect()
     world.save(fail=["set GOOGLE_SYNC_KEY"])
     world.tick()
     world.save(fail=[])
     assert world.tick() == 0
     assert not any("keys create" in line for line in world.changes())
-    assert "Delete an unusable key" in world.body()
+    assert "Store a key of" in world.body()
     assert len(world.alerts) == 1
+
+
+def test_renaming_a_stored_key_never_asks_to_delete_it(world: World) -> None:
+    world.connect()
+    world.tick()
+    world.declare(**_account(key="GOOGLE_RENAMED_KEY"))
+    assert world.tick() == 0
+    assert not any("keys create" in line for line in world.changes())
+    assert "`GOOGLE_RENAMED_KEY`" in world.body()
+    assert "delete" not in world.body().lower()
 
 
 def test_without_a_doppler_token_no_key_is_created(world: World) -> None:
@@ -355,11 +378,19 @@ def test_without_a_doppler_token_no_key_is_created(world: World) -> None:
     assert "--connect-doppler gut-tracker" in world.body()
 
 
-def test_a_project_with_billing_is_left_to_the_owner(world: World) -> None:
+@pytest.mark.parametrize(
+    "billing",
+    [
+        {"name": "x", "billingAccountName": "billingAccounts/1", "billingEnabled": True},
+        {"name": "x", "billingAccountName": "billingAccounts/1", "billingEnabled": False},
+    ],
+    ids=["enabled", "disabled account"],
+)
+def test_a_project_with_billing_is_left_to_the_owner(world: World, billing: dict[str, Any]) -> None:
     world.connect()
     world.save(fail=["services enable"])
     world.tick()
-    world.edit_project(billing=True)
+    world.edit_project(billing=billing)
     world.save(fail=[])
     assert world.tick() == 0
     assert [line for line in world.changes() if not line.startswith("gh ")] == []
@@ -369,16 +400,16 @@ def test_a_project_with_billing_is_left_to_the_owner(world: World) -> None:
         assert wanted in body
 
 
-def test_unreadable_billing_changes_nothing(world: World) -> None:
+@pytest.mark.parametrize("answer", ["error", "empty"])
+def test_unreadable_billing_changes_nothing(world: World, answer: str) -> None:
     world.connect()
     world.save(fail=["services enable"])
     world.tick()
-    world.save(fail=["billing projects describe"])
+    world.edit_project(billing={})
+    world.save(fail=["billing projects describe"] if answer == "error" else [])
     assert world.tick() == 1
     assert world.changes() == []
     assert len(world.alerts) == 1
-    world.tick()
-    assert world.alerts == []
 
 
 def test_a_public_app_gets_its_own_project(world: World) -> None:
@@ -400,6 +431,38 @@ def test_two_projects_with_the_label_do_nothing(world: World) -> None:
     world.tick()
     project = next(iter(world.data["projects"].values()))
     world.save(projects={"one": project, "two": project})
+    assert world.tick() == 1
+    assert world.changes() == []
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        [{"role": "roles/viewer", "members": ["user:owner@example.net"]}],
+        [{"role": "roles/owner", "members": ["user:stranger@example.net"]}],
+        None,
+    ],
+    ids=["viewer", "someone else's", "policy denied"],
+)
+def test_a_labelled_project_the_owner_does_not_own_is_ignored(world: World, policy: Any) -> None:
+    world.connect()
+    world.tick()
+    ((ours, project),) = world.data["projects"].items()
+    planted = {**project, "bindings": policy, "apis": [], "accounts": {}, "keys": []}
+    world.save(projects={"planted": planted, ours: project})
+    assert world.tick() == 0
+    assert world.changes() == []
+
+    world.save(projects={"planted": planted})
+    world.tick()
+    assert world.data["projects"]["planted"] == planted
+    assert ours in world.data["projects"]
+
+
+def test_an_unanswered_ownership_check_does_not_create_a_second_project(world: World) -> None:
+    world.tick()
+    world.save(projects={"owners-choice": next(iter(world.data["projects"].values()))})
+    world.save(fail=["get-iam-policy"])
     assert world.tick() == 1
     assert world.changes() == []
 
@@ -428,6 +491,64 @@ def test_one_repository_failing_does_not_stop_the_next(world: World) -> None:
     world.save(calls=[], fail=["repos/o/broken/"])
     assert gs.main(["broken=o/broken", "gut-tracker=alexsiri7/gut-tracker"]) == 1
     assert len(world.data["projects"]) == 1
+
+
+# ---------------------------------------------------------------- telling the owner
+
+
+def test_an_undelivered_alert_is_sent_again(world: World) -> None:
+    world.save(fail=["projects list"])
+    world.ntfy_works = False
+    world.tick()
+    world.ntfy_works = True
+    world.tick()
+    assert len(world.alerts) == 1
+    world.tick()
+    assert world.alerts == []
+
+
+def test_an_undelivered_request_is_sent_again(world: World) -> None:
+    world.ntfy_works = False
+    world.tick()
+    world.ntfy_works = True
+    world.tick()
+    assert "need you" in str(world.alerts)
+    world.tick()
+    assert world.alerts == []
+
+
+def test_a_fault_that_returns_after_a_success_alerts_again(world: World) -> None:
+    world.save(fail=["projects list"])
+    world.tick()
+    world.save(fail=[])
+    assert world.tick() == 0
+    world.save(fail=["projects list"])
+    world.tick()
+    assert len(world.alerts) == 1
+
+
+def test_an_unexpected_error_is_told_once_even_when_the_state_is_broken(world: World) -> None:
+    world.state_file().parent.mkdir(parents=True)
+    world.state_file().write_text("{SENTINEL")
+    assert world.tick() == 1
+    ((title, message, _),) = world.alerts
+    assert "gut-tracker" in title
+    assert "JSONDecodeError" in message
+    assert "SENTINEL" not in message
+    world.tick()
+    assert world.alerts == []
+
+
+def test_a_setup_failure_is_told_when_the_issue_fails_too(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.connect()
+    world.save(fail=["api-keys create", "issue create"])
+    assert world.tick() == 1
+    for told in (str(world.alerts), capsys.readouterr().out):
+        assert "api-keys create failed" in told
+        assert "gh issue create failed" in told
+    assert "Done: created Google project" in str(world.alerts)
 
 
 # ---------------------------------------------------------------- the owner's issue
@@ -471,3 +592,18 @@ def test_an_issue_the_owner_closed_stays_closed_until_the_steps_change(world: Wo
     world.declare(**_oauth(origins=["https://new.example.net"]))
     world.tick()
     assert any(line.startswith("gh issue reopen 7") for line in world.changes())
+
+
+def test_removing_the_declaration_withdraws_the_steps(world: World) -> None:
+    world.tick()
+    world.save(declaration=None)
+    assert world.tick() == 0
+    assert "Nothing is left" in world.body()
+    assert world.changes()[-1].startswith("gh issue close 7")
+    world.tick()
+    assert world.changes() == []
+
+    world.declare()
+    world.tick()
+    assert any(line.startswith("gh issue reopen 7") for line in world.changes())
+    assert "need you" in str(world.alerts)

@@ -10,7 +10,8 @@ ops/cron/README.md, "Google Cloud setup", describes the declaration.
 
 The declaration is untrusted: the factory can write to those repositories. So
 - it is read as data and refused whole on any violation (parse_declaration);
-- it never names a Google project: projects are found by label (find_project);
+- it never names a Google project: projects are found by label, among those the
+  owner's login holds Owner on (find_project);
 - nothing changes in a project with a billing account (look);
 - there is no command here that deletes, or that touches billing.
 
@@ -19,7 +20,10 @@ doppler. Never log a command's output or arguments on those paths: `run` with
 secret=True reports the step's name and exit code alone.
 
 Usage: google_setup.py [--dry-run] <repo>=<owner>/<repo>...
-Env: NTFY_TOPIC (Doppler factory/prd)
+Env, all set by google-setup.sh:
+  NTFY_TOPIC              Doppler factory/prd
+  HUMAN_NEEDED_LABEL      the label of the owner's issue
+  GOOGLE_SETUP_TOKEN_DIR  where --connect-doppler keeps <repo>.token
 """
 
 from __future__ import annotations
@@ -68,8 +72,8 @@ _REDIRECT = re.compile(_ORIGIN.pattern + r"(?:/[A-Za-z0-9._~%/-]*)?")
 _SCOPE = re.compile(r"openid|email|profile|https://www\.googleapis\.com/auth/[a-z0-9._-]+")
 
 ISSUE_TITLE = "Google setup: steps for the owner"
-HUMAN_NEEDED_LABEL = "human-needed"  # HUMAN_NEEDED_LABEL in human-labels.sh
 CONNECT_COMMAND = Path(__file__).resolve().parents[1] / "google-setup.sh"
+STATE_DIR = ".local/state/archon-cron/google-setup"  # under $HOME
 
 
 def log(message: str) -> None:
@@ -284,8 +288,11 @@ def resource_prefix(repo: str) -> str:
 
 
 class StepFailed(Exception):
-    def __init__(self, step: str, why: str) -> None:
+    """*denied*: Google said the login may not do this, rather than failing to answer."""
+
+    def __init__(self, step: str, why: str, *, denied: bool = False) -> None:
         super().__init__(f"{step} failed ({why})")
+        self.denied = denied
 
 
 def _child_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -321,7 +328,9 @@ def run(
     if done.returncode != 0:
         if not secret and (lines := done.stderr.strip().splitlines()):
             log(f"{step}: {lines[-1][:300]}")
-        raise StepFailed(step, f"exit {done.returncode}")
+        # gcloud exits 1 for everything; this is its wording for HTTP 403.
+        denied = "does not have permission to access" in done.stderr
+        raise StepFailed(step, f"exit {done.returncode}", denied=denied)
     return done.stdout
 
 
@@ -370,7 +379,7 @@ class Doppler:
 
 def connect(repo: str) -> Doppler | None:
     """*repo*'s Doppler config, or None until the owner has run --connect-doppler."""
-    path = Path.home() / ".config/archon-cron/google-setup" / f"{repo}.token"
+    path = Path(os.environ["GOOGLE_SETUP_TOKEN_DIR"]) / f"{repo}.token"
     try:
         token = path.read_text().strip()
     except FileNotFoundError:
@@ -466,9 +475,9 @@ class Setup:
         return [(a, a.key) for a in accounts if a.key and not self.stored(a.key)]
 
     @property
-    def lost_keys(self) -> list[tuple[str, str]]:
-        """(email, Doppler name) of keys that exist but were never stored. Their private
-        half cannot be read again, and a second key would only add to the pile."""
+    def unstorable_keys(self) -> list[tuple[str, str]]:
+        """(email, Doppler name) where the account already has a key but Doppler lacks the
+        name. That key cannot be read again, and the app may use it under another name."""
         if self.doppler is None:
             return []
         wanted = [(self.email(account), name) for account, name in self.missing_account_keys]
@@ -490,18 +499,51 @@ class Setup:
         return lines
 
 
+def granted(project: str) -> set[tuple[str, str]]:
+    """The (member, role) pairs *project*'s own policy grants without a condition."""
+    policy = gcloud_json("projects get-iam-policy", project)
+    return {
+        (member, binding["role"])
+        for binding in policy.get("bindings", [])
+        if "condition" not in binding
+        for member in binding.get("members", [])
+    }
+
+
+def is_owned(project: str, login: str) -> bool:
+    """Whether *login* holds Owner on *project* itself."""
+    try:
+        owners = {member.lower() for member, role in granted(project) if role == "roles/owner"}
+    except StepFailed as exc:
+        if exc.denied:  # an owner can always read the policy
+            return False
+        raise
+    return f"user:{login.lower()}" in owners
+
+
 def find_project(target: Target) -> str | None:
-    """The ID of the project that carries *target*'s label. Only the owner's Google
-    login can set a label, so a declaration cannot point the job at another project."""
+    """The ID of the owner's project that carries *target*'s label.
+
+    Anyone can label a project of their own and let the owner's login read it, so a
+    label alone proves nothing. Google makes an outsider an owner only once they
+    accept an invitation, so a project the login owns is the owner's."""
     wanted = f"--filter=labels.{target.label}={target.value}"
-    found = [
+    labelled = [
         project["projectId"]
         for project in gcloud_json("projects list", wanted)
         if project.get("labels", {}).get(target.label) == target.value
     ]
-    if len(found) > 1:
-        raise StepFailed("gcloud projects list", f"{len(found)} projects labelled {target.label}")
-    return found[0] if found else None
+    if not labelled:
+        return None
+    active = gcloud_json("auth list", "--filter=status:ACTIVE")
+    if len(active) != 1:
+        raise StepFailed("gcloud auth list", "no active login")
+    owned = [project for project in labelled if is_owned(project, active[0]["account"])]
+    for project in sorted(set(labelled) - set(owned)):
+        log(f"ignored project {project}: labelled {target.label}, but the login is not its owner")
+    if len(owned) > 1:
+        raise StepFailed("gcloud projects list", f"{len(owned)} projects labelled {target.label}")
+    return owned[0] if owned else None
 
 
 def has_billing(project: str) -> bool:
@@ -518,28 +560,18 @@ def look(setup: Setup) -> None:
     services = gcloud_json("services list", "--enabled", project)
     setup.apis = {service["config"]["name"] for service in services}
 
-    prefix = resource_prefix(setup.repo)
     if IAM_API in setup.apis:
         accounts = gcloud_json("iam service-accounts list", project)
-        setup.accounts = {a["email"] for a in accounts if a["email"].startswith(prefix)}
-        for email in sorted(setup.accounts - {setup.email(a) for a in declaration.service_accounts}):
-            log(f"{setup.repo}: service account {email} is no longer declared; left as it is")
+        setup.accounts = {account["email"] for account in accounts}
     if KEYS_API in setup.apis:
         keys = gcloud_json("services api-keys list", project)
-        ids = {key["name"].rsplit("/", 1)[-1] for key in keys}
-        setup.api_key_ids = {key_id for key_id in ids if key_id.startswith(prefix)}
-        for key_id in sorted(setup.api_key_ids - {setup.key_id(k) for k in declaration.api_keys}):
-            log(f"{setup.repo}: API key {key_id} is no longer declared; left as it is")
+        setup.api_key_ids = {key["name"].rsplit("/", 1)[-1] for key in keys}
 
     if any(account.roles for account in declaration.service_accounts):
-        policy = gcloud_json("projects get-iam-policy", setup.project)
-        granted = {
-            (member.removeprefix("serviceAccount:"), binding["role"])
-            for binding in policy.get("bindings", [])
-            if "condition" not in binding
-            for member in binding.get("members", [])
+        bindings = {
+            (member.removeprefix("serviceAccount:"), role) for member, role in granted(setup.project)
         }
-        setup.bindings = granted & set(setup.missing_bindings)
+        setup.bindings = bindings & set(setup.missing_bindings)
 
     if setup.doppler is not None:
         for account, _ in setup.missing_account_keys:
@@ -572,11 +604,11 @@ def planned(setup: Setup) -> list[str]:
     lines += [f"grant {role} to {email}" for email, role in setup.missing_bindings]
     if setup.doppler is not None:
         lines += [f"store API key {setup.key_id(k)} as {k.secret}" for k in setup.missing_api_keys]
-        lost = {name for _, name in setup.lost_keys}
+        unstorable = {name for _, name in setup.unstorable_keys}
         lines += [
             f"store a key of {setup.email(account)} as {name}"
             for account, name in setup.missing_account_keys
-            if name not in lost
+            if name not in unstorable
         ]
     return lines
 
@@ -631,9 +663,9 @@ def create_missing(setup: Setup, done: list[str]) -> None:
         )
         setup.doppler.store(key.secret, value.strip())
         did(f"stored {key.secret} in Doppler")
-    lost = {name for _, name in setup.lost_keys}
+    unstorable = {name for _, name in setup.unstorable_keys}
     for account, name in setup.missing_account_keys:
-        if name in lost:
+        if name in unstorable:
             continue
         email = setup.email(account)
         value = gcloud(
@@ -720,11 +752,14 @@ def _billed_step(setup: Setup) -> str:
 {chr(10).join(lines)}"""
 
 
-def _lost_key_step(setup: Setup, email: str, name: str) -> str:
+def _unstorable_key_step(setup: Setup, email: str, name: str) -> str:
     console = f"https://console.cloud.google.com/iam-admin/serviceaccounts?project={setup.project}"
-    return f"""### Delete an unusable key of `{email}`
+    return f"""### Store a key of `{email}` as `{name}`
 
-This service account has a key that never reached Doppler as `{name}`, and Google does not show it again. [Open the service account]({console}) and delete its key. The job then creates a new one."""
+This service account already has a key, but Doppler project `{setup.repo}`, config `prd`, has no `{name}`. Google does not show a key again, and the job cannot tell whether the app uses this one, so it makes no other. Do one of these:
+
+- If the key is in Doppler under another name, copy the value to `{name}`, or have the declaration name it as before.
+- Otherwise [open the service account]({console}), create a new JSON key and store it as `{name}`."""
 
 
 def owner_steps(setup: Setup) -> dict[str, str]:
@@ -748,12 +783,12 @@ def owner_steps(setup: Setup) -> dict[str, str]:
         ):
             steps["billed"] = _billed_step(setup)
     else:
-        for email, name in setup.lost_keys:
-            steps[f"key:{name}"] = _lost_key_step(setup, email, name)
+        for email, name in setup.unstorable_keys:
+            steps[f"key:{name}"] = _unstorable_key_step(setup, email, name)
     return steps
 
 
-def issue_body(steps: Mapping[str, str], ready: Iterable[str]) -> str:
+def issue_body(steps: Mapping[str, str], ready: list[str]) -> str:
     intro = (
         "These steps need the owner. Finished steps disappear within the hour, and the"
         " issue closes when none remain."
@@ -763,8 +798,7 @@ def issue_body(steps: Mapping[str, str], ready: Iterable[str]) -> str:
     parts = [
         f"{intro} Kept up to date by `ops/cron/google-setup.sh` from `.archon/google.json`.",
         *steps.values(),
-        "### In place",
-        "\n".join(f"- {line}" for line in ready),
+        *(["### In place", "\n".join(f"- {line}" for line in ready)] if ready else []),
         "<!-- lachesis:automated -->",
     ]
     return "\n\n".join(parts) + "\n"
@@ -780,12 +814,11 @@ class State:
 
     issue: the issue's number; body: digest of the body last sent; steps: digest of
     the pending steps last sent, absent when there were none; told: the step keys the
-    owner was last notified of; invalid: digest of the refused declaration last
-    notified; failure: the failure last notified.
+    owner was last notified of.
     """
 
     def __init__(self, repo: str) -> None:
-        self._path = Path.home() / ".local/state/archon-cron/google-setup" / f"{repo}.json"
+        self._path = Path.home() / STATE_DIR / f"{repo}.json"
         self.data: dict[str, Any] = {}
         if self._path.exists():
             self.data = json.loads(self._path.read_text())
@@ -799,9 +832,29 @@ class State:
         scratch.write_text(json.dumps(self.data) + "\n")
         scratch.replace(self._path)
 
-    def notify_once(self, name: str, value: str, title: str, message: str) -> None:
-        if self.data.get(name) != value and notify(title, message):
-            self.update(**{name: value})
+
+def faults_file(repo: str) -> Path:
+    """The faults the owner was told of since *repo*'s last success, one per line. Not
+    part of State, because an unreadable state file is a fault to tell."""
+    return Path.home() / STATE_DIR / f"{repo}.faults"
+
+
+def report_fault(repo: str, fault: str) -> None:
+    """Log *fault*, and send one ntfy for it until the repository succeeds again."""
+    log(f"{repo}: {fault}")
+    path = faults_file(repo)
+    try:
+        told = path.read_text().splitlines()
+    except OSError:
+        told = []
+    if fault in told or not notify(f"Google setup failed: {repo}", f"{fault}. Retried every hour."):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as file:
+            file.write(f"{fault}\n")
+    except OSError as exc:
+        log(f"{repo}: cannot record that the owner was told: {exc.strerror}")
 
 
 def gh_issue(action: str, *args: str, stdin: str = "") -> str:
@@ -809,11 +862,12 @@ def gh_issue(action: str, *args: str, stdin: str = "") -> str:
 
 
 def file_issue(gh_repo: str, body: str) -> int:
-    label = ["gh", "label", "create", HUMAN_NEEDED_LABEL, "--repo", gh_repo]
+    name = os.environ["HUMAN_NEEDED_LABEL"]
+    label = ["gh", "label", "create", name, "--repo", gh_repo]
     label += ["--color", "D93F0B", "--description", "Needs a human — not picked up by archon"]
     with contextlib.suppress(StepFailed):  # it exists already
         run("gh label create", label, secret=True)
-    args = ("--repo", gh_repo, "--title", ISSUE_TITLE, "--label", HUMAN_NEEDED_LABEL)
+    args = ("--repo", gh_repo, "--title", ISSUE_TITLE, "--label", name)
     url = gh_issue("create", *args, "--body-file", "-", stdin=body).strip()
     number = url.rsplit("/", 1)[-1]
     if not number.isdigit():
@@ -843,106 +897,127 @@ def update_request(gh_repo: str, state: State, steps: Mapping[str, str], ready: 
         log(f"{gh_repo}: #{issue} now has {len(steps)} step(s) for the owner")
 
 
-def tell_owner(repo: str, gh_repo: str, state: State, steps: Mapping[str, str], done: list[str]) -> None:
-    """One ntfy when this run created something or a step is new to the owner."""
+def tell_owner(
+    repo: str, gh_repo: str, state: State, steps: Mapping[str, str] | None, done: list[str]
+) -> None:
+    """One ntfy when this run created something or a step is new to the owner. *steps* is
+    None when the issue could not be brought up to date."""
     told = state.data.get("told", [])
-    new = steps.keys() - set(told)
     message = [f"Done: {line}" for line in done]
     url = ""
-    if new:
+    if steps and steps.keys() - set(told):
         url = f"https://github.com/{gh_repo}/issues/{state.data['issue']}"
         message.append(f"{len(steps)} step(s) need you: {url}")
     if message and not notify(f"Google setup: {repo}", "\n".join(message), url):
         return
-    if sorted(steps) != told:
+    if steps is not None and sorted(steps) != told:
         state.update(told=sorted(steps))
 
 
 # ---------------------------------------------------------------------------
 
 
-def set_up(repo: str, gh_repo: str, declaration: Declaration, state: State, dry_run: bool) -> None:
+def preview(setup: Setup, exists: bool) -> None:
+    """Print what `set_up` would do."""
+    if exists:
+        look(setup)
+    else:
+        print(f"{setup.repo}: would create Google project {setup.project}")
+    if not setup.billed:
+        for line in planned(setup):
+            print(f"{setup.repo}: would {line}")
+    for step in owner_steps(setup).values():
+        print(f"{setup.repo}: would ask the owner:\n{step}\n")
+
+
+def set_up(repo: str, gh_repo: str, declaration: Declaration, state: State, dry_run: bool) -> bool:
+    """Create what is missing and ask the owner for the rest; False when creating failed,
+    which is then already reported."""
     doppler = connect(repo)
     target = target_project(repo, declaration.audience)
     found = find_project(target)
     setup = Setup(repo, declaration, found or target.project_id, doppler)
-    done: list[str] = []
-
     if dry_run:
-        if found:
-            look(setup)
-        else:
-            print(f"{repo}: would create Google project {setup.project}")
-        if not setup.billed:
-            for line in planned(setup):
-                print(f"{repo}: would {line}")
-        for step in owner_steps(setup).values():
-            print(f"{repo}: would ask the owner:\n{step}\n")
-        return
+        preview(setup, exists=found is not None)
+        return True
 
-    if found is None:
-        create_project(target)
-        done.append(f"created Google project {setup.project}")
-        log(f"{repo}: {done[-1]}")
-    # A failed look ends here: steps worked out from half a picture would drop some.
-    look(setup)
-    failure = None
-    if not setup.billed:
-        try:
-            create_missing(setup, done)
-        except StepFailed as exc:
-            failure = exc
-    steps = owner_steps(setup)
-    update_request(gh_repo, state, steps, setup.ready)
-    tell_owner(repo, gh_repo, state, steps, done)
-    if failure:
-        raise failure
+    ok = True
+    done: list[str] = []
+    asked: dict[str, str] | None = None
+    try:
+        if found is None:
+            create_project(target)
+            done.append(f"created Google project {setup.project}")
+            log(f"{repo}: {done[-1]}")
+        # A failed look ends here: steps worked out from half a picture would drop some.
+        look(setup)
+        if not setup.billed:
+            try:
+                create_missing(setup, done)
+            except StepFailed as exc:
+                report_fault(repo, str(exc))
+                ok = False
+        steps = owner_steps(setup)
+        update_request(gh_repo, state, steps, setup.ready)
+        asked = steps
+    finally:
+        tell_owner(repo, gh_repo, state, asked, done)
+    return ok
+
+
+def sync(repo: str, gh_repo: str, dry_run: bool) -> bool:
+    """Read *repo*'s declaration and act on it; False when a failure was reported."""
+    state = State(repo)
+    text = fetch_declaration(gh_repo)
+    if text is None:
+        if not dry_run:  # an earlier declaration may have left steps open
+            update_request(gh_repo, state, {}, [])
+            tell_owner(repo, gh_repo, state, {}, [])
+        return True
+    try:
+        declaration = parse_declaration(text)
+    except Invalid as exc:
+        version = hashlib.sha256(text).hexdigest()[:12]
+        message = f".archon/google.json (sha256 {version}) refused, nothing done: {exc}"
+        raise Invalid(message) from None
+    ok = set_up(repo, gh_repo, declaration, state, dry_run)
+    if ok:
+        log(f"{repo}: " + ("dry run, nothing changed" if dry_run else "done, nothing failed"))
+    return ok
 
 
 def process(repo: str, gh_repo: str, dry_run: bool) -> bool:
     """Bring one repository up to date; False when that failed."""
-    state = State(repo)
-    title = f"Google setup failed: {repo}"
     try:
-        text = fetch_declaration(gh_repo)
-        if text is None:
-            return True
-        try:
-            declaration = parse_declaration(text)
-        except Invalid as exc:
-            message = f".archon/google.json refused, nothing done: {exc}"
-            log(f"{repo}: {message}")
-            if not dry_run:
-                digest = hashlib.sha256(text).hexdigest()
-                state.notify_once("invalid", digest, title, message)
-            return False
-        set_up(repo, gh_repo, declaration, state, dry_run)
-    except StepFailed as exc:
-        log(f"{repo}: {exc}")
-        if not dry_run:
-            state.notify_once("failure", str(exc), title, f"{exc}. Retried every hour.")
-        return False
-    if not dry_run and state.data.keys() & {"invalid", "failure"}:
-        state.update(invalid=None, failure=None)
-    log(f"{repo}: up to date" if not dry_run else f"{repo}: dry run, nothing changed")
-    return True
+        ok = sync(repo, gh_repo, dry_run)
+        if ok and not dry_run:
+            faults_file(repo).unlink(missing_ok=True)
+        return ok
+    except (Invalid, StepFailed) as exc:
+        fault = str(exc)
+    except Exception as exc:  # the other repositories go on; the text could carry a value
+        fault = f"unexpected {type(exc).__name__}"
+    if dry_run:
+        log(f"{repo}: {fault}")
+    else:
+        report_fault(repo, fault)
+    return False
 
 
 def main(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
-    ok = True
-    for pair in (arg for arg in argv if arg != "--dry-run"):
+    pairs = [arg for arg in argv if arg != "--dry-run"]
+    failed = 0
+    for pair in pairs:
         repo, _, gh_repo = pair.partition("=")
         if not _REPO.fullmatch(repo) or not _GH_REPO.fullmatch(gh_repo):
             log("skipped a repository whose name has unsupported characters")
-            ok = False
-            continue
-        try:
-            ok = process(repo, gh_repo, dry_run) and ok
-        except Exception as exc:  # the other repositories go on; the text could carry a value
-            log(f"{repo}: unexpected {type(exc).__name__}")
-            ok = False
-    return 0 if ok else 1
+            failed += 1
+        elif not process(repo, gh_repo, dry_run):
+            failed += 1
+    # The log's mtime is this cron's heartbeat, so every run writes a line.
+    log(f"checked {len(pairs)} repositories, {failed} failed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
