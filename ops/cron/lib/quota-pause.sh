@@ -30,8 +30,8 @@ _QUOTA_PAUSE_SH=1
 
 # shellcheck source=lib/usage-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
-# shellcheck source=lib/workflow-run-flags.sh
-source "$(dirname "${BASH_SOURCE[0]}")/workflow-run-flags.sh"
+# shellcheck source=../../host/archon-user/workflow-run-flags.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../host/archon-user/workflow-run-flags.sh"
 
 QUOTA_PAUSE_FALLBACK="${QUOTA_PAUSE_FALLBACK:-7200}"
 

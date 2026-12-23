@@ -41,7 +41,6 @@ ROW_ONLY='`generate-android-keystore.sh`
 `logrotate.conf`
 `lib/archon-projects.sh`
 `lib/github-origin.sh`
-`lib/workflow-run-flags.sh`
 `screen-bridge-issues.sh`
 `lib/ci-skip.sh`
 `lib/markdown.sh`

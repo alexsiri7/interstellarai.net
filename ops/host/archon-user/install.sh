@@ -987,9 +987,8 @@ else
 fi
 run ln -sfn "$ENGINE/packages/cli/src/cli.ts" "$LIBDIR/bin/archon"
 # Before the wrapper, which refuses `workflow run` without it.
-WORKFLOW_RUN_FLAGS_SRC="$SCRIPT_DIR/../../cron/lib/workflow-run-flags.sh"
-if [ -r "$LIBDIR/workflow-run-flags.sh" ] && cmp -s "$WORKFLOW_RUN_FLAGS_SRC" "$LIBDIR/workflow-run-flags.sh"; then done_ "$LIBDIR/workflow-run-flags.sh already done"
-else run install -m 0644 -o root -g root "$WORKFLOW_RUN_FLAGS_SRC" "$LIBDIR/workflow-run-flags.sh" && done_ "installed $LIBDIR/workflow-run-flags.sh"; fi
+if [ -r "$LIBDIR/workflow-run-flags.sh" ] && cmp -s "$SCRIPT_DIR/workflow-run-flags.sh" "$LIBDIR/workflow-run-flags.sh"; then done_ "$LIBDIR/workflow-run-flags.sh already done"
+else run install -m 0644 -o root -g root "$SCRIPT_DIR/workflow-run-flags.sh" "$LIBDIR/workflow-run-flags.sh" && done_ "installed $LIBDIR/workflow-run-flags.sh"; fi
 if [ -r "$WRAPPER_DST" ] && cmp -s "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST"; then done_ "$WRAPPER_DST already done"
 else run install -m 0755 -o root -g root "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST" && done_ "installed $WRAPPER_DST"; fi
 if [ -r "$LIBDIR/fuel_probe.py" ] && cmp -s "$SCRIPT_DIR/fuel_probe.py" "$LIBDIR/fuel_probe.py"; then done_ "$LIBDIR/fuel_probe.py already done"

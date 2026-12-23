@@ -407,7 +407,7 @@ verb_workflow() {
     case "$sub" in
         run)
             [ -r "$WORKFLOW_RUN_FLAGS_LIB" ] || die 66 "$WORKFLOW_RUN_FLAGS_LIB missing — run: sudo ops/host/archon-user/install.sh"
-            # shellcheck source=../../cron/lib/workflow-run-flags.sh
+            # shellcheck source=workflow-run-flags.sh
             source "$WORKFLOW_RUN_FLAGS_LIB"
             # `name` checks only the first positional (the workflow); the rest is the message.
             parse "$WORKFLOW_RUN_VALUE_FLAGS" \
