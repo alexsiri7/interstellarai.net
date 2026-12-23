@@ -142,12 +142,21 @@ quota_pause_until_account() {
 # Lachesis route_run names for a run of QUOTA_RUN_KIND (default
 # implementation), in QUOTA_ACCOUNT. route_run already weighs every account's
 # fuel, pause and pace (and main's share and five-hour pause); the local hold
-# for that account is the safety net when fuel is stale. Returns 0 launch,
-# 1 hold (one log line why), 2 route_run could not be read.
+# for that account is the safety net when fuel is stale. QUOTA_RUN_SIZE, when
+# set, goes along as the run's size: route_run offers a model on trial only for
+# a sized run. QUOTA_RUN_REPO and QUOTA_RUN_ISSUE, set together, name the
+# issue, so a trial that failed on it is redone by a trusted model. Returns 0
+# launch, 1 hold (one log line why), 2 route_run could not be read.
 quota_route_account() {
   local kind="${QUOTA_RUN_KIND:-implementation}" json via account reason until on
   local -a model_args=()
-  if ! json=$(lachesis_call route_run "$(jq -nc --arg k "$kind" '{kind: $k}')" 2>/dev/null) \
+  local args
+  args=$(jq -nc --arg k "$kind" --arg s "${QUOTA_RUN_SIZE:-}" \
+    --arg r "${QUOTA_RUN_REPO:-}" --arg i "${QUOTA_RUN_ISSUE:-}" \
+    '{kind: $k}
+     + (if $s != "" then {size: ($s | tonumber)} else {} end)
+     + (if $r != "" and $i != "" then {repo: $r, issue: ($i | tonumber)} else {} end)')
+  if ! json=$(lachesis_call route_run "$args" 2>/dev/null) \
       || ! jq -e 'has("via")' <<<"$json" >/dev/null 2>&1; then
     echo "$(date -Is) [lachesis-route] $1: route_run could not be read — using the local rate-limit hold"
     return 2

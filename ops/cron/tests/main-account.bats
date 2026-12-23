@@ -301,10 +301,27 @@ hold_run() {
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
     ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12"
     [ "$status" -eq 0 ]
-    grep -q '^route_run {"kind":"triage"}$' "$LACHESIS_ARGV"
+    grep -q '^route_run {"kind":"triage","size":1,' "$LACHESIS_ARGV"
     grep -q "^sudo -n -u archon /usr/local/bin/archon-as-archon --account main workflow run archon-triage-issue triage #12$" "$T/argv"
     grep -qP '^\d+\tmain\tarchon-triage-issue\ttriage #12$' "$QUOTA_LEDGER"
     [[ "$output" == *"[lachesis-route] archon workflow run: triage on main"* ]]
+}
+
+@test "route on: a triage run is sized and names its issue, so a model can be trialled on it" {
+    route_on; routes factory
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    mkdir -p "$T/reli" && cd "$T/reli"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12" --no-worktree
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"triage","size":1,"repo":"alexsiri7/reli","issue":12}' "$LACHESIS_ARGV"
+}
+
+@test "route on: other kinds are sent without a size" {
+    route_on; routes factory
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"implementation"}' "$LACHESIS_ARGV"
 }
 
 @test "route on: factory named — the argv reaches the wrapper untouched" {
