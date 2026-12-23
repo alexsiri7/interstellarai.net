@@ -487,6 +487,35 @@ def test_a_dry_run_changes_nothing(world: World, capsys: pytest.CaptureFixture[s
     assert "would enable health.googleapis.com" in out
 
 
+def test_a_dry_run_leaves_the_request_of_a_removed_declaration_alone(world: World) -> None:
+    world.tick()
+    state = world.state_file().read_text()
+    world.save(declaration=None)
+    assert world.tick("--dry-run") == 0
+    assert world.changes() == []
+    assert world.alerts == []
+    assert world.state_file().read_text() == state
+
+
+def test_a_failing_dry_run_alerts_nobody(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    world.save(fail=["projects list"])
+    assert world.tick("--dry-run") == 1
+    assert world.alerts == []
+    assert "projects list failed" in capsys.readouterr().out
+    world.tick()
+    assert len(world.alerts) == 1
+
+
+def test_a_dry_run_does_not_make_a_told_fault_new_again(world: World) -> None:
+    world.save(fail=["projects list"])
+    world.tick()
+    world.save(fail=[])
+    assert world.tick("--dry-run") == 0
+    world.save(fail=["projects list"])
+    world.tick()
+    assert world.alerts == []
+
+
 def test_one_repository_failing_does_not_stop_the_next(world: World) -> None:
     world.save(calls=[], fail=["repos/o/broken/"])
     assert gs.main(["broken=o/broken", "gut-tracker=alexsiri7/gut-tracker"]) == 1
