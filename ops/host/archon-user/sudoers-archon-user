@@ -11,12 +11,13 @@
 #    wrapper (env -i + allowlist, no_new_privs, fixed verbs), via
 #    ops/cron/lib/archon-shim/archon, exactly as before.
 #
-# 2. asiri -> root: exactly three root-owned entrypoints (any arguments), and
+# 2. asiri -> root: exactly four root-owned entrypoints (any arguments), and
 #    the one systemctl shape the cron jobs need (archon-update.sh,
-#    tool-freshness.sh). The entrypoints run the installers from a root-owned
+#    tool-freshness.sh). The first three run the installers from a root-owned
 #    snapshot of ops/ (/usr/local/lib/archon-ops, see ops/host/archon-ops),
 #    never from the git checkout: archon can push to the repo, so nothing
-#    asiri or archon can write may ever be named here.
+#    asiri or archon can write may ever be named here. The fourth adds one
+#    validated repository name to /etc/archon-user/projects.
 #
 # Revoke: sudo rm /etc/sudoers.d/archon-user   (or: install.sh --rollback,
 # which leaves this in place but stops using it).
@@ -25,7 +26,8 @@ Cmnd_Alias ARCHON_AS    = /usr/local/bin/archon-as-archon
 Cmnd_Alias ARCHON_SERVE = /usr/bin/systemctl restart archon-serve.service
 Cmnd_Alias ARCHON_OPS   = /usr/local/sbin/archon-user-install, \
                           /usr/local/sbin/archon-host-install, \
-                          /usr/local/sbin/archon-ops-promote
+                          /usr/local/sbin/archon-ops-promote, \
+                          /usr/local/sbin/archon-project-add
 
 # Cron has no terminal, and the runs are backgrounded with nohup: no pty.
 Defaults!ARCHON_AS !use_pty

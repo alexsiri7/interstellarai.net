@@ -34,7 +34,7 @@
 #   pending it fast-forwards as a tick would.
 #
 #   After such a fast-forward (a tick, --approve or --approve-reviewed) whose range changes
-#   ops/host/** (or ops/cron/archon-projects.txt), the script installs it itself, as the owner did by hand
+#   ops/host/**, the script installs it itself, as the owner did by hand
 #   (#182): `sudo -n archon-ops-promote`, then, only if that succeeded,
 #   `sudo -n archon-user-install`, then, when it changed anything only
 #   ops/host/install.sh installs (HOST_INSTALL_PATHS), `sudo -n archon-host-install`
@@ -58,9 +58,8 @@ REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 APPROVED_FILE="${OPS_APPROVED_FILE:-$HOME/.config/archon-cron/ops-approved}"
 STATE="${OPS_SELF_UPDATE_STATE:-$HOME/.local/state/archon-cron/ops-self-update}"
 GUARDED_PATHS=(ops/)
-# What the root installer reads from the promoted snapshot: ops/host, and the
-# project list it writes to /etc/archon-user/projects.
-HOST_PATHS=(ops/host/ ops/cron/archon-projects.txt)
+# What the root installer reads from the promoted snapshot.
+HOST_PATHS=(ops/host/)
 OPS_PROMOTE="${OPS_PROMOTE:-/usr/local/sbin/archon-ops-promote}"
 OPS_USER_INSTALL="${OPS_USER_INSTALL:-/usr/local/sbin/archon-user-install}"
 # What only ops/host/install.sh installs (sudoers, systemd units, sshd, ...).

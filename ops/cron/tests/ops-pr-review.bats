@@ -144,7 +144,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     for f in ops/host/archon-user/install.sh ops/host/sudoers-archon-cron \
              ops/cron/lib/trust.sh ops/cron/lib/screen.sh ops/cron/lib/claude-auth.sh ops/cron/lib/usage-limit.sh ops/cron/lib/secrets.sh \
              secrets.env ops/cron/doppler-push.sh .env config/credentials.json ops/cron/crontab ops/cron/lib/run-as.sh \
-             ops/cron/lib/archon-shim/archon ops/cron/archon-projects.txt \
+             ops/cron/lib/archon-shim/archon ops/cron/archon-projects.seed ops/cron/onboard-projects.sh ops/cron/lib/project-repo.sh \
              ops/cron/ops-pr-review.sh ops/cron/ops-self-update.sh .github/unsafe-change.yml \
              ops/cron/held-pr-review.sh ops/cron/ops-approve.sh \
              ops/cron/lib/held-review.sh ops/cron/lib/owner-digest.sh ops/cron/lib/owner-paths.sh; do

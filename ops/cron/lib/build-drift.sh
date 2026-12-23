@@ -57,6 +57,9 @@
 # Needs from the sourcing script: STATE_DIR, BASE_DIR, log, find_tracked_issue,
 # fire_ship_and_settle, add_to_project.
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # Re-run when the newest run finished longer ago than this. Below 24h on purpose:
 # the daily pass lands at about the same time each day, and yesterday's drift run
 # must count as stale today or a workflow would only be re-run every other day.
@@ -213,7 +216,7 @@ build_drift_field() {
 # build_drift_rerun <project> <run id>: 0 done, 2 permanently refused, 1 retry.
 build_drift_rerun() {
   local out
-  if out=$(gh run rerun "$2" --repo "alexsiri7/$1" 2>&1); then
+  if out=$(gh run rerun "$2" --repo "$(project_repo "$1")" 2>&1); then
     return 0
   fi
   log "$1: gh run rerun $2 failed: $(printf '%s' "$out" | tail -1)"
@@ -224,7 +227,7 @@ build_drift_rerun() {
 # build_drift_dispatch <project> <wfid>: 0 done, 2 permanently refused, 1 retry.
 build_drift_dispatch() {
   local out
-  if out=$(gh workflow run "$2" --repo "alexsiri7/$1" --ref main 2>&1); then
+  if out=$(gh workflow run "$2" --repo "$(project_repo "$1")" --ref main 2>&1); then
     return 0
   fi
   log "$1: gh workflow run $2 --ref main failed: $(printf '%s' "$out" | tail -1)"
@@ -251,7 +254,7 @@ build_drift_workflow() {
   fi
 
   local push_run
-  if ! push_run=$(gh api "repos/alexsiri7/$project/actions/workflows/$id/runs?branch=main&event=push&per_page=1" \
+  if ! push_run=$(gh api "repos/$(project_repo "$project")/actions/workflows/$id/runs?branch=main&event=push&per_page=1" \
        --jq '.workflow_runs[0] // empty' 2>/dev/null); then
     log "$project: drift: could not list push runs of \"$name\" — retrying next tick"
     return 1
@@ -265,7 +268,7 @@ build_drift_workflow() {
   dispatch_blocker=$(build_drift_dispatch_blocker "$name" "$dir" "$file" "$path")
   if [ -z "$dispatch_blocker" ] && build_drift_dispatchable < "$file"; then
     dispatchable=1
-    if ! dispatch_run=$(gh api "repos/alexsiri7/$project/actions/workflows/$id/runs?branch=main&event=workflow_dispatch&per_page=1" \
+    if ! dispatch_run=$(gh api "repos/$(project_repo "$project")/actions/workflows/$id/runs?branch=main&event=workflow_dispatch&per_page=1" \
          --jq '.workflow_runs[0] // empty' 2>/dev/null); then
       log "$project: drift: could not list dispatch runs of \"$name\" — retrying next tick"
       return 1
@@ -359,7 +362,7 @@ build_drift_workflow() {
 # handled (filed or already tracked), 1 to retry next tick.
 build_drift_file_issue() {
   local project="$1" wf="$2" run="$3" mode="$4"
-  local repo="alexsiri7/$project" repo_dir="$BASE_DIR/$project"
+  local repo="$(project_repo "$project")" repo_dir="$BASE_DIR/$project"
   local title="Main CI drift: $wf"
   local tracked
   tracked=$(find_tracked_issue "$repo" "$title")
@@ -429,7 +432,7 @@ EOF
 # build_drift_close <project> <wf> <why>: close every open "Main CI drift: <wf>"
 # issue this script filed.
 build_drift_close() {
-  local project="$1" wf="$2" why="$3" repo="alexsiri7/$1" num
+  local project="$1" wf="$2" why="$3" repo="$(project_repo "$1")" num
   while IFS= read -r num; do
     [ -n "$num" ] || continue
     if gh issue close "$num" --repo "$repo" \
@@ -467,7 +470,7 @@ build_drift_judge() {
 
     if [ -z "$run_id" ]; then
       # A dispatch: gh does not return the run id, so find the run it created.
-      run_id=$(gh api "repos/alexsiri7/$project/actions/workflows/$wfid/runs?branch=main&event=workflow_dispatch&per_page=5" \
+      run_id=$(gh api "repos/$(project_repo "$project")/actions/workflows/$wfid/runs?branch=main&event=workflow_dispatch&per_page=5" \
         --jq '.workflow_runs[] | "\(.id) \(.created_at)"' 2>/dev/null \
         | while read -r id created; do
             if [ "$(build_drift_epoch "$created")" -ge $(( since - 120 )) ]; then
@@ -485,7 +488,7 @@ build_drift_judge() {
       sed -i "s/^run_id=.*/run_id=$run_id/" "$f"
     fi
 
-    if ! run=$(gh api "repos/alexsiri7/$project/actions/runs/$run_id" \
+    if ! run=$(gh api "repos/$(project_repo "$project")/actions/runs/$run_id" \
          --jq '{id, head_sha, status, conclusion, run_attempt, html_url}' 2>/dev/null) || [ -z "$run" ]; then
       log "$project: drift: could not read run $run_id of \"$wf\" — retrying next tick"
       continue
@@ -523,7 +526,7 @@ build_drift_judge() {
 # green — say the factory's fix PR touched its paths — is resolved.
 build_drift_close_recovered() {
   local project="$1" workflows="$2" issues wf id latest
-  issues=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
+  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
     --search "Main CI drift in:title" --json title,body 2>/dev/null \
     | jq -r '.[] | select(.title | startswith("Main CI drift: "))
                  | select((.body // "") | contains("Auto-filed by `pipeline-health-cron.sh`"))
@@ -532,7 +535,7 @@ build_drift_close_recovered() {
     [ -n "$wf" ] || continue
     id=$(echo "$workflows" | jq -r --arg n "$wf" '[.[] | select(.name == $n)][0].id // empty')
     [ -n "$id" ] || continue
-    latest=$(gh api "repos/alexsiri7/$project/actions/workflows/$id/runs?branch=main&per_page=10" \
+    latest=$(gh api "repos/$(project_repo "$project")/actions/workflows/$id/runs?branch=main&per_page=10" \
       --jq '[.workflow_runs[] | select(.status == "completed" and (.event == "push" or .event == "workflow_dispatch"))]
             | sort_by(.updated_at) | last // empty | "\(.id) \(.conclusion)"' 2>/dev/null || echo "")
     if [ "${latest##* }" = success ]; then
@@ -561,12 +564,12 @@ check_build_drift() {
   if [ -f "$dir/$project-$today" ] && [ "$requested" = 0 ]; then return 0; fi
 
   local head workflows
-  head=$(gh api "repos/alexsiri7/$project/commits/main" --jq '.sha' 2>/dev/null || echo "")
+  head=$(gh api "repos/$(project_repo "$project")/commits/main" --jq '.sha' 2>/dev/null || echo "")
   if [ -z "$head" ] || [ "$head" = null ]; then
     log "$project: drift: commits/main returned no SHA — retrying next tick"
     return 0
   fi
-  if ! workflows=$(gh api "repos/alexsiri7/$project/actions/workflows?per_page=100" \
+  if ! workflows=$(gh api "repos/$(project_repo "$project")/actions/workflows?per_page=100" \
        --jq '[.workflows[] | select(.state == "active") | {id, name, path}]' 2>/dev/null) \
      || [ -z "$workflows" ]; then
     log "$project: drift: could not list workflows — retrying next tick"
@@ -581,7 +584,7 @@ check_build_drift() {
   while IFS=$'\t' read -r id path; do
     [ -n "$id" ] || continue
     case "$path" in .github/workflows/*) ;; *) continue ;; esac
-    if ! gh api "repos/alexsiri7/$project/contents/$path?ref=main" --jq '.content' 2>/dev/null \
+    if ! gh api "repos/$(project_repo "$project")/contents/$path?ref=main" --jq '.content' 2>/dev/null \
          | base64 -d > "$content_dir/$id.yml" 2>/dev/null || [ ! -s "$content_dir/$id.yml" ]; then
       log "$project: drift: could not read $path — retrying next tick"
       ok=0

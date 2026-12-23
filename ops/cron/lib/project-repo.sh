@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# The project list and the GitHub repository each project is.
+#
+#   source "$SCRIPT_DIR/lib/project-repo.sh"
+#   gh pr list --repo "$(project_repo "$project")"
+#
+# One list with a state per project, on the host and out of the factory's
+# reach: ~/.config/archon-cron/projects ($ARCHON_PROJECTS_FILE moves it). A host
+# without one, and bats without the variable, use ops/cron/archon-projects.seed.
+# One project per line:
+#
+#   <repo> [active|paused|cancelled] [unregistered] [# comment]
+#
+# <repo> is a bare name, for a repository of alexsiri7, or Alex-Siri-ltd/<name>.
+# No state means active. `paused` or `cancelled` is the owner's word and stays;
+# `unregistered` is written by onboard-projects.sh, beside `paused`, for a
+# project Lachesis no longer lists.
+
+[ -n "${_PROJECT_REPO_SH:-}" ] && return 0
+_PROJECT_REPO_SH=1
+
+_PROJECTS_SEED="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/archon-projects.seed"
+
+# host_projects_file — where the host's list is, whether or not it exists yet.
+host_projects_file() {
+  printf '%s\n' "${ARCHON_PROJECTS_FILE:-$HOME/.config/archon-cron/projects}"
+}
+
+# projects_file — the list to read now.
+projects_file() {
+  if [ -n "${ARCHON_PROJECTS_FILE:-}" ] \
+      || { [ -z "${BATS_TEST_FILENAME:-}" ] && [ -f "$(host_projects_file)" ]; }; then
+    host_projects_file
+  else
+    printf '%s\n' "$_PROJECTS_SEED"
+  fi
+}
+
+# project_entries <file> — one row per project, "<name> <owner/repo> <state>",
+# in list order. The state is active, paused, cancelled, unregistered (paused
+# by onboard-projects.sh) or invalid. A line that cannot be read is invalid,
+# with the reason on stderr, so a typo never starts a project; and of several
+# lines for one project the first that is not active wins, so an appended
+# `<repo> paused` stops it.
+project_entries() {
+  awk '
+    { line = $0; sub(/#.*/, "") }
+    !NF { next }
+    {
+      full = ($1 ~ /\//) ? $1 : "alexsiri7/" $1
+      name = full; sub(/^.*\//, "", name)
+      state = (NF > 1) ? $2 : "active"
+      if (NF == 3 && $2 == "paused" && $3 == "unregistered") state = $3
+      else if (NF > 2 || state !~ /^(active|paused|cancelled)$/ \
+               || tolower(full) !~ /^(alexsiri7|alex-siri-ltd)\/[^\/]+$/) {
+        print "archon-projects: not active, cannot read: " line > "/dev/stderr"
+        state = "invalid"
+      }
+      key = tolower(name)
+      if (!(key in states)) { order[++n] = key; names[key] = name; fulls[key] = full; states[key] = state }
+      else if (states[key] == "active") states[key] = state
+    }
+    END { for (i = 1; i <= n; i++) print names[order[i]], fulls[order[i]], states[order[i]] }' "$1"
+}
+
+# project_repo <name> — <owner>/<repo>, as the list names the owner.
+project_repo() {
+  local full=""
+  full=$(project_entries "$(projects_file)" 2>/dev/null \
+    | awk -v n="${1,,}" 'tolower($1) == n { print $2 }')
+  printf '%s\n' "${full:-alexsiri7/$1}"
+}

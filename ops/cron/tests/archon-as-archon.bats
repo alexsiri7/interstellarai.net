@@ -636,6 +636,43 @@ STUB
     [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
 }
 
+@test "repo-probe asks for an unlisted repo with the credential runs would use, and refuses other names" {
+    stub_moved_repo
+    run "$W" repo-probe alexsiri7/notlisted          # App mode off: archon's own token
+    [ "$status" -eq 0 ]
+    run "$W" repo-probe alexsiri7/filmduel
+    [ "$status" -eq 1 ]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel       # App mode on: the App's token
+    [ "$status" -eq 0 ]
+    [[ "$output" != *ghs_apptoken* ]]
+    run "$W" repo-probe alexsiri7/notlisted          # no installation token for it
+    [ "$status" -eq 1 ]
+    for bad in evil/x alexsiri7/a/b alexsiri7/a..b alexsiri7/-x x; do
+        run "$W" repo-probe "$bad"
+        [ "$status" -eq 64 ]
+    done
+}
+
+@test "ensure-clones <project> clones just that one, an organisation's repo through the App; an unlisted one is refused" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    rm -rf "$T/home/repos"
+    cat > "$T/home/.local/bin/git" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+[ "${GH_TOKEN:-}" = ghs_apptoken ] && [[ "$*" == *"clone -q https://github.com/Alex-Siri-ltd/filmduel.git "* ]] || exit 128
+mkdir -p "${@: -1}/.git"
+STUB
+    chmod +x "$T/home/.local/bin/git"
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 0 ]
+    [ -d "$T/home/repos/filmduel/.git" ] && [ ! -e "$T/home/repos/reli" ]
+    [[ "$output" != *ghs_apptoken* ]]
+    run "$W" ensure-clones notlisted
+    [ "$status" -eq 66 ]
+}
+
 # #417: ensure_clone's origin still names alexsiri7/filmduel after the move, and
 # archon's PAT cannot list the repo's PRs at either path; the App can.
 @test "worktree-trim lists a moved repo's open PRs through the GitHub App; no listing, nothing trimmed" {

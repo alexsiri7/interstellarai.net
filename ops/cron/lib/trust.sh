@@ -46,6 +46,9 @@
 [ -n "${_ARCHON_TRUST_SH:-}" ] && return 0
 _ARCHON_TRUST_SH=1
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 : "${TRUSTED_AUTHORS=alexsiri7 alexsiri7-factory alex-siri-ltd-factory[bot]}"
 : "${TRUSTED_ISSUE_BOTS=sentry[bot] github-actions[bot]}"
 : "${TRUSTED_MERGE_ONLY_AUTHORS=dependabot[bot] github-actions[bot]}"
@@ -287,7 +290,7 @@ trust_filter_issues() {
       :
     elif ! trust_issue_ok "$author"; then
       trust_notify_once "$project" issue "$num" \
-        "External issue #$num on $project by ${author:-unknown} — not touched by the factory. https://github.com/$TRUST_OWNER/$project/issues/$num"
+        "External issue #$num on $project by ${author:-unknown} — not touched by the factory. https://github.com/$(project_repo "$project")/issues/$num"
     fi
     # A bridge issue not yet screened is silent here: lib/screen.sh screens
     # it (restates or closes it; it never holds one for the owner).
@@ -339,7 +342,7 @@ trust_filter_prs() {
           else
             # Major, grouped or unparseable: never auto-merged; tell the owner.
             trust_notify_once "$project" dependabot "$num" \
-              "Dependabot PR #$num on $project (\"$title\") is a major or grouped bump — not auto-merged, needs the owner. https://github.com/$TRUST_OWNER/$project/pull/$num"
+              "Dependabot PR #$num on $project (\"$title\") is a major or grouped bump — not auto-merged, needs the owner. https://github.com/$(project_repo "$project")/pull/$num"
           fi
         else
           keep="$keep $num"
@@ -350,7 +353,7 @@ trust_filter_prs() {
         local what="PR"
         [ "$cross" = "true" ] && what="fork PR"
         trust_notify_once "$project" pr "$num" \
-          "External $what #$num on $project by ${author:-unknown} — not touched by the factory. https://github.com/$TRUST_OWNER/$project/pull/$num"
+          "External $what #$num on $project by ${author:-unknown} — not touched by the factory. https://github.com/$(project_repo "$project")/pull/$num"
         ;;
     esac
   done < <(_trust_rows "$json")
@@ -367,7 +370,7 @@ trust_filter_prs() {
 # the item until the owner deletes it (hiding it does not: the API still
 # returns it).
 trust_comments_ok() {
-  local project="$1" kind="$2" num="$3" repo="$TRUST_OWNER/$1" logins l t bad=""
+  local project="$1" kind="$2" num="$3" repo="$(project_repo "$1")" logins l t bad=""
   local -a eps=("repos/$repo/issues/$num/comments")
   [ "$kind" = "pr" ] && eps+=("repos/$repo/pulls/$num/reviews" "repos/$repo/pulls/$num/comments")
   local ep
@@ -397,7 +400,7 @@ trust_comments_ok() {
   [ -z "$bad" ] && return 0
   local path=issues; [ "$kind" = "pr" ] && path=pull
   trust_notify_once "$project" "$kind-comment" "$num" \
-    "$kind #$num on $project has comments by untrusted authors (${bad# }) — the factory will not run archon on it until they are deleted. https://github.com/$TRUST_OWNER/$project/$path/$num"
+    "$kind #$num on $project has comments by untrusted authors (${bad# }) — the factory will not run archon on it until they are deleted. https://github.com/$(project_repo "$project")/$path/$num"
   return 1
 }
 
@@ -448,7 +451,7 @@ trust_launch_issue() {
 # Return 1 when the events cannot be read or parsed.
 trust_issue_screened_only() {
   local events
-  events=$(gh api --paginate "repos/$TRUST_OWNER/$1/issues/$2/events" 2>/dev/null) || return 1
+  events=$(gh api --paginate "repos/$(project_repo "$1")/issues/$2/events" 2>/dev/null) || return 1
   printf '%s' "$events" | jq -s -r --arg screened "$TRUST_SCREENED_LABEL" \
     --arg approved "$TRUST_APPROVED_LABEL" --arg owner "$TRUST_OWNER" '
       (add // []) as $events

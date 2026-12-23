@@ -28,6 +28,9 @@
 [ -n "${_ARCHON_RUN_AS_SH:-}" ] && return 0
 _ARCHON_RUN_AS_SH=1
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 ARCHON_RUN_AS_FILE="${ARCHON_RUN_AS_FILE:-$HOME/.config/archon-cron/run-as}"
 ARCHON_AS_WRAPPER="${ARCHON_AS_WRAPPER:-/usr/local/bin/archon-as-archon}"
 ARCHON_AS_USER="${ARCHON_AS_USER:-archon}"
@@ -127,7 +130,7 @@ runas_merge_blocked() {
   local project="$1" pr="$2" files hits
   runas_archon || return 1
   case " $ARCHON_RUNAS_PROTECTED_REPOS " in *" $project "*) ;; *) return 1 ;; esac
-  if ! files=$(gh pr diff "$pr" --repo "alexsiri7/$project" --name-only 2>/dev/null); then
+  if ! files=$(gh pr diff "$pr" --repo "$(project_repo "$project")" --name-only 2>/dev/null); then
     echo "cannot list the files of PR #$pr — not merging a possibly privileged change blind"
     return 0
   fi

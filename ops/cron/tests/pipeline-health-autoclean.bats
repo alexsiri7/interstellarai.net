@@ -16,6 +16,8 @@ setup() {
     export -f log
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "${SCRIPT_FILE%/*}/lib/project-repo.sh"
     load_fn dir_size_mb
     load_fn autoclean_step
     load_fn bun_pm_cache

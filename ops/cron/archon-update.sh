@@ -53,7 +53,7 @@
 #      defaults regenerated and committed (`bun run generate:bundled`, the
 #      follow-up the last merge needed by hand), then `validate workflows`
 #      with the WORKTREE's CLI (`bun <worktree>/packages/cli/src/cli.ts`) for
-#      the archon repo itself and every project in archon-projects.txt.
+#      the archon repo itself and every active project.
 #      Validation is judged against a baseline taken with the LIVE CLI on the
 #      same directories, because one pre-existing error is known
 #      (archon-smart-pr-review's missing .archon/mcp/ntfy.json): only a
@@ -116,7 +116,7 @@
 # ARCHON_UPDATE_ORIGIN_REMOTE (origin), ARCHON_UPDATE_ISSUE_REPO,
 # ARCHON_UPDATE_SERVICE, ARCHON_UPDATE_HEALTH_URL, ARCHON_UPDATE_HEALTH_TIMEOUT,
 # ARCHON_UPDATE_VALIDATE_DIRS (space-separated; default: every existing
-# $ARCHON_UPDATE_PROJECT_ROOT/<project> from archon-projects.txt),
+# $ARCHON_UPDATE_PROJECT_ROOT/<project> for every active project),
 # ARCHON_UPDATE_PROJECT_ROOT (/mnt/ext-fast), ARCHON_UPDATE_REQUIRED_WORKFLOWS
 # (space-separated), ARCHON_UPDATE_REQUIRED_PLUGINS (space-separated),
 # ARCHON_UPDATE_SMOKE_DIR, ARCHON_UPDATE_SMOKE_TIMEOUT, ARCHON_HOME_DIR,

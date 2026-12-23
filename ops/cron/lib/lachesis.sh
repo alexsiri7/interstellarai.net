@@ -26,6 +26,9 @@
 [ -n "${_LACHESIS_SH:-}" ] && return 0
 _LACHESIS_SH=1
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
 
@@ -103,7 +106,7 @@ lachesis_call() {
 lachesis_ask() {
   local project="$1" issue="$2" question="$3" context="${4:-}" default="${5:-}" wait_days="${6:-}" args
   shift $(( $# < 6 ? $# : 6 ))
-  args=$(jq -nc --arg repo "alexsiri7/$project" --argjson n "$issue" \
+  args=$(jq -nc --arg repo "$(project_repo "$project")" --argjson n "$issue" \
     --arg q "$question" --arg c "$context" --arg d "$default" --arg w "$wait_days" \
     '{repo: $repo, question: $q, kind: "clarification", asker: "factory",
       blocks: [$n], issue: $n, context: $c}
@@ -119,7 +122,7 @@ lachesis_ask() {
 # took without asking. True when recorded.
 lachesis_note() {
   local args
-  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --arg t "$3" --arg ty "${4:-decision}" \
+  args=$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" --arg t "$3" --arg ty "${4:-decision}" \
     '{repo: $repo, role: "factory", type: $ty, text: $t, issue: $n}') || return 1
   lachesis_call add_note "$args" >/dev/null
 }
@@ -155,7 +158,7 @@ lachesis_handoff() {
 LACHESIS_HANDOFF_MAX="${LACHESIS_HANDOFF_MAX:-3}"
 lachesis_handoff_lines() {
   local out
-  out=$(lachesis_call list_notes "$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" \
+  out=$(lachesis_call list_notes "$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" \
     '{repo: $repo, issue: $n}')" 2>/dev/null) || return 1
   jq -sr --argjson max "$LACHESIS_HANDOFF_MAX" \
     '[.[] | (if type == "array" then .[] else . end)
@@ -181,7 +184,7 @@ lachesis_registered() {
 # passes over #<issue> until #<blocker> closes. True when recorded.
 lachesis_depend() {
   local args
-  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --argjson b "$3" \
+  args=$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" --argjson b "$3" \
     '{repo: $repo, issue_number: $n, blocked_by_issue_number: $b}') || return 1
   lachesis_call add_dependency "$args" >/dev/null
 }
@@ -195,7 +198,7 @@ lachesis_depend() {
 lachesis_wait_on() {
   local project="$1" issue="$2" question="$3" context="$4" args
   shift 4
-  args=$(jq -nc --arg repo "alexsiri7/$project" --argjson n "$issue" \
+  args=$(jq -nc --arg repo "$(project_repo "$project")" --argjson n "$issue" \
     --arg q "$question" --arg c "$context" \
     '{repo: $repo, question: $q, kind: "clarification", asker: "factory",
       blocks: [$n], issue: $n, context: $c,

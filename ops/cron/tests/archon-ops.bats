@@ -204,6 +204,42 @@ promote() { "$A" archon-ops-promote "$@"; }
     [[ "$output" == *"is not releases/<sha>"* ]]
 }
 
+@test "project-add: takes only a plain repository of the two owners, appends its bare name once, changes nothing else" {
+    mkdir -m 0755 "$T/etc"
+    export ARCHON_OPS_PROJECTS_FILE="$T/etc/projects"
+    printf '# header\nreli\nFilmduel  # note' > "$ARCHON_OPS_PROJECTS_FILE"; chmod 0644 "$ARCHON_OPS_PROJECTS_FILE"
+    before=$(cat "$ARCHON_OPS_PROJECTS_FILE")
+    for bad in evil/foo foo alexsiri7/ alexsiri7/../etc 'alexsiri7/a b' $'alexsiri7/a\nroot' alexsiri7/a..b \
+               alexsiri7/-x alexsiri7/.x alexsiri7/x.git alexsiri7/a/b 'alexsiri7/x#y' "alexsiri7/$(printf 'a%.0s' {1..101})"; do
+        run "$A" archon-project-add "$bad"
+        [ "$status" -eq 1 ] || { echo "accepted: $bad"; return 1; }
+    done
+    run "$A" archon-project-add; [ "$status" -eq 1 ]
+    run "$A" archon-project-add alexsiri7/a alexsiri7/b; [ "$status" -eq 1 ]
+    run "$A" archon-project-add alexsiri7/filmduel; [ "$status" -eq 0 ]
+    [ "$(cat "$ARCHON_OPS_PROJECTS_FILE")" = "$before" ]
+
+    run "$A" archon-project-add alexsiri7/gut-tracker; [ "$status" -eq 0 ]
+    run "$A" archon-project-add Alex-Siri-ltd/new.proj; [ "$status" -eq 0 ]
+    [ "$(head -n 3 "$ARCHON_OPS_PROJECTS_FILE")" = "$before" ]
+    [ "$(tail -n +4 "$ARCHON_OPS_PROJECTS_FILE" | awk '{print $1}')" = "$(printf 'gut-tracker\nnew.proj')" ]
+    [ "$(stat -c %a "$ARCHON_OPS_PROJECTS_FILE")" = 644 ]
+    [ "$(ls -A "$T/etc")" = projects ]
+}
+
+@test "project-add: refuses a target that is missing, a symlink or writable by others" {
+    mkdir -m 0755 "$T/etc"
+    export ARCHON_OPS_PROJECTS_FILE="$T/etc/projects"
+    run "$A" archon-project-add alexsiri7/foo; [ "$status" -eq 1 ]
+    [ ! -e "$T/etc/projects" ]
+    echo reli > "$T/other"; chmod 0644 "$T/other"; ln -s "$T/other" "$T/etc/projects"
+    run "$A" archon-project-add alexsiri7/foo; [ "$status" -eq 1 ]
+    [ "$(cat "$T/other")" = reli ]
+    rm "$T/etc/projects"; echo reli > "$T/etc/projects"; chmod 0666 "$T/etc/projects"
+    run "$A" archon-project-add alexsiri7/foo; [ "$status" -eq 1 ]
+    [ "$(cat "$T/etc/projects")" = reli ]
+}
+
 @test "the test hook is ignored under sudo: then it needs root" {
     [ "$(id -u)" -ne 0 ] || skip "running as root"
     SUDO_USER=asiri run "$A" archon-ops-promote

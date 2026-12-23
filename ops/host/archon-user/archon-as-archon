@@ -61,7 +61,10 @@
 #   claude-update                    `claude update` of archon's own Claude Code, then
 #                                    one opus request; the previous version is put
 #                                    back when that fails and the previous still works
-#   ensure-clones                    clone every factory repo that is missing
+#   repo-probe <owner/repo>          can the factory write to this repo, listed or
+#                                    not? Creates nothing.
+#   ensure-clones [project]          clone every factory repo that is missing, or
+#                                    just that one
 #   selftest [abs-path...]           prove what archon can and cannot read; the
 #                                    paths (verify.sh passes every top-level entry
 #                                    of the mounts, which archon cannot list) are
@@ -282,11 +285,27 @@ ensure_clone() {
     if [ ! -d "$dir/.git" ]; then
         mkdir -p "$REPOS_DIR"
         echo "archon-as-archon: cloning $GH_OWNER/$p into $dir" >&2
-        if ! sub_in "$ARCHON_HOME_DIR" git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2; then
+        if ! sub_in "$ARCHON_HOME_DIR" git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2 \
+           && ! app_clone "$p" "$dir"; then
             die 1 "git clone https://github.com/$GH_OWNER/$p.git failed — is archon's gh token set up? (sudo ops/host/archon-user/install.sh --set-gh-token)"
         fi
     fi
     printf '%s' "$dir"
+}
+
+# app_clone <project> <dir> — clone a repo of another owner the factory App can
+# write, which archon's own token cannot read. As in app_open_pr_heads, the
+# token is minted and used inside one shell: git's helper reads it from there.
+app_clone() {
+    local o
+    o=$(app_write_owner "$1") || return 1
+    echo "archon-as-archon: cloning $o/$1 into $2 through the factory GitHub App" >&2
+    # shellcheck disable=SC2016  # expanded by the sub_in'd shell
+    sub_in "$ARCHON_HOME_DIR" bash -c \
+        't=$("$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
+         GH_TOKEN=$t exec git -c credential.helper= -c "credential.helper=!gh auth git-credential" \
+             clone -q "https://github.com/$2/$3.git" "$4"' \
+        _ "$APP_MINTER" "$o" "$1" "$2" >&2
 }
 
 # first_clone — any factory clone (the CLI needs some git checkout to start in,
@@ -519,28 +538,33 @@ app_mode_on() {
     [ "$(factory_app_env_get FACTORY_APP_ENABLED <"$f")" = 1 ]
 }
 
+# app_write_status <owner> <project> — HTTP status of write_status's
+# never-completing write, made with the App's token for <owner>'s installation
+# (the minter enforces FACTORY_APP_OWNERS); nothing when there is no token. The
+# token reaches curl on stdin (-H @-), never on argv.
+app_write_status() {
+    local tok
+    tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$1" 2>/dev/null) || return 0
+    [ -n "$tok" ] || return 0
+    printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -sS -o /dev/null -w '%{http_code}' \
+        -X POST -H @- -H 'Accept: application/vnd.github+json' \
+        --data '{"ref":"refs/heads/archon-write-probe","sha":"0000000000000000000000000000000000000000"}' \
+        "$GITHUB_API/repos/$1/$2/git/refs" 2>/dev/null || true
+}
+
 # app_write_owner <project> — a factory repo that moved off $GH_OWNER (filmduel
 # to the Alex-Siri-ltd org) can never be reached by archon's fine-grained PAT:
 # a PAT has a single resource owner, and GitHub answers it 404 on the old path
 # rather than redirecting. With App mode on, runs reach such a repo through the
 # App, so probe exactly that path: for every other owner the App is installed
-# on, mint that installation's token (the minter enforces FACTORY_APP_OWNERS)
-# and run the same never-completing write. Prints the owner on a 422. The token
-# reaches curl on stdin (-H @-), never on argv.
+# on, ask app_write_status. Prints the owner on a 422.
 app_write_owner() {
-    local p="$1" o tok st
+    local p="$1" o
     app_mode_on || return 1
     [ -x "$APP_MINTER" ] || return 1
     while IFS=$'\t' read -r _ o; do
         if [ -z "$o" ] || [ "$o" = "$GH_OWNER" ]; then continue; fi
-        tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$o" 2>/dev/null) || tok=""
-        if [ -z "$tok" ]; then continue; fi
-        st=$(printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -sS -o /dev/null -w '%{http_code}' \
-            -X POST -H @- -H 'Accept: application/vnd.github+json' \
-            --data '{"ref":"refs/heads/archon-write-probe","sha":"0000000000000000000000000000000000000000"}' \
-            "$GITHUB_API/repos/$o/$p/git/refs" 2>/dev/null || true)
-        unset tok
-        [ "$st" = 422 ] && { printf '%s' "$o"; return 0; }
+        [ "$(app_write_status "$o" "$p")" = 422 ] && { printf '%s' "$o"; return 0; }
     done < <(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --installations 2>/dev/null || true)
     return 1
 }
@@ -559,6 +583,20 @@ app_open_pr_heads() {
          GH_TOKEN=$t exec gh pr list --repo "$2/$3" --state open --limit 200 \
              --json headRefName --jq ".[].headRefName" 2>/dev/null' \
         _ "$APP_MINTER" "$o" "$p"
+}
+
+# verb_repo_probe — asked by onboard-projects.sh before it lists a repository,
+# so it takes one that is not in $PROJECTS_FILE. It measures the credential
+# runs would use: the App's when App mode is on, the stored token otherwise.
+verb_repo_probe() {
+    local re='^(alexsiri7|Alex-Siri-ltd)/([A-Za-z0-9._-]+)$' owner name st
+    if ! { [ "$#" -eq 1 ] && [[ "$1" =~ $re ]]; }; then refuse "repo-probe <alexsiri7|Alex-Siri-ltd>/<repo>"; fi
+    owner="${BASH_REMATCH[1]}" name="${BASH_REMATCH[2]}"
+    valid_project_name "$name" || refuse "repository name '$name'"
+    if app_mode_on; then st=$(app_write_status "$owner" "$name")
+    else st=$(write_status "$1"); fi
+    [ "$st" = 422 ] || die 1 "the factory cannot write $1 (write probe answered ${st:-nothing}; want 422)"
+    echo "the factory can write $1"
 }
 
 verb_gh_probe() {
@@ -849,9 +887,13 @@ trim_tmp() {
 }
 
 verb_ensure_clones() {
-    [ "$#" -eq 0 ] || refuse "ensure-clones takes no arguments"
-    local p rc=0
-    for p in "${PROJECTS[@]}"; do
+    [ "$#" -le 1 ] || refuse "ensure-clones [project]"
+    local p rc=0 todo=("${PROJECTS[@]}")
+    if [ "$#" -eq 1 ]; then
+        is_project "$1" || die 66 "'$1' is not in $PROJECTS_FILE"
+        todo=("$1")
+    fi
+    for p in "${todo[@]}"; do
         if ( ensure_clone "$p" >/dev/null ); then echo "ok $p $REPOS_DIR/$p"; else echo "FAILED $p"; rc=1; fi
     done
     return "$rc"
@@ -1019,6 +1061,7 @@ case "$verb" in
     claude-probe)         verb_claude_probe "$@" ;;
     fuel-probe)           verb_fuel_probe "$@" ;;
     gh-probe)             verb_gh_probe "$@" ;;
+    repo-probe)           verb_repo_probe "$@" ;;
     worktree-trim)        verb_worktree_trim "$@" ;;
     branch-release)       verb_branch_release "$@" ;;
     bun-upgrade)          [ "$#" -eq 0 ] || refuse "bun-upgrade takes no arguments"

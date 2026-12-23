@@ -47,7 +47,7 @@
 #      the comment-marking /usr/local/lib/archon-user/gh-shim/gh,
 #      the root-owned ops snapshot
 #      (/usr/local/lib/archon-ops, bootstrapped from the live checkout when absent)
-#      and its entrypoints /usr/local/sbin/archon-{user-install,host-install,ops-promote},
+#      and its entrypoints /usr/local/sbin/archon-{user-install,host-install,ops-promote,project-add},
 #      /etc/sudoers.d/archon-user (visudo checked, rolled back on failure),
 #      /etc/systemd/system/archon-serve.service (installed, not enabled)
 #
@@ -104,7 +104,7 @@ HEALTH_URL=http://127.0.0.1:3090/
 OPS_ROOT="${SANDBOX:+$SANDBOX/archon-ops}"; OPS_ROOT="${OPS_ROOT:-/usr/local/lib/archon-ops}"
 SBIN="${SANDBOX:+$SANDBOX/sbin}"; SBIN="${SBIN:-/usr/local/sbin}"
 OPS_ENTRY_SRC="$SCRIPT_DIR/../archon-ops/archon-ops"
-OPS_ENTRYPOINTS=(archon-user-install archon-host-install archon-ops-promote)
+OPS_ENTRYPOINTS=(archon-user-install archon-host-install archon-ops-promote archon-project-add)
 # Top-level entries of $BASE archon may reach; everything else gets u:archon:---.
 # .tmp-root: the NVMe dir /tmp is bound from (ops/host/install.sh step 11),
 # root:root 1777 like /tmp itself. A deny ACL on it would lock archon out of /tmp.
@@ -118,7 +118,7 @@ FLAG_FILE="$OWNER_HOME/.config/archon-cron/run-as"
 LINK="$OWNER_HOME/.bun/bin/archon"
 LINK_PREV="$OWNER_HOME/.config/archon-cron/archon-link.prev"
 SHIM="$LIVE_CHECKOUT/ops/cron/lib/archon-shim/archon"
-PROJECTS_SRC="$REPO_DIR/ops/cron/archon-projects.txt"
+PROJECTS_SRC="$REPO_DIR/ops/cron/archon-projects.seed"
 
 MODE=prepare DRY=0 FORCE=0 ACCOUNT=factory
 want_account=0
@@ -977,14 +977,17 @@ true
 # ------------------------------------------------------------ 7. system ----
 say "7. wrapper, project list, ops snapshot + entrypoints, sudoers, systemd unit"
 run install -d -m 0755 -o root -g root "$ETC" "$LIBDIR" "$LIBDIR/bin" "$LIBDIR/gh-shim" "$LIBDIR/factory-gh-app"
-if [ -r "$PROJECTS_SRC" ]; then
-    write_file "$ETC/projects" 0644 root:root "# Factory projects archon may work on (from ops/cron/archon-projects.txt at install time).
-# Adding a project: edit archon-projects.txt, add the repo to archon's PAT, re-run install.sh.
-$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$PROJECTS_SRC")
+install_projects() {
+    # Written once: archon-project-add extends it, and a rewrite would drop
+    # every project it added.
+    if [ -e "$ETC/projects" ]; then done_ "$ETC/projects kept"; return; fi
+    [ -r "$PROJECTS_SRC" ] || { fail projects "$PROJECTS_SRC missing"; return; }
+    write_file "$ETC/projects" 0644 root:root "# Factory projects archon may work on. ops/cron/onboard-projects.sh adds one through
+# archon-project-add; what runs is decided by ~/.config/archon-cron/projects, not here.
+$(awk '{ sub(/#.*/, "") } NF { print $1 }' "$PROJECTS_SRC")
 " || fail projects "could not write $ETC/projects"
-else
-    fail projects "$PROJECTS_SRC missing"
-fi
+}
+install_projects
 run ln -sfn "$ENGINE/packages/cli/src/cli.ts" "$LIBDIR/bin/archon"
 if [ -r "$WRAPPER_DST" ] && cmp -s "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST"; then done_ "$WRAPPER_DST already done"
 else run install -m 0755 -o root -g root "$SCRIPT_DIR/archon-as-archon" "$WRAPPER_DST" && done_ "installed $WRAPPER_DST"; fi

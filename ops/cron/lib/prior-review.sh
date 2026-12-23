@@ -17,6 +17,9 @@
 [ -n "${_PRIOR_REVIEW_SH:-}" ] && return 0
 _PRIOR_REVIEW_SH=1
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # Where archon keeps its workspaces: the factory user's home in archon mode.
 _prior_review_archon_dir() {
   if [ -n "${PRIOR_REVIEW_ARCHON_DIR:-}" ]; then echo "$PRIOR_REVIEW_ARCHON_DIR"
@@ -33,7 +36,7 @@ _prior_review_archon_dir() {
 # or held-pr-review.sh, which no published artifact holds. Exit 1 without one.
 prior_review_stamp() {
   local rows login type b64 body sha verdict by
-  rows=$(gh api --paginate "repos/alexsiri7/$1/issues/$2/comments" \
+  rows=$(gh api --paginate "repos/$(project_repo "$1")/issues/$2/comments" \
     --jq '.[] | select((.body // "") | split("\n")[:3] | any(startswith("<!-- archon-review-report -->"))) | [(.updated_at // .created_at // ""), (.user.login // ""), (.user.type // ""), (.body | @base64)] | @tsv' \
     2>/dev/null) || return 1
   while IFS=$'\t' read -r _ login type b64; do
@@ -59,7 +62,7 @@ prior_review_stamp() {
 _prior_review_diff() {
   local diff
   diff=$(gh api -H 'Accept: application/vnd.github.diff' \
-    "repos/alexsiri7/$1/compare/$2...$3" 2>/dev/null) || return 1
+    "repos/$(project_repo "$1")/compare/$2...$3" 2>/dev/null) || return 1
   [ -n "$diff" ] || return 1
   ! grep -qE '^(Binary files |GIT binary patch)' <<<"$diff" || return 1
   sed -E '/^index [0-9a-f]+\.\.[0-9a-f]+/d; s/^@@ -[0-9,]+ \+[0-9,]+ @@.*/@@/' <<<"$diff"
@@ -93,7 +96,7 @@ _prior_review_report() {
     [ -r "$dir/report.md" ] && [ -r "$dir/findings.json" ] || continue
     echo "$dir/report.md"
     return 0
-  done < <(find "$(_prior_review_archon_dir)/workspaces/alexsiri7/$1/artifacts/runs" \
+  done < <(find "$(_prior_review_archon_dir)/workspaces/$(project_repo "$1")/artifacts/runs" \
              -mindepth 4 -maxdepth 4 -path '*/review/published/reviewed-head' \
              -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- \
            | while IFS= read -r f; do
@@ -124,7 +127,7 @@ prior_review_plan() {
     echo "full the report on ${sha:0:10} is no longer on disk"; return 0
   fi
   # archon-review refuses a head that does not descend from the reviewed commit.
-  if [ "$(gh api "repos/alexsiri7/$project/compare/$sha...$head" --jq .status 2>/dev/null)" != ahead ]; then
+  if [ "$(gh api "repos/$(project_repo "$project")/compare/$sha...$head" --jq .status 2>/dev/null)" != ahead ]; then
     echo "full the head does not build on ${sha:0:10} (rebased?)"; return 0
   fi
   echo "continue $report"

@@ -24,6 +24,8 @@ setup() {
     )
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "${SCRIPT_FILE%/*}/lib/project-repo.sh"
 }
 
 teardown() {

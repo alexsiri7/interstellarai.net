@@ -134,7 +134,7 @@ process_project() {
   fi
 
   local prs_json all_json
-  all_json=$(gh pr list --repo "alexsiri7/$project" --state open \
+  all_json=$(gh pr list --repo "$(project_repo "$project")" --state open \
     --json number,headRefOid,headRefName,baseRefName,mergeStateStatus,isDraft,labels,updatedAt,author,isCrossRepository --limit 50 2>/dev/null || echo "[]")
 
   local n_open n_nondraft n_trusted

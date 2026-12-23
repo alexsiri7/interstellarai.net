@@ -171,7 +171,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
         case "$f" in .github/*) continue ;; esac   # held-pr-review's own categories, on every repo
         [ "$held" = "$ops" ] || { echo "disagree on $f: held-pr-review $held, ops-pr-review $ops"; false; }
     done
-    for f in ops/cron/ops-approve.sh ops/cron/archon-projects.txt ops/cron/lib/archon-shim/archon ops/cron/lib/owner-paths.sh; do
+    for f in ops/cron/ops-approve.sh ops/cron/archon-projects.seed ops/cron/onboard-projects.sh ops/cron/lib/project-repo.sh ops/cron/lib/archon-shim/archon ops/cron/lib/owner-paths.sh; do
         files 1 "$f"
         run held_review_owner_hits "$GH/files-1" "$GH/diff-1" interstellarai.net
         [ "$status" -eq 0 ] || { echo "not flagged: $f"; false; }

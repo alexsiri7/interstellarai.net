@@ -11,8 +11,8 @@
 #
 # Prints the category and returns 0 when <path> is one of them:
 # secrets and credentials in any repo; with `factory`, on the factory's own
-# repo, its host install, trust and screening, the archon-user sandbox and
-# its merge and approval gates. pr-maintenance-cron.sh is not listed: most of
+# repo, its host install, trust and screening, the archon-user sandbox, the
+# project list and its merge and approval gates. pr-maintenance-cron.sh is not listed: most of
 # it is upkeep, and the reviewer escalates a change to the gates inside it.
 
 [ -n "${_OWNER_PATHS_SH:-}" ] && return 0
@@ -21,7 +21,7 @@ _OWNER_PATHS_SH=1
 owner_only_path() {
   local path="$1" lower base
   local re_trust='^ops/cron/lib/(trust|screen|claude-auth|usage-limit)\.sh$'
-  local re_sandbox='^ops/cron/lib/run-as\.sh$|^ops/cron/lib/archon-shim/|^ops/cron/archon-projects\.txt$'
+  local re_sandbox='^ops/cron/lib/run-as\.sh$|^ops/cron/lib/archon-shim/|^ops/cron/(archon-projects\.seed|onboard-projects\.sh)$|^ops/cron/lib/(archon-projects|project-repo)\.sh$'
   local re_gates='^ops/cron/(ops-approve|ops-pr-review|held-pr-review|ops-self-update)\.sh$|^ops/cron/lib/(held-review|owner-digest|owner-paths|access-review|merge-precondition)\.sh$|^\.github/unsafe-change\.yml$'
   lower="${path,,}"
   base="${lower##*/}"

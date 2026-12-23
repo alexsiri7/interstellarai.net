@@ -185,7 +185,7 @@ unreviewable() {
 decide() {
   local args
   log "$PROJECT: PR #$NUM: $1 — $2"
-  args=$(jq -nc --arg repo "$TRUST_OWNER/$PROJECT" --argjson n "$NOTE_ON" --arg t "held-pr-review, PR #$NUM: $1 — $2" \
+  args=$(jq -nc --arg repo "$(project_repo "$PROJECT")" --argjson n "$NOTE_ON" --arg t "held-pr-review, PR #$NUM: $1 — $2" \
     '{repo: $repo, role: "held-reviewer", type: "decision", text: $t, issue: $n}') || return 0
   lachesis_call add_note "$args" >/dev/null 2>&1 || log "$PROJECT: PR #$NUM: lachesis note failed"
 }
@@ -317,7 +317,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 N_HELD=0 N_APPROVED=0 N_BLOCKED=0 N_OWNER=0 N_RETURNED=0 N_SKIPPED=0 REVIEWS=0 SECRETS_LOADED=""
 for PROJECT in "${PROJECTS[@]}"; do
-  REPO="$TRUST_OWNER/$PROJECT"
+  REPO="$(project_repo "$PROJECT")"
   if ! LIST=$(gh pr list --repo "$REPO" --state open --limit 100 \
        --json number,headRefOid,mergeStateStatus,isDraft,labels,author,isCrossRepository,title,createdAt 2>/dev/null); then
     log "$PROJECT: could not list PRs"

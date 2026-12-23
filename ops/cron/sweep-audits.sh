@@ -143,9 +143,8 @@ audit_shaped() {
 }
 audit_held() { [ -f "$HOLD_DIR/$(audit_key "$@")" ]; }
 
-# audit_listed <owner/repo> — the repo is one of the factory's projects
-# (archon-projects.txt, or the owner's $ARCHON_PROJECTS_FILE override). An
-# unlisted repo is paused or not the factory's, so its audits are passed over
+# audit_listed <owner/repo> — the repo is one of the factory's active
+# projects (lib/project-repo.sh). Any other repo is paused or not the factory's, so its audits are passed over
 # like held ones: issue pickup and PR maintenance already skip it, and an audit
 # there would open PRs and issues nothing else picks up.
 SWEEP_PROJECTS=()

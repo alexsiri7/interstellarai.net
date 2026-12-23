@@ -1,0 +1,22 @@
+# Used only on a host that has no project list yet, and to keep a project the
+# host's list leaves out from being taken for a new one. To pause or add a
+# project, edit the host's list, ~/.config/archon-cron/projects: this file
+# changes nothing there. Same format (lib/project-repo.sh).
+un-reminder
+cosmic-match
+word-coach-annie paused
+filmduel
+reli
+kindred
+lachesis
+interstellarai.net
+musenmingle
+zoomies
+catscape
+dibs
+kith
+catscape-watchface
+punland paused
+vlc-subtitle-sync
+impackto-ops cancelled
+leave-now

@@ -81,7 +81,7 @@ if out=$(sudo -k -n /bin/true 2>&1); then fail "sudoers lets asiri run arbitrary
 elif grep -qi 'password is required' <<<"$out"; then pass "sudoers: no arbitrary root without a password"
 else warn "sudo -k -n /bin/true: unexpected answer: ${out%%$'\n'*}"; fi
 OPS_SNAP=/usr/local/lib/archon-ops
-for e in archon-user-install archon-host-install archon-ops-promote; do
+for e in archon-user-install archon-host-install archon-ops-promote archon-project-add; do
     if sudo -k -n -l "/usr/local/sbin/$e" >/dev/null 2>&1; then pass "sudoers: asiri may run /usr/local/sbin/$e as root without a password"
     else warn "sudoers: /usr/local/sbin/$e not allowed without a password — sudo ops/host/archon-user/install.sh --install-sudo-ops"; fi
     if [ -e "/usr/local/sbin/$e" ]; then
