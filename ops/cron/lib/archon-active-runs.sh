@@ -37,6 +37,7 @@
 #   archon_ended_runs_known || ...      # false when that listing failed
 #   hit=$(archon_ended_run_since archon-assist "$prefix" "$epoch") # "<run_id> <status>"
 #   prefix=$(archon_correction_prefix "$project" "$pr") # how a review correction's message starts
+#   marker=$(archon_correction_marker "$project" "$pr") # the head a correction was last launched for
 #   run_id=$(archon_completed_run_since archon-assist "$prefix" "$epoch") # needs no snapshot; 1 none, 2 unknown
 #
 # Requires: archon >= 0.10 (workflow runs --json), python3, awk.
@@ -611,19 +612,24 @@ archon_correction_prefix() {
   printf '%s' "PR #$2 on alexsiri7/$1 is green, but its latest archon review report says"
 }
 
+# archon_correction_marker <project> <pr> — the file in which pr-maintenance
+# records the head SHA it last launched a review correction for; its mtime
+# dates that launch.
+archon_correction_marker() {
+  printf '%s' "$HOME/.archon/state/pr-maintenance/$1-$2.corrected"
+}
+
 # archon_completed_run_since <workflow_name> <message_prefix> <epoch> — print
 # the id of the latest run of that workflow that completed, whose user_message
 # starts with the prefix and which started at or after <epoch>. Exit 1 when
-# there is none, 2 when that is unknown: the listing failed, or its newest
-# ARCHON_COMPLETED_RUNS_LIMIT runs do not reach back to <epoch>.
-ARCHON_COMPLETED_RUNS_LIMIT="${ARCHON_COMPLETED_RUNS_LIMIT:-1000}"
+# the newest 1000 completed runs hold none, 2 when they could not be listed.
 archon_completed_run_since() {
   CLAUDECODE=0 ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1 \
-    archon workflow runs --all --status completed --limit "$ARCHON_COMPLETED_RUNS_LIMIT" --json --cwd "$ARCHON_RUNS_CWD" 2>/dev/null \
+    archon workflow runs --all --status completed --limit 1000 --json --cwd "$ARCHON_RUNS_CWD" 2>/dev/null \
     | python3 -c '
 import json, sys
 from datetime import datetime
-wf, prefix, since, limit = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+wf, prefix, since = sys.argv[1], sys.argv[2], int(sys.argv[3])
 try:
     runs = json.load(sys.stdin)["runs"]
     rows = [(int(datetime.fromisoformat(r["started_at"].replace("Z", "+00:00")).timestamp()), r) for r in runs]
@@ -631,9 +637,8 @@ except (ValueError, KeyError, TypeError, AttributeError):
     sys.exit(2)
 hits = [(at, r["id"]) for at, r in rows
         if at >= since and r.get("workflow_name") == wf and (r.get("user_message") or "").startswith(prefix)]
-if hits:
-    print(max(hits)[1])
-    sys.exit(0)
-sys.exit(2 if len(rows) >= limit and min(at for at, _ in rows) >= since else 1)
-' "$1" "$2" "$3" "$ARCHON_COMPLETED_RUNS_LIMIT"
+if not hits:
+    sys.exit(1)
+print(max(hits)[1])
+' "$1" "$2" "$3"
 }

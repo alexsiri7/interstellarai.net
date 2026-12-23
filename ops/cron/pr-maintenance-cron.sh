@@ -159,7 +159,8 @@ maintenance_launched_for() {
 # head (#472). One that completed is never relaunched: it may have answered the
 # report in a comment instead of pushing.
 correction_launched_for() {
-  local marker="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.corrected" since hit n
+  local marker since hit n
+  marker=$(archon_correction_marker "$PROJECT" "$1")
   [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
   ended_runs_once
   since=$(stat -c %Y "$marker")
@@ -1305,12 +1306,12 @@ for PROJECT in "${PROJECTS[@]}"; do
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
       ACTIONABLE_NEED="a review correction"
-      ACTIONABLE_MARKER="corrected"
+      ACTIONABLE_MARKER=$(archon_correction_marker "$PROJECT" "$PR")
       ACTIONABLE_KEY="$SHA"
       ACTIONABLE_RUN=(archon-assist "$(correction_prompt "$PR")")
     else
       ACTIONABLE_NEED="maintenance"
-      ACTIONABLE_MARKER="launched"
+      ACTIONABLE_MARKER="$MAINTENANCE_STATE_DIR/${PROJECT}-$PR.launched"
       ACTIONABLE_KEY="$SHA $STATE"
       ACTIONABLE_RUN=(archon-pr-maintenance "PR #$PR")
     fi
@@ -1327,12 +1328,11 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
-  if [ "$ACTIONABLE_MARKER" = corrected ] \
-    && [ "$(cat "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.corrected" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
+  if [ "$CORRECT" = 1 ] && [ "$(cat "$ACTIONABLE_MARKER" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
     echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
       > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"
   fi
-  echo "$ACTIONABLE_KEY" > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.${ACTIONABLE_MARKER}"
+  echo "$ACTIONABLE_KEY" > "$ACTIONABLE_MARKER"
   archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[1]}" &
 
 done

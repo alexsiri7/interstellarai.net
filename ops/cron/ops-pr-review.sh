@@ -32,9 +32,11 @@
 #                passes is merged by the first run after that clears (#546).
 #       block    a review-report comment ("Verdict: not ready", action:
 #                correct) that pr-maintenance Phase 2's correction picks up.
-#                When that correction completed without a new commit, the head
-#                is reviewed once more, with the report and the trusted
-#                comments since; a second block goes to the owner's queue.
+#                When the head's correction (at most one completes per head,
+#                launched before or after the block) completed without a new
+#                commit, the head is reviewed once more, with the report and
+#                the trusted comments since; a second block goes to the
+#                owner's queue.
 #       escalate the access review decides.
 #   - One the review passed that touches the sensitive set
 #     (ops_review_sensitive) or adds a network host main does not name, and one
@@ -58,10 +60,10 @@
 # OPS_REVIEW_STATE_TRIES, OPS_REVIEW_STATE_WAIT (reads of a merge state GitHub
 # has not worked out yet, and the seconds between them),
 # OPS_SELF_UPDATE. State in OPS_REVIEW_STATE:
-#   reviewed-<pr>     "<sha> <decision>": what was done at that head
+#   reviewed-<pr>     "<sha> <decision>": what was done at that head; answered
+#                     is a block whose correction finished, due its last review
 #   attempts-<pr>     "<sha> <n>": review calls made at that head, counted
 #                     again for the review after a correction
-#   answered-<pr>     "<sha>": the head whose block got its one more review
 #   pending-approve   "<merge sha> <pr>": merged, not yet live
 set -uo pipefail
 
@@ -230,13 +232,15 @@ decide() {
   lachesis_call add_note "$args" >/dev/null 2>&1 || log "PR #$1: lachesis note failed"
 }
 
-# hold_for_owner <pr> <issue> <decision> <why> — one comment that the owner
-# approves it, and an entry in the owner's queue. Fails, to
-# be retried next run, when either could not be made.
+# hold_for_owner <pr> <issue> <decision> <why> — an entry in the owner's queue,
+# and one comment that the owner approves it. Fails, to be retried next run,
+# only when the entry could not be made: once the PR waits for the owner, a
+# lost comment must not get it a new review that could merge it.
 hold_for_owner() {
   local msg="Not merged by ops-pr-review: $4. It waits for the owner, who approves it with \`ops/cron/ops-approve.sh\`: that merges it and makes it live."
   owner_digest_add "$PROJECT" "$1" "$HEAD_SHA" "$(field '.title // ""')" "$4" || return 1
-  gh pr comment "$1" --repo "$OPS_REPO" --body "$msg"$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 || return 1
+  gh pr comment "$1" --repo "$OPS_REPO" --body "$msg"$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 \
+    || log "PR #$1: in the owner's queue, but could not comment so"
   decide "$1" "$2" "$3" "$4"
 }
 
@@ -255,6 +259,18 @@ run_review() {
     select(.is_error != true and (.structured_output | type == "object"))
     | .structured_output
     | select(.verdict | IN("merge", "block", "escalate"))' 2>/dev/null
+}
+
+# correction_finished <pr> <sha> — print the run id of the completed correction
+# pr-maintenance launched at that head. Counted from its launch, not from the
+# block: it launches no other at a head whose correction completed, so one an
+# earlier report started is the only one this block gets. Exit 1 when there is
+# none, 2 when that is unknown.
+correction_finished() {
+  local marker
+  marker=$(archon_correction_marker "$PROJECT" "$1")
+  [ "$(cat "$marker" 2>/dev/null)" = "$2" ] || return 1
+  archon_completed_run_since archon-assist "$(archon_correction_prefix "$PROJECT" "$1")" "$(date -r "$marker" +%s)"
 }
 
 # answered_thread <pr> <sha> — the PR comments a review after a correction
@@ -433,24 +449,21 @@ for row in "${ROWS[@]}"; do
 
   DONE=""; read -r DONE_SHA DONE <<<"$(cat "$STATE/reviewed-$NUM" 2>/dev/null)"
   [ "${DONE_SHA:-}" = "$HEAD_SHA" ] || DONE=""
-  ANSWERED=""
   if [ "$DONE" = block ]; then
-    if [ "$(cat "$STATE/answered-$NUM" 2>/dev/null)" != "$HEAD_SHA" ]; then
-      BLOCKED_AT=$(date -r "$STATE/reviewed-$NUM" +%s)
-      RUN=$(archon_completed_run_since archon-assist "$(archon_correction_prefix "$PROJECT" "$NUM")" "$BLOCKED_AT")
-      case $? in
-        0) ;;
-        1) skip "already block at ${HEAD_SHA:0:10}"; continue ;;
-        *) skip "already block at ${HEAD_SHA:0:10}; could not tell whether its correction finished"; continue ;;
-      esac
-      rm -f "$STATE/attempts-$NUM"   # its count belongs to the first review
-      echo "$HEAD_SHA" > "$STATE/answered-$NUM"
-      log "PR #$NUM: its correction (run $RUN) finished without a new commit; reviewing ${HEAD_SHA:0:10} once more"
-    fi
-    ANSWERED=1
-  elif [ -n "$DONE" ] && [ "$DONE" != merge ]; then
-    skip "already $DONE at ${HEAD_SHA:0:10}"; continue
+    RUN=$(correction_finished "$NUM" "$HEAD_SHA")
+    case $? in
+      0) rm -f "$STATE/attempts-$NUM"   # its count belongs to the first review
+         DONE=answered
+         echo "$HEAD_SHA answered" > "$STATE/reviewed-$NUM"
+         log "PR #$NUM: its correction (run $RUN) finished without a new commit; reviewing ${HEAD_SHA:0:10} once more" ;;
+      1) ;;
+      *) skip "already block at ${HEAD_SHA:0:10}; could not tell whether its correction finished"; continue ;;
+    esac
   fi
+  case "$DONE" in
+    "" | merge | answered) ;;
+    *) skip "already $DONE at ${HEAD_SHA:0:10}"; continue ;;
+  esac
 
   if [ "$DONE" != merge ]; then
     if ! FILES=$(gh pr diff "$NUM" --repo "$OPS_REPO" --name-only 2>/dev/null) \
@@ -472,7 +485,7 @@ for row in "${ROWS[@]}"; do
       fi
     done
     : > "$TMP/thread"
-    if [ -n "$ANSWERED" ] && ! answered_thread "$NUM" "$HEAD_SHA" > "$TMP/thread"; then
+    if [ "$DONE" = answered ] && ! answered_thread "$NUM" "$HEAD_SHA" > "$TMP/thread"; then
       skip "could not read the answer to its review"; continue
     fi
     if [ "$ISSUE_READ" != ok ]; then skip "could not read a linked issue"; continue; fi
@@ -485,7 +498,7 @@ for row in "${ROWS[@]}"; do
         echo "$HEAD_SHA sensitive" > "$STATE/reviewed-$NUM"
         N_OWNER=$((N_OWNER + 1))
       else
-        skip "sensitive, but could not comment or add it to the owner's queue; next run"
+        skip "sensitive, but could not add it to the owner's queue; next run"
       fi
       continue
     fi
@@ -497,7 +510,7 @@ for row in "${ROWS[@]}"; do
         echo "$HEAD_SHA escalate" > "$STATE/reviewed-$NUM"
         N_OWNER=$((N_OWNER + 1))
       else
-        skip "too large, but could not comment or add it to the owner's queue; next run"
+        skip "too large, but could not add it to the owner's queue; next run"
       fi
       continue
     fi
@@ -544,13 +557,13 @@ for row in "${ROWS[@]}"; do
     SUMMARY=$(printf '%s' "$VERDICT_JSON" | jq -r '.summary // ""'); SUMMARY=${SUMMARY//$'\n'/ }
     UNVERIFIED=""
     [ -s "$TMP/unverified" ] && UNVERIFIED=" (not verified on the host: $(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$TMP/unverified"))"
-    if [ "$VERDICT" = block ] && [ -n "$ANSWERED" ]; then
+    if [ "$VERDICT" = block ] && [ "$DONE" = answered ]; then
       OPEN_FINDINGS=$(printf '%s' "$VERDICT_JSON" | jq -r '[.findings[]? | select(.severity == "blocking") | "\(.title) (\(.file):\(.line))"] | join("; ") | gsub("[\n\r]"; " ")')
       if hold_for_owner "$NUM" "$NOTE_ON" escalated "a second review blocked it again after its correction made no new commit — $SUMMARY${OPEN_FINDINGS:+ Still open: $OPEN_FINDINGS}$UNVERIFIED"; then
         echo "$HEAD_SHA escalate" > "$STATE/reviewed-$NUM"
         N_OWNER=$((N_OWNER + 1))
       else
-        skip "blocked again, but could not comment or add it to the owner's queue; next run"
+        skip "blocked again, but could not add it to the owner's queue; next run"
       fi
       continue
     fi
@@ -580,7 +593,7 @@ for row in "${ROWS[@]}"; do
           echo "$HEAD_SHA escalate" > "$STATE/reviewed-$NUM"
           N_OWNER=$((N_OWNER + 1))
         else
-          skip "escalated, but could not comment or add it to the owner's queue; next run"
+          skip "escalated, but could not add it to the owner's queue; next run"
         fi
         continue
       fi
@@ -608,7 +621,7 @@ for row in "${ROWS[@]}"; do
   fi
   MERGE_SHA=$(gh pr view "$NUM" --repo "$OPS_REPO" --json mergeCommit --jq '.mergeCommit.oid' 2>/dev/null)
   N_MERGED=$((N_MERGED + 1))
-  rm -f "$STATE/reviewed-$NUM" "$STATE/attempts-$NUM" "$STATE/answered-$NUM"
+  rm -f "$STATE/reviewed-$NUM" "$STATE/attempts-$NUM"
   if ! [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
     trust_notify_once "$PROJECT" ops-review-approve "$NUM" \
       "ops-pr-review merged PR #$NUM but could not read its merge commit. Release it with ops/cron/ops-approve.sh" \

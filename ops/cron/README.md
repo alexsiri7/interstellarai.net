@@ -1329,12 +1329,12 @@ told never to quote it, and a `~/` path is named unexpanded. `merge`: squash-mer
 the reviewed head, then made live with `ops-self-update.sh --approve-reviewed`. While a
 refused release or other `ops/**` commits wait on main it merges nothing but keeps
 reviewing, and what passed merges once they clear (#546); `block`: a review-report
-comment Phase 2 corrects. When that correction completed without a new commit, the
-head is reviewed once more, with the report and the trusted comments since it in the
-prompt; a second block goes to the owner's queue (#567). An `escalate`, and a passed PR
-that touches the sensitive set or a new network host, takes the access
-review (`lib/access-review.sh`): merged when it loosens nothing, else one comment and the
-owner's queue.
+comment Phase 2 corrects. When the head's correction (at most one completes per head,
+whichever report started it) completed without a new commit, the head is reviewed once
+more, with the report and the trusted comments since it in the prompt; a second block
+goes to the owner's queue (#567). An `escalate`, and a passed PR that touches the
+sensitive set or a new network host, takes the access review (`lib/access-review.sh`):
+merged when it loosens nothing, else one comment and the owner's queue.
 Every decision is logged and written as a Lachesis note; `pipeline-status` shows "ops
 PRs awaiting review"
 
