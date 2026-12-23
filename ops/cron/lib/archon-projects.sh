@@ -6,7 +6,7 @@
 #   source "$SCRIPT_DIR/lib/archon-projects.sh"
 #   load_archon_projects MY_ARRAY
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # load_archon_projects <array> — fills the named array with the names of the

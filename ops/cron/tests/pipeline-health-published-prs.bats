@@ -28,6 +28,8 @@ setup() {
 
     D="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
     SCRIPT_FILE="$D/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "$D/lib/project-repo.sh"
     # shellcheck source=../lib/issue-pickup-log.sh
     source "$D/lib/issue-pickup-log.sh"
     # shellcheck disable=SC1090

@@ -62,7 +62,7 @@
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 DEADLINE_STATE_DIR="${DEADLINE_STATE_DIR:-$HOME/.archon/state/deadlines}"

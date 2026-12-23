@@ -25,7 +25,7 @@
 [ -n "${_OWNER_DIGEST_SH:-}" ] && return 0
 _OWNER_DIGEST_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # shellcheck source=trust.sh

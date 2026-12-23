@@ -302,7 +302,7 @@ auto_triage() {
   local project="$1" launch_smoke_re='^(\[Sentry\] )?launch-smoke '
   local repo_dir="$BASE_DIR/$project"
 
-  [ -z "$(project_setup_gap "$project")" ] || return
+  if [ -n "$(project_setup_gap "$project")" ]; then return; fi
   [ "$QUOTA_HELD" = 1 ] && return
   [ "${GH_FACTORY_HELD:-0}" = 1 ] && return
 

@@ -46,7 +46,7 @@
 [ -n "${_ARCHON_TRUST_SH:-}" ] && return 0
 _ARCHON_TRUST_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 : "${TRUSTED_AUTHORS=alexsiri7 alexsiri7-factory alex-siri-ltd-factory[bot]}"

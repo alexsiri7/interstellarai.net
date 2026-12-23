@@ -201,7 +201,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/severity.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/factory-close.sh"
 # shellcheck source=lib/owner-conditions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/owner-conditions.sh"
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 # Archon v0.18 (#410): archon-ship's result is typed, {delivered, pr_url,
 # reason, summary}, and a stop's summary is the deciding node's own words with

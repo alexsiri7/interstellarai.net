@@ -17,7 +17,7 @@
 [ -n "${_PRIOR_REVIEW_SH:-}" ] && return 0
 _PRIOR_REVIEW_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # Where archon keeps its workspaces: the factory user's home in archon mode.

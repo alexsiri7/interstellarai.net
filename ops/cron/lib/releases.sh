@@ -52,7 +52,7 @@
 [ -n "${_ARCHON_RELEASES_SH:-}" ] && return 0
 _ARCHON_RELEASES_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # shellcheck source=lib/deadlines.sh

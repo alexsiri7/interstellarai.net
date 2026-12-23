@@ -57,7 +57,7 @@
 # Needs from the sourcing script: STATE_DIR, BASE_DIR, log, find_tracked_issue,
 # fire_ship_and_settle, add_to_project.
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # Re-run when the newest run finished longer ago than this. Below 24h on purpose:

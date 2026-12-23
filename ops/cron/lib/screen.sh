@@ -59,7 +59,7 @@
 [ -n "${_ARCHON_SCREEN_SH:-}" ] && return 0
 _ARCHON_SCREEN_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 SCREEN_MODEL="${SCREEN_MODEL:-anthropic/claude-haiku-4-5}"

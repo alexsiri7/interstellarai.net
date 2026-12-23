@@ -58,7 +58,7 @@
 [ -n "${_SHIP_BREAKER_SH:-}" ] && return 0
 _SHIP_BREAKER_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 SHIP_BREAKER_THRESHOLD="${SHIP_BREAKER_THRESHOLD:-3}"

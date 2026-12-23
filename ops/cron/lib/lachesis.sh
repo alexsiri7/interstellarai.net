@@ -26,7 +26,7 @@
 [ -n "${_LACHESIS_SH:-}" ] && return 0
 _LACHESIS_SH=1
 
-# shellcheck source=project-repo.sh
+# shellcheck source=lib/project-repo.sh
 source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 
 # shellcheck source=secrets.sh
