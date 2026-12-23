@@ -190,7 +190,7 @@ has_open_blockers() {
 # per blocker. Exit 0 with blockers, 1 with none, 2 when a lookup failed: unlike
 # has_open_blockers this one gates a launch, so the caller fails closed.
 launch_blockers() {
-  local project="$1" issue="$2" body="${3:-}" this="$(project_repo "$1")" found named ref r n out owner
+  local project="$1" issue="$2" body="${3:-}" this="$(project_repo "$1")" found named ref r n src out owner
   local open='.[] | select(.state == "open") | [(.repository_url | sub("^.*/repos/"; "")), .number'
   found=$(gh api "repos/$this/issues/$issue/dependencies/blocked_by?per_page=100" \
     --jq "$open, \"dependency\"] | @tsv" 2>/dev/null) || return 2
@@ -225,7 +225,7 @@ launch_blockers() {
           *) r="$this" ;;
         esac
         n="${ref##*[#/]}"
-        [ "${r,,}" = "${this,,}" ] && r="$this"
+        is_project_repo "$project" "$r" && r="$this"
         # Only the owner's own repos: a body can name anyone's issue number,
         # but a blocker worth looking up (and, downstream, recording as a
         # native link or asking Lachesis about) must be one the factory's
@@ -245,7 +245,12 @@ launch_blockers() {
     [ "$out" = $'issue\topen' ] && found+=$'\n'"$r"$'\t'"$n"$'\tbody'
   done <<<"$named"
 
-  found=$(awk -F'\t' 'NF == 3 && !seen[tolower($1) "#" $2]++' <<<"$found")
+  # GitHub names a transferred repository by its new owner.
+  found=$(while IFS=$'\t' read -r r n src; do
+      [ -n "$src" ] || continue
+      is_project_repo "$project" "$r" && r="$this"
+      printf '%s\t%s\t%s\n' "$r" "$n" "$src"
+    done <<<"$found" | awk -F'\t' '!seen[tolower($1) "#" $2]++')
   [ -n "$found" ] || return 1
   printf '%s\n' "$found"
 }

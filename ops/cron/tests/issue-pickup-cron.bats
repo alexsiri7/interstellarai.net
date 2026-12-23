@@ -2685,6 +2685,16 @@ issue_body() {
     [ "$output" = $'alexsiri7/otherrepo\t1479\tdependency\nalexsiri7/testproj\t50\tsub-issue' ]
 }
 
+@test "gate: a transferred repository's own blockers are its own, though GitHub names the new owner" {
+    printf 'Alex-Siri-ltd/testproj\t8\tdependency\n' > "$T/fixtures/blocker-list-42"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-9"
+
+    run launch_blockers testproj 42 'Waits on https://github.com/Alex-Siri-ltd/testproj/issues/9.'
+
+    [ "$status" -eq 0 ]
+    [ "$output" = $'alexsiri7/testproj\t8\tdependency\nalexsiri7/testproj\t9\tbody' ]
+}
+
 @test "gate: an issue under an hour past its blocked verdict is not relaunched" {
     lachesis_on
     next_offers alexsiri7/testproj 42

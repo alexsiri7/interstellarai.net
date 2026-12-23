@@ -358,6 +358,13 @@ make_worktree_sandbox() {
     [[ "$output" == *"pruned 1 stale worktrees for filmduel"* ]]
 }
 
+@test "a moved project's workspace is found under the owner archon recorded it with" {
+    make_worktree_sandbox
+    export ARCHON_PROJECTS_FILE="$STATE_DIR/projects"
+    echo Alex-Siri-ltd/reli > "$ARCHON_PROJECTS_FILE"
+    [ "$(archon_project_worktrees reli | grep -cxF "$MODERN/task-archon-ship-4")" -eq 1 ]
+}
+
 @test "autoclean_stale_worktrees leaves a checkout that is not a registered project alone, silently" {
     make_worktree_sandbox
     git init -q "$BASE_DIR/personal-ops"

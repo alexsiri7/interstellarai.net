@@ -89,14 +89,18 @@ _prior_review_failed_run() {
 # with the findings archon-review reads beside it. Exit 1 when there is none
 # (archon retires a run's artifacts after its retention days).
 _prior_review_report() {
-  local recorded dir
+  local recorded dir repo
+  local -a runs=()
+  for repo in $(project_repo_names "$1"); do
+    runs+=("$(_prior_review_archon_dir)/workspaces/$repo/artifacts/runs")
+  done
   while IFS= read -r recorded; do
     [ -n "$recorded" ] || continue
     dir=$(dirname "$recorded")
     [ -r "$dir/report.md" ] && [ -r "$dir/findings.json" ] || continue
     echo "$dir/report.md"
     return 0
-  done < <(find "$(_prior_review_archon_dir)/workspaces/$(project_repo "$1")/artifacts/runs" \
+  done < <(find "${runs[@]}" \
              -mindepth 4 -maxdepth 4 -path '*/review/published/reviewed-head' \
              -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- \
            | while IFS= read -r f; do

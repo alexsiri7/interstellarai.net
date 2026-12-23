@@ -160,13 +160,13 @@ ship_breaker_host_wide_sql() {
 ship_breaker_runs_sql() {
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ && "$2" =~ ^[0-9]+$ \
      && "$3" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 2
-  local repo
-  repo=$(project_repo "$1")
+  local names
+  names=$(project_repo_names "$1" | sed "s/.*/'&'/" | paste -sd,)
   printf '%s' "FROM remote_agent_workflow_runs r
     JOIN remote_agent_codebases c ON c.id = r.codebase_id
     WHERE r.workflow_name IN ('archon-ship', 'archon-ship-block')
       AND r.user_message = 'fix #$2'
-      AND c.name = '$repo'
+      AND c.name IN ($names)
       AND r.started_at > '$3'"
 }
 

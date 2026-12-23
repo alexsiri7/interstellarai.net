@@ -1888,9 +1888,10 @@ autoclean_apks() {
 # archon_workspace_dirs <project> — asiri's archon workspace dirs of
 # <project>, one per line.
 archon_workspace_dirs() {
-  printf '%s\n' \
-    "$HOME/.archon/workspaces/ext-fast/$1" \
-    "$HOME/.archon/workspaces/$(project_repo "$1")"
+  local repo
+  for repo in "ext-fast/$1" $(project_repo_names "$1"); do
+    printf '%s\n' "$HOME/.archon/workspaces/$repo"
+  done
 }
 
 # archon_project_worktrees <project> — asiri's archon task worktrees of
@@ -1911,7 +1912,7 @@ archon_project_worktrees() {
 # branch has no open PR and that nothing has touched for 4h. Covers the
 # retry-loop accumulation pattern (hundreds of failed task dirs from a broken
 # archon period). Two layouts hold them: the 0.10 one under
-# ~/.archon/workspaces/{ext-fast,alexsiri7}/<project>/worktrees/archon and the
+# ~/.archon/workspaces/<owner>/<project>/worktrees/archon and the
 # pre-0.10 one under $BASE_DIR/.archon/worktrees/ext-fast/<project>/archon
 # (~/.archon/worktrees is a symlink to it), which held 509 dirs / 148 GB by
 # 2026-09-21 because only the first was scanned. Both register against the
@@ -2996,14 +2997,14 @@ check_published_prs() {
   local logdir="$BASE_DIR/$project/.archon-logs" dir="$STATE_DIR/published-prs-gone"
   [ -d "$logdir" ] || return 0
 
-  local f issue url pairs="" repo
-  repo=$(project_repo "$project")
+  local f issue url pr pairs=""
   while IFS= read -r f; do
     [[ "$f" =~ -issue-([0-9]+)-[^/]*$ ]] || continue
     issue="${BASH_REMATCH[1]}"
     while IFS= read -r url; do
-      [[ "$url" =~ ^https://github\.com/"$repo"/pull/([0-9]+)$ ]] \
-        && pairs+="${BASH_REMATCH[1]} $issue"$'\n'
+      [[ "$url" =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+)$ ]] || continue
+      pr="${BASH_REMATCH[2]}"
+      is_project_repo "$project" "${BASH_REMATCH[1]}" && pairs+="$pr $issue"$'\n'
     done < <(grep -hE '^\{.*"delivered" *: *true' "$f" \
       | jq -rR 'fromjson? | select(type == "object" and .delivered == true) | .pr_url // empty' 2>/dev/null)
   done < <(find "$logdir" -maxdepth 1 -type f \

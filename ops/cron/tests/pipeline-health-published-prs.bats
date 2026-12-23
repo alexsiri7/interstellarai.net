@@ -62,6 +62,17 @@ published() {  # <log name> <pr url> [delivered]
     [ "$(wc -l < "$T/notified")" -eq 1 ]
 }
 
+@test "a published PR under the project's other owner is watched, another repository's is not" {
+    published cron-issue-174-20261013-101010.log https://github.com/Alex-Siri-ltd/proj.x/pull/186
+    published cron-issue-175-20261013-101010.log https://github.com/alexsiri7/other/pull/187
+    echo 404 > "$T/gh/186"; echo 404 > "$T/gh/187"
+
+    check_published_prs proj.x
+
+    [ "$(cat "$T/gh-calls")" = 186 ]
+    grep -q '#186 (issue #174)' "$T/notified"
+}
+
 @test "a gone PR that resolves again clears its marker" {
     published health-ci-fix-abcd1234-issue-5-20261013-101010.log https://github.com/alexsiri7/proj.x/pull/9
     mkdir -p "$STATE_DIR/published-prs-gone"; touch "$STATE_DIR/published-prs-gone/proj.x-9"

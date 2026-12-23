@@ -422,7 +422,7 @@ Rotation is the committed `logrotate.conf` in this directory (size 10M, keep 3, 
 
 `pipeline-health-cron.sh --trim` (Sundays 05:00) runs only the always-safe subset of the disk autoclean, regardless of disk usage: `uv cache prune`, `pip cache purge`, idle `~/.gradle/caches/<version>` dirs, `~/apks` builds older than 30 days that no `*-latest.*` symlink points at, stale archon worktrees, idle Cargo build dirs, and the `/tmp` rules described in the script index. The build-output step skips itself here (`build output skipped — no archon run snapshot this tick`): `--trim` takes no run snapshot, so it cannot tell a live worktree from an inactive one. The daily trim at 80% runs in the tick, where the snapshot exists, and does clean build output. It never runs `go clean -cache`, `bun pm cache rm`, `npm cache clean` or the journal vacuum — those wipe caches that are hot on a healthy box and stay behind the >=85% gate in `check_disk`. It skips the throttle gate and every health check and logs one `trim done — freed <N>MB on /` line measured at the filesystem. Run it by hand with `ops/cron/pipeline-health-cron.sh --trim`.
 
-Stale archon worktrees are task dirs (`task-archon-*`) whose `archon/<dir>` branch has no open PR and that nothing has touched for 4h, in both layouts: the 0.10 one under `~/.archon/workspaces/{ext-fast,alexsiri7}/<project>/worktrees/archon` and the pre-0.10 one under `/mnt/ext-fast/.archon/worktrees/ext-fast/<project>/archon` (what `~/.archon/worktrees` links to), which held 509 dirs / 148 GB by 2026-09-21 because only the first was scanned. A project whose `gh pr list` fails is skipped rather than read as "no open PRs". `ops/cron/pipeline-health-cron.sh --list-stale-worktrees` is the dry run: it logs each worktree the step would remove with its size and a total, and removes nothing.
+Stale archon worktrees are task dirs (`task-archon-*`) whose `archon/<dir>` branch has no open PR and that nothing has touched for 4h, in both layouts: the 0.10 one under `~/.archon/workspaces/{ext-fast,alexsiri7,Alex-Siri-ltd}/<project>/worktrees/archon` and the pre-0.10 one under `/mnt/ext-fast/.archon/worktrees/ext-fast/<project>/archon` (what `~/.archon/worktrees` links to), which held 509 dirs / 148 GB by 2026-09-21 because only the first was scanned. A project whose `gh pr list` fails is skipped rather than read as "no open PRs". `ops/cron/pipeline-health-cron.sh --list-stale-worktrees` is the dry run: it logs each worktree the step would remove with its size and a total, and removes nothing.
 
 ## Tool freshness
 
@@ -718,7 +718,9 @@ listed but lacks its clone or its place in `/etc/archon-user/projects` goes thro
 same steps, and until they are done issue-pickup neither triages nor claims its issues
 (`project_setup_gap`).
 
-A failed step is retried every tick and sent once by ntfy, with the step's name. A
+A failed step is retried every tick and sent once by ntfy, with the step's name; when
+GitHub did not answer, it says so. While a repository is being moved and both its names
+are registered, the second is not reported. A
 started project gets one ntfy. When a step after `wrapper list` fails, a second ntfy
 says the project was added to `/etc/archon-user/projects`. A `paused` or `cancelled`
 line is the owner's and is never changed. A project Lachesis no longer lists becomes
@@ -916,7 +918,7 @@ are never removed. When `/` is at 80–84%, the light subset (see "Weekly light 
 also runs once a day from the tick (`check_daily_trim`, marker
 `~/.archon/pipeline-health-state/daily-trim`); a tick on which the build-output step
 could not run leaves the day's trim to a later tick. Each tick also keeps
-`~/.archon/workspaces/{alexsiri7,ext-fast}/<project>/.cargo/config.toml` for every
+`~/.archon/workspaces/{alexsiri7,Alex-Siri-ltd,ext-fast}/<project>/.cargo/config.toml` for every
 project whose `/mnt/ext-fast/<project>` has a `Cargo.toml`
 (`ensure_cargo_build_dir_config`; the file is managed by the script, so edit the script,
 not the file): it sets `build.build-dir =

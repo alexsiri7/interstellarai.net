@@ -53,7 +53,7 @@ if [ "$1 $2" = "issue create" ]; then
     esac
     shift
   done
-  echo "https://github.com/alexsiri7/proj/issues/$n"
+  echo "https://github.com/${GH_OWNER_NOW:-alexsiri7}/proj/issues/$n"
   exit 0
 fi
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
@@ -118,6 +118,14 @@ titles() { cat "$ISSUES"/*.title 2>/dev/null | sort; }
     [[ "$output" == *"PR #1684 is on hold — skipping"* ]]
     [ "$(filed)" -eq 1 ]
     [ "$(grep -c '^pr comment' "$STUB_GH_ARGV")" -eq 1 ]
+}
+
+@test "a project listed under the owner it was transferred from files one issue, though GitHub names the new owner" {
+    export GH_PR_LIST="[$(bump 1684 dependabot/npm_and_yarn/react-dom-19.3.1)]" GH_OWNER_NOW=Alex-Siri-ltd
+    tick 0
+    tick $((24 * H)); tick $((25 * H))
+    [ "$(filed)" -eq 1 ]
+    grep -q '^pr edit 1684 --add-label hold$' "$STUB_GH_ARGV"
 }
 
 @test "a bump the owner already held is still filed: hold on a dependency bump is a pause (#301)" {

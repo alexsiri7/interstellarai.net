@@ -11,6 +11,7 @@ setup() {
     export T CALLS HOME="$T/home" BASE_DIR="$T/base" ARCHON_RUN_AS=archon NTFY_TOPIC=test
     export ARCHON_PROJECTS_FILE="$T/config/projects" ARCHON_GATE_FILE="$T/gate" ONBOARD_STATE_DIR="$T/state"
     export ARCHON_PROJECT_ADD=project-add LACHESIS_CALL_CMD="$T/bin/lachesis"
+    REAL_TIMEOUT=$(command -v timeout); export REAL_TIMEOUT
     mkdir -p "$HOME" "$BASE_DIR" "$T/bin" "$T/config" "$T/fail"
     # every seed project is registered; the active ones are set up already
     : > "$T/registered"; : > "$ARCHON_GATE_FILE"
@@ -41,6 +42,8 @@ case "$*" in
   *" ensure-clones "*) [ ! -e "$T/fail/ensure" ] || { echo "fatal: no space left" >&2; echo "FAILED ${@: -1}"; exit 1; } ;;
   *) exit 64 ;;
 esac'
+    # a limit that is reached: any allowance is one second here
+    stub timeout 'shift; exec "$REAL_TIMEOUT" 1 "$@"'
     stub curl '[ ! -e "$T/fail/ntfy" ] || exit 22
 while [ $# -gt 0 ]; do case "$1" in -H) case "$2" in Title:*) t="$2" ;; esac; shift ;; -d) d="$2"; shift ;; esac; shift; done
 echo "$t | $d" >> "$T/ntfy"'
@@ -258,6 +261,66 @@ ensure|factory clone"
     tick
     [ "$(ntfys)" -eq 1 ]
     ! grep -q cancelled "$T/ntfy"
+}
+
+@test "while a move has both names registered nothing is reported, and a later failure still is" {
+    tick
+    printf '%s Alex-Siri-ltd/reli false\n' alexsiri7/reli Alex-Siri-ltd/reli >> "$T/github"
+    register Alex-Siri-ltd/reli
+    tick
+    [ "$(line reli)" = reli ]
+    unregister alexsiri7/reli
+    tick
+    [ "$(line reli)" = "Alex-Siri-ltd/reli active" ]
+    [ "$(ntfys)" -eq 0 ]
+    rm -r "$BASE_DIR/reli"; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli true" >> "$T/github"
+    tick
+    grep -q "Project not started: reli | .*step 'repository': it is a fork" "$T/ntfy"
+}
+
+@test "a name clash that ends is reported again if the project fails later" {
+    tick
+    register Alex-Siri-ltd/reli; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli false" >> "$T/github"
+    tick
+    [ "$(ntfys)" -eq 1 ]
+    unregister alexsiri7/reli; sed -i 's,^reli$,Alex-Siri-ltd/reli,' "$ARCHON_PROJECTS_FILE"
+    tick
+    rm -r "$BASE_DIR/reli"; echo "Alex-Siri-ltd/reli Alex-Siri-ltd/reli true" >> "$T/github"
+    tick
+    [ "$(ntfys)" -eq 2 ]
+}
+
+@test "a GitHub error is reported with its reason, and does not blame the repository" {
+    tick
+    register alexsiri7/newproj
+    cp "$T/bin/gh" "$T/gh.ok"
+    stub gh 'echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1'
+    tick
+    grep -q "step 'repository': GitHub: gh: Bad Gateway (HTTP 502)" "$T/ntfy"
+    ! grep -qE 'unregister|cancelled' "$T/ntfy"
+    cp "$T/gh.ok" "$T/bin/gh"
+    tick
+    [ "$(line newproj)" = "newproj active" ]
+}
+
+@test "a GitHub call or a clone that hangs is cut off, and reported as that" {
+    tick
+    register alexsiri7/newproj
+    cp "$T/bin/gh" "$T/gh.ok"
+    stub gh 'exec sleep 20'
+    tick
+    grep -q "step 'repository': GitHub: no answer about alexsiri7/newproj" "$T/ntfy"
+    cp "$T/gh.ok" "$T/bin/gh"
+    sed -i 's/^mkdir -p "$4/exec sleep 20\n&/' "$T/bin/git"
+    tick
+    grep -q "step 'clone': git clone timed out" "$T/ntfy"
+}
+
+@test "an owner typed in another case reads back as GitHub writes it" {
+    source "$BATS_TEST_DIRNAME/../lib/archon-projects.sh"
+    printf 'alex-siri-ltd/Org\nALEXSIRI7/own\n' > "$ARCHON_PROJECTS_FILE"
+    [ "$(project_repo org)" = Alex-Siri-ltd/Org ]
+    [ "$(project_repo own)" = alexsiri7/own ]
 }
 
 @test "one project's success keeps the unsent failure of another whose name extends its own" {

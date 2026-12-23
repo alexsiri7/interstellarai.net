@@ -72,3 +72,17 @@ project_repo() {
     | awk -v n="${1,,}" 'tolower($1) == n { print $2 }')
   printf '%s\n' "${full:-alexsiri7/$1}"
 }
+
+# project_repo_names <name> — every <owner>/<repo> the project can go by. The
+# list names the owner Lachesis has it registered under; after a transfer GitHub
+# answers with the new owner, and archon keeps the one it first recorded, in its
+# database and workspace paths. onboard-projects.sh refuses two repositories
+# that share a name, so each of these is the project.
+project_repo_names() {
+  printf '%s\n' "alexsiri7/$1" "Alex-Siri-ltd/$1"
+}
+
+# is_project_repo <name> <owner/repo> — whether <owner/repo> is the project.
+is_project_repo() {
+  project_repo_names "$1" | grep -ixF -- "$2" >/dev/null
+}

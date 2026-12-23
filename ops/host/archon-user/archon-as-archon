@@ -281,12 +281,14 @@ sub_in() {
 # ensure_clone <project> — the factory clone, cloned (as archon, with archon's
 # own gh credential) when missing. Prints its path.
 ensure_clone() {
-    local p="$1" dir="$REPOS_DIR/$1"
+    local p="$1" dir="$REPOS_DIR/$1" rc=0 app_rc=0
     if [ ! -d "$dir/.git" ]; then
         mkdir -p "$REPOS_DIR"
         echo "archon-as-archon: cloning $GH_OWNER/$p into $dir" >&2
-        if ! sub_in "$ARCHON_HOME_DIR" timeout 600 git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2 \
-           && ! app_clone "$p" "$dir"; then
+        sub_in "$ARCHON_HOME_DIR" timeout 600 git clone -q "https://github.com/$GH_OWNER/$p.git" "$dir" >&2 || rc=$?
+        if [ "$rc" != 0 ]; then app_clone "$p" "$dir" || app_rc=$?; fi
+        if [ "$app_rc" != 0 ]; then
+            if [ "$rc" = 124 ] || [ "$app_rc" = 124 ]; then die 1 "git clone of $p stopped after 10 minutes, unfinished"; fi
             die 1 "git clone https://github.com/$GH_OWNER/$p.git failed — is archon's gh token set up? (sudo ops/host/archon-user/install.sh --set-gh-token)"
         fi
     fi
@@ -302,7 +304,7 @@ app_clone() {
     echo "archon-as-archon: cloning $o/$1 into $2 through the factory GitHub App" >&2
     # shellcheck disable=SC2016  # expanded by the sub_in'd shell
     sub_in "$ARCHON_HOME_DIR" bash -c \
-        't=$("$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
+        't=$(timeout 60 "$1" --owner "$2" 2>/dev/null) && [ -n "$t" ] || exit 1
          GH_TOKEN=$t exec timeout 600 git -c credential.helper= -c "credential.helper=!gh auth git-credential" \
              clone -q "https://github.com/$2/$3.git" "$4"' \
         _ "$APP_MINTER" "$o" "$1" "$2" >&2
@@ -524,7 +526,7 @@ verb_fuel_probe() {
 # .permissions.push (the owner's role on the repo), this measures the token.
 write_status() {
     # gh exits 1 on any 4xx, which is the expected answer here.
-    { sub_in "$ARCHON_HOME_DIR" gh api -i -X POST "repos/$1/git/refs" \
+    { sub_in "$ARCHON_HOME_DIR" timeout 60 gh api -i -X POST "repos/$1/git/refs" \
         -f ref=refs/heads/archon-write-probe -f sha=0000000000000000000000000000000000000000 2>/dev/null || true; } \
         | sed -nE '1s#^HTTP/[0-9.]+ ([0-9]{3}).*#\1#p'
 }
@@ -544,9 +546,9 @@ app_mode_on() {
 # token reaches curl on stdin (-H @-), never on argv.
 app_write_status() {
     local tok
-    tok=$(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --owner "$1" 2>/dev/null) || return 0
+    tok=$(sub_in "$ARCHON_HOME_DIR" timeout 60 "$APP_MINTER" --owner "$1" 2>/dev/null) || return 0
     [ -n "$tok" ] || return 0
-    printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" curl -sS -o /dev/null -w '%{http_code}' \
+    printf 'Authorization: Bearer %s\n' "$tok" | sub_in "$ARCHON_HOME_DIR" timeout 60 curl -sS -o /dev/null -w '%{http_code}' \
         -X POST -H @- -H 'Accept: application/vnd.github+json' \
         --data '{"ref":"refs/heads/archon-write-probe","sha":"0000000000000000000000000000000000000000"}' \
         "$GITHUB_API/repos/$1/$2/git/refs" 2>/dev/null || true
@@ -565,7 +567,7 @@ app_write_owner() {
     while IFS=$'\t' read -r _ o; do
         if [ -z "$o" ] || [ "$o" = "$GH_OWNER" ]; then continue; fi
         [ "$(app_write_status "$o" "$p")" = 422 ] && { printf '%s' "$o"; return 0; }
-    done < <(sub_in "$ARCHON_HOME_DIR" "$APP_MINTER" --installations 2>/dev/null || true)
+    done < <(sub_in "$ARCHON_HOME_DIR" timeout 60 "$APP_MINTER" --installations 2>/dev/null || true)
     return 1
 }
 

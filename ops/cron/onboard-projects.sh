@@ -52,6 +52,10 @@ REPO_RE='^(alexsiri7|Alex-Siri-ltd)/([A-Za-z0-9][A-Za-z0-9._-]{0,99})$'
 # A tick that hangs holds the lock, and with it every later tick.
 gh_api() { timeout 60 gh api "$@" </dev/null; }
 
+# plainly_named <owner/repo> — an allowed owner and a strict name. Anything else
+# reaches no path and no command.
+plainly_named() { [[ "${1,,}" =~ ${REPO_RE,,} && "$1" != *..* && "$1" != *.git ]]; }
+
 log() { echo "$(date -Is) [onboard-projects]$([ "$DRY_RUN" = 0 ] || echo " DRY-RUN:") $*"; }
 
 if ! runas_archon; then
@@ -146,7 +150,8 @@ seed_list() {
 }
 
 # ------------------------------------------------------------------ one project
-# The steps set STEP before they start and WHY when they fail.
+# The steps set STEP before they start and WHY when they fail. They return 1
+# when they refuse or fail, 2 when GitHub did not answer.
 STEP="" WHY=""
 
 last_line() { tail -n 1 <<<"$1" | cut -c1-200; }
@@ -158,8 +163,10 @@ github_name() {
   local out
   if out=$(gh_api "repos/$1" --jq .full_name 2>&1); then printf '%s\n' "$out"; return 0; fi
   [[ "$out" == *"HTTP 404"* ]] && return 1
-  printf 'GitHub: %s\n' "$(last_line "${out:-no answer about $1}")"; return 2
+  github_error "$1" "$out"; return 2
 }
+
+github_error() { printf 'GitHub: %s\n' "$(last_line "${2:-no answer about $1}")"; }   # <owner/repo> <output>
 
 # is_same_repo <owner/repo> <owner/repo> — 0 when GitHub knows both as one
 # repository, 1 when not, 2 (with WHY) when it did not say.
@@ -180,7 +187,8 @@ is_same_repo() {
 check_repository() {
   local out fork name other
   if ! out=$(gh_api "repos/$1" --jq '[.full_name, .fork] | @tsv' 2>&1); then
-    WHY="GitHub: $(last_line "$out")"; return 1
+    if [[ "$out" == *"HTTP 404"* ]]; then WHY="GitHub has no such repository, or hides it from this account"; return 1; fi
+    WHY=$(github_error "$1" "$out"); return 2
   fi
   IFS=$'\t' read -r CANONICAL fork <<<"$out"
   if ! [[ "$CANONICAL" =~ $REPO_RE ]]; then WHY="GitHub calls it $CANONICAL, not a repository of alexsiri7 or Alex-Siri-ltd"; return 1; fi
@@ -189,7 +197,7 @@ check_repository() {
   if [ "${name,,}" != "${other,,}" ]; then WHY="it was renamed to $CANONICAL"; return 1; fi
   if [ -n "$2" ]; then
     WHY="$OWNER_LIST has $2 under that name"
-    is_same_repo "$2" "$CANONICAL" || return 1
+    is_same_repo "$2" "$CANONICAL" || return
   fi
   # The wrapper's list holds bare names and it clones alexsiri7's first.
   [ "${CANONICAL%%/*}" = alexsiri7 ] && return 0
@@ -197,7 +205,7 @@ check_repository() {
   out=$(github_name "$other")
   case $? in
     0) [ "${out,,}" = "${CANONICAL,,}" ] || { WHY="$other is a different repository with that name"; return 1; } ;;
-    2) WHY="$out"; return 1 ;;
+    2) WHY="$out"; return 2 ;;
   esac
 }
 
@@ -223,11 +231,11 @@ clone_project() {
 set_up() {
   local full="$1" name="$2" repo out new CANONICAL=""
   STEP="owner"
-  if ! [[ "${full,,}" =~ ${REPO_RE,,} ]] || [[ "$full" == *..* || "$full" == *.git ]]; then
+  if ! plainly_named "$full"; then
     WHY="not a plainly named repository of alexsiri7 or Alex-Siri-ltd"; return 1
   fi
   STEP="repository"
-  check_repository "$full" "$3" || return 1
+  check_repository "$full" "$3" || return
   name="${name:-${CANONICAL##*/}}"
   full="${full%%/*}/$name" repo="${CANONICAL%%/*}/$name"
   STEP="write access"
@@ -240,7 +248,7 @@ set_up() {
   fi
   STEP="clone"
   : > "$(project_setup_marker "$name")"
-  clone_project "$CANONICAL" "$name" || return 1
+  clone_project "$CANONICAL" "$name" || return
   STEP="wrapper list"
   new=1; ! project_in_gate "$name" || new=0
   if ! out=$(sudo -n "$PROJECT_ADD" "$repo" 2>&1); then WHY=$(last_line "$out"); return 1; fi
@@ -251,9 +259,10 @@ set_up() {
       "$repo was added to $(project_gate_file), so the factory's wrapper accepts it. It is not running yet: its setup has steps left. Stopping the project does not take it out of that file."
   fi
   STEP="factory clone"
-  if ! out=$(runas_wrapper ensure-clones "$name" 2>&1); then
+  # Its stdout only says which clone failed; the reason is on stderr.
+  if ! out=$(runas_wrapper ensure-clones "$name" 2>&1 >/dev/null); then
     log "$full: ensure-clones: $out"
-    WHY=$(last_line "$(grep -vxF -- "FAILED $name" <<<"$out")"); return 1
+    WHY=$(last_line "$out"); return 1
   fi
   STEP="list"
   queue_ntfy "started-${name,,}" "Project started: $name" \
@@ -278,21 +287,23 @@ clear_failures() {
   rm -f "$ONBOARD_STATE_DIR/$key" "$ONBOARD_STATE_DIR/outbox/$key":*
 }
 
-# report_failure <owner/repo> — the failed STEP, once until the project is up.
+# report_failure <owner/repo> <1|2> — the failed STEP, once until the project is
+# up. 2 when it failed only because GitHub did not answer.
 report_failure() {
-  local shown key reported stop
+  local shown key reported advice
   shown=$(tr -c '[:alnum:]._/\n-' '?' <<<"${1:0:120}")
   key=$(failure_key "$1")
   reported="$ONBOARD_STATE_DIR/$key"
   log "$shown: failed at step '$STEP': $WHY"
   grep -qxF -- "$STEP" "$reported" 2>/dev/null && return 0
-  case "$STEP" in
+  case "$2:$STEP" in
+    2:*) advice="GitHub did not answer, so nothing is known to be wrong with the repository." ;;
     # The list knows projects by bare name, which may be another project's here.
-    owner|repository) stop="unregister or rename that repository" ;;
-    *) stop="set '${shown##*/} cancelled' in $OWNER_LIST" ;;
+    1:owner|1:repository) advice="To stop trying, unregister or rename that repository." ;;
+    *) advice="To stop trying, set '${shown##*/} cancelled' in $OWNER_LIST." ;;
   esac
   queue_ntfy "$key:${STEP// /-}" "Project not started: ${shown##*/}" \
-    "$shown is registered in Lachesis, but setting it up failed at step '$STEP': $WHY. It is retried every 15 minutes and this step is not reported again. To stop trying, $stop." \
+    "$shown is registered in Lachesis, but setting it up failed at step '$STEP': $WHY. It is retried every 15 minutes and this step is not reported again. $advice" \
     && echo "$STEP" >> "$reported"
 }
 
@@ -315,7 +326,7 @@ registered_repo() {   # registered_repo <owner/repo>
 registered_as() {
   local full rc=1
   for full in "${REGISTERED[@]}"; do
-    [[ "${full,,}" == */"${1,,}" && "${full,,}" =~ ${REPO_RE,,} ]] || continue
+    if [[ "${full,,}" != */"${1,,}" ]] || ! plainly_named "$full"; then continue; fi
     is_same_repo "$2" "$full"
     case $? in 0) NOW="$full"; return 0 ;; 2) rc=2 ;; esac
   done
@@ -351,15 +362,22 @@ for full in "${REGISTERED[@]}"; do
       if [ "${listed,,}" != "${full,,}" ]; then
         # Not registered itself: the pass above could not tell what it is.
         registered_repo "$listed" || continue
-        STEP="repository" WHY="$listed is registered under the same name and already runs"
-        report_failure "$full"; continue
+        rc=1
+        if plainly_named "$full"; then is_same_repo "$listed" "$full"; rc=$?; fi
+        case $rc in
+          0) ;;   # both names of a repository being moved
+          2) log "$full: cannot tell whether it is $listed: $WHY" ;;
+          *) STEP="repository" WHY="$listed is registered under the same name and already runs"
+             report_failure "$full" 1 ;;
+        esac
+        continue
       fi
-      [ -n "$(project_setup_gap "$name")" ] || continue ;;
+      if [ -z "$(project_setup_gap "$name")" ]; then clear_failures "$full"; continue; fi ;;
   esac
   if set_up "$full" "$name" "$listed"; then
     clear_failures "$full"
   else
-    report_failure "$full"
+    report_failure "$full" $?
   fi
 done
 

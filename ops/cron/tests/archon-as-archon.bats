@@ -673,6 +673,30 @@ STUB
     [ "$status" -eq 66 ]
 }
 
+@test "a clone or a write probe that hangs is cut off, and the clone says so" {
+    stub_moved_repo
+    rm -rf "$T/home/repos"
+    # any allowance is one second here
+    printf '#!/usr/bin/env bash\nshift; exec %s 1 "$@"\n' "$(command -v timeout)" > "$T/home/.local/bin/timeout"
+    printf '#!/usr/bin/env bash\nexec sleep 20\n' > "$T/home/.local/bin/git"
+    cp "$T/home/.local/bin/git" "$T/home/.local/bin/gh"
+    chmod +x "$T/home/.local/bin/timeout" "$T/home/.local/bin/git"
+    run "$W" ensure-clones reli
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"token set up"* ]]
+    SECONDS=0
+    run "$W" repo-probe alexsiri7/notlisted
+    [ "$status" -eq 1 ]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    cp "$T/home/.local/bin/git" "$T/home/.local/bin/curl"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 1 ]
+    cp "$T/home/.local/bin/git" "$T/minter"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 1 ]
+    [ "$SECONDS" -lt 15 ]
+}
+
 # #417: ensure_clone's origin still names alexsiri7/filmduel after the move, and
 # archon's PAT cannot list the repo's PRs at either path; the App can.
 @test "worktree-trim lists a moved repo's open PRs through the GitHub App; no listing, nothing trimmed" {

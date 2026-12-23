@@ -1399,7 +1399,8 @@ for PROJECT in "${PROJECTS[@]}"; do
           --label "bug,archon:queued" \
           --body "$(dependabot_upgrade_body "$ECO" "$DIR" "$PKG" "$VERSION" "$PR" "$HEAD" "$CHECKS")" \
           2>>"$LOG_DIR/pr-maintenance-errors.log" | tail -1) || true
-      if ! [[ "$ISSUE_URL" =~ ^https://github\.com/"$(project_repo "$PROJECT")"/issues/[0-9]+$ ]]; then
+      if ! [[ "$ISSUE_URL" =~ ^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$ ]] \
+          || ! is_project_repo "$PROJECT" "${BASH_REMATCH[1]}"; then
         log "$PROJECT: PR #$PR — could not file the upgrade issue (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
         continue
       fi
