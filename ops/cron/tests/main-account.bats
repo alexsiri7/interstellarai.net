@@ -301,10 +301,81 @@ hold_run() {
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
     ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12"
     [ "$status" -eq 0 ]
-    grep -q '^route_run {"kind":"triage"}$' "$LACHESIS_ARGV"
+    grep -q '^route_run {"kind":"triage","size":1,' "$LACHESIS_ARGV"
     grep -q "^sudo -n -u archon /usr/local/bin/archon-as-archon --account main workflow run archon-triage-issue triage #12$" "$T/argv"
     grep -qP '^\d+\tmain\tarchon-triage-issue\ttriage #12$' "$QUOTA_LEDGER"
     [[ "$output" == *"[lachesis-route] archon workflow run: triage on main"* ]]
+}
+
+@test "route on: a triage run is sized and names its issue, so a model can be trialled on it" {
+    route_on; routes factory
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    mkdir -p "$T/reli" && cd "$T/reli"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12" --no-worktree
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"triage","size":1,"repo":"alexsiri7/reli","issue":12}' "$LACHESIS_ARGV"
+}
+
+# sized_trial [sized-answer] — route_run answers a sized ask with an Antigravity
+# trial (or runs the given shell), and an unsized one with main.
+sized_trial() {
+    local sized="${1:-echo '{\"via\": \"antigravity\", \"model\": \"gemini-3.8-flash-medium\"}'}"
+    export LACHESIS_CALL_CMD="$T/sized-trial"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "$1 $2" >> "$LACHESIS_ARGV"' \
+        'if [[ "$2" == *size* ]]; then' "$sized" \
+        'else' "echo '{\"via\": \"allowance\", \"account\": \"main\"}'" 'fi' > "$T/sized-trial"
+    chmod +x "$T/sized-trial"
+}
+
+# triage_goes_to_main — launch a triage and expect it on main, unbound to agy.
+triage_goes_to_main() {
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12"
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"triage"}' "$LACHESIS_ARGV"
+    grep -q "archon-as-archon --account main workflow run archon-triage-issue triage #12$" "$T/argv"
+}
+
+@test "route on: a triage trial agy cannot take (switch off) goes to Claude" {
+    route_on; sized_trial
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    triage_goes_to_main
+}
+
+@test "route on: a triage trial while the factory is held goes to main" {
+    route_on; sized_trial; hold_run factory
+    echo "ANTIGRAVITY=on" > "$T/home/.config/archon-cron/antigravity"
+    triage_goes_to_main
+}
+
+@test "route on: a triage trial agy can take launches on agy, asked once" {
+    route_on; sized_trial
+    echo "ANTIGRAVITY=on" > "$T/home/.config/archon-cron/antigravity"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue "triage #12"
+    [ "$status" -eq 0 ]
+    m=antigravity/gemini-3.8-flash-medium
+    grep -q "archon-as-archon workflow run archon-triage-issue --model small=$m --model medium=$m --model large=$m triage #12$" "$T/argv"
+    [ "$(grep -c '^route_run ' "$LACHESIS_ARGV")" -eq 1 ]
+}
+
+@test "route on: a sized triage answered with Requesty is asked again without the size" {
+    route_on; sized_trial "echo '{\"via\": \"requesty\", \"model\": \"x\"}'"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    triage_goes_to_main
+}
+
+@test "route on: a refused sized ask is asked again without the size" {
+    route_on; sized_trial "exit 1"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    triage_goes_to_main
+}
+
+@test "route on: other kinds are sent without a size" {
+    route_on; routes factory
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"implementation"}' "$LACHESIS_ARGV"
 }
 
 @test "route on: factory named — the argv reaches the wrapper untouched" {
