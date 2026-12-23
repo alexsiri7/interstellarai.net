@@ -224,6 +224,35 @@ EOF
     [[ "$output" == *"tokens could not be read"* ]]
 }
 
+@test "a run is reported with the model that ran it, clean or failed" {
+    export ARCHON_DB="$TEST_TMP/archon.db"
+    cat > "$HOME/.local/bin/archon" <<'EOF'
+#!/usr/bin/env bash
+python3 - "$ARCHON_DB" <<'PY'
+import sqlite3, sys
+sqlite3.connect(sys.argv[1]).executescript("""
+    CREATE TABLE remote_agent_codebases (id, name);
+    CREATE TABLE remote_agent_workflow_runs (id, codebase_id, workflow_name, user_message,
+        status, completed_at, started_at);
+    CREATE TABLE remote_agent_workflow_events (workflow_run_id, event_type, data);
+    INSERT INTO remote_agent_codebases VALUES ('c', 'alexsiri7/reli');
+    INSERT INTO remote_agent_workflow_runs VALUES ('r', 'c', 'archon-security-audit', '',
+        'completed', datetime('now', '+1 minute'), datetime('now'));
+    INSERT INTO remote_agent_workflow_events VALUES ('r', 'node_completed',
+        '{"tokens":{"input":100,"output":10},"model_usage":{"resolved":"claude-opus-4-8"}}');
+""")
+PY
+exit "${ARCHON_RC:-0}"
+EOF
+    local rc
+    for rc in 0 1; do
+        rm -f "$ARCHON_DB" "$HOME/lachesis-calls"
+        ARCHON_RC=$rc run "$SCRIPT"
+        [ "$(report | jq -c '[.outcome, .model, .tokens_in, .tokens_out]')" = \
+          "[\"$([ "$rc" = 0 ] && echo clean || echo failed)\",\"claude-opus-4-8\",100,10]" ]
+    done
+}
+
 @test "an offered kind no workflow runs falls back to the oldest due one that has one" {
     offer '{"repo":"alexsiri7/reli","kind":"north-star","capability":null,"model":"claude"}'
     history_fixture

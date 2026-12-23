@@ -41,8 +41,8 @@ def _db(d: str) -> str:
     )
     events = [
         ("early", {"tokens": {"input": 7000, "output": 700}}),
-        ("audit", {"tokens": {"input": 100, "output": 10}}),
-        ("audit", {"tokens": {"input": 5, "output": 1}}),
+        ("audit", {"tokens": {"input": 5, "output": 1}, "model_usage": {"resolved": "claude-haiku-4-5"}}),
+        ("audit", {"tokens": {"input": 100, "output": 10}, "model_usage": {"resolved": "claude-opus-4-8"}}),
         ("ship", {"tokens": {"input": 9000, "output": 900}}),
     ]
     conn.executemany(
@@ -67,19 +67,19 @@ class ArchonRunTokensTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             rc, tokens = _run(_db(d), "archon-security-audit", "Alexsiri7/Reli", SINCE)
         self.assertEqual(rc, 0)
-        self.assertEqual(tokens, {"tokens_in": 105, "tokens_out": 11})
+        self.assertEqual(tokens, {"tokens_in": 105, "tokens_out": 11, "model": "claude-opus-4-8"})
 
     def test_a_run_started_before_since_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             rc, tokens = _run(_db(d), "archon-security-audit", "alexsiri7/reli", "2026-10-27 02:05:00")
         self.assertEqual(rc, 1)
-        self.assertEqual(tokens, {"tokens_in": 0, "tokens_out": 0})
+        self.assertEqual(tokens, {"tokens_in": 0, "tokens_out": 0, "model": None})
 
-    def test_a_missing_db_prints_zeros(self) -> None:
+    def test_a_missing_db_prints_zeros_and_no_model(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             rc, tokens = _run(f"{d}/none.db", "archon-security-audit", "alexsiri7/reli", SINCE)
         self.assertEqual(rc, 1)
-        self.assertEqual(tokens, {"tokens_in": 0, "tokens_out": 0})
+        self.assertEqual(tokens, {"tokens_in": 0, "tokens_out": 0, "model": None})
 
 
 if __name__ == "__main__":
