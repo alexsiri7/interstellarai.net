@@ -26,7 +26,7 @@ The briefing below was fetched by the cron with `get_morning_briefing`. Do the L
 bash -c 'source /mnt/ext-fast/interstellarai.net/ops/cron/lib/lachesis.sh && lachesis_call <tool> '"'"'<json arguments>'"'"''
 ```
 
-In the commands below `<owner>/<repo>` is the project's repository as the project list, `~/.config/archon-cron/projects`, names it: a line `Alex-Siri-ltd/<repo>` is that owner's, a bare `<repo>` is `alexsiri7`'s.
+In the commands below `<owner>/<repo>` is the project's `repo_name` as Lachesis `list_repos` gives it. Do not assume the owner: it is `alexsiri7` or `Alex-Siri-ltd`.
 
 `read_fuel` answers for both Claude accounts (`factory` and `main`) in one call; report each one.
 

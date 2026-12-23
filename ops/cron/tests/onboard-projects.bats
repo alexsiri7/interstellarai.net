@@ -556,6 +556,28 @@ crons_load() {
     [ "$(line reli)" = "reli paused" ]
 }
 
+@test "a lost list is reported on its first tick, whatever list failures came before it" {
+    first_tick
+    unregister alexsiri7/reli
+    chmod a-w "$T/config"
+    tick; tick; tick; tick
+    chmod u+w "$T/config"
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "step 'list': cannot write" "$T/ntfy"
+    mv "$ARCHON_PROJECTS_FILE" "$T/kept"
+    : > "$T/ntfy"
+    run "$SCRIPT"; [ "$status" -eq 1 ]
+    [ "$(ntfys)" -eq 1 ]
+    grep -q "step 'list': .* is gone" "$T/ntfy"
+    # Back, then lost again with no good tick between: reported anew.
+    mv "$T/kept" "$ARCHON_PROJECTS_FILE"
+    touch "$T/fail/lachesis"; tick
+    mv "$ARCHON_PROJECTS_FILE" "$T/kept"
+    run "$SCRIPT"; [ "$status" -eq 1 ]
+    run "$SCRIPT"; [ "$status" -eq 1 ]
+    [ "$(ntfys)" -eq 2 ]
+}
+
 @test "removing list-seen has a lost list created from the seed again, with a notice" {
     first_tick
     rm "$ARCHON_PROJECTS_FILE" "$ONBOARD_STATE_DIR/list-seen"

@@ -17,7 +17,7 @@
 # A tick that cannot do its job (list_repos unreadable, the list unreadable or
 # unwritable) is reported once after JOB_FAILURE_TICKS in a row. A list that
 # existed and is gone is never rebuilt from the seed: that would drop the
-# owner's pauses. It is reported at once.
+# owner's pauses. It is reported at once, whatever failed before it.
 #
 # Only under ARCHON_RUN_AS=archon: in the other modes no wrapper list is in use.
 #
@@ -26,7 +26,8 @@
 # State in $ONBOARD_STATE_DIR (default ~/.local/state/archon-cron/onboard):
 #   setup-<name>   the steps are under way (project_setup_gap holds pickup)
 #   list-seen      the list has existed; while it is there a missing list stops
-#   job-<step>     how many ticks in a row could not do their job at <step>
+#   job-<step>     how many ticks in a row could not do their job at <step>;
+#                  a gone or misnamed list counts as list-gone, list-misnamed
 #   failed-<key>   the failures already reported, one "<1|2> <step>" per line
 #   outbox/        ntfys not delivered yet: title on line 1, then the message;
 #                  a failure's is failed-<key>:<1|2>-<step>
@@ -114,16 +115,19 @@ flush_outbox() {
 # ------------------------------------------------------------- the job itself
 JOB_FAILURE_TICKS=3
 
-# job_failed <step> <why> [ticks] — the tick could not do its job. Sent once,
-# when it has failed this way <ticks> ticks in a row.
+# job_failed <step> <why> [ticks] [counter] — the tick could not do its job.
+# Sent once, when it has failed this way <ticks> ticks in a row. Failures with
+# different <ticks> need their own <counter> (default: the step), or one could
+# start past its threshold and never be sent.
 job_failed() {
-  local count="$ONBOARD_STATE_DIR/job-${1// /-}" n=0
+  local key="${4:-${1// /-}}" n=0
+  local count="$ONBOARD_STATE_DIR/job-$key"
   log "$2"
   [ ! -f "$count" ] || read -r n < "$count"
   n=$((n + 1))
   echo "$n" > "$count"
   [ "$n" -eq "${3:-$JOB_FAILURE_TICKS}" ] || return 0
-  queue_ntfy "job-${1// /-}" "Project onboarding is failing" \
+  queue_ntfy "job-$key" "Project onboarding is failing" \
     "onboard-projects.sh failed at step '$1': $2. Until this is fixed no project is started or paused. It is retried every 15 minutes and not reported again."
 }
 
@@ -355,16 +359,17 @@ report_failure() {
 }
 
 # ---------------------------------------------------------------------- tick
-# give_up <status> <step> <why> [ticks]
-give_up() { job_failed "$2" "$3" "${4:-}"; flush_outbox; exit "$1"; }
+# give_up <status> <step> <why> [ticks] [counter]
+give_up() { job_failed "$2" "$3" "${4:-}" "${5:-}"; flush_outbox; exit "$1"; }
 
 SEEN="$ONBOARD_STATE_DIR/list-seen"
 if [ -e "$LIST" ]; then
   : > "$SEEN"
+  rm -f "$ONBOARD_STATE_DIR/job-list-gone" "$ONBOARD_STATE_DIR/job-list-misnamed"
 elif [ -e "$SEEN" ]; then
-  give_up 1 "list" "$OWNER_LIST is gone — nothing changed. Restore it, or remove $(onboard_state_dir)/list-seen to have it created from the seed again" 1
+  give_up 1 "list" "$OWNER_LIST is gone — nothing changed. Restore it, or remove $(onboard_state_dir)/list-seen to have it created from the seed again" 1 list-gone
 elif [ "$(host_projects_file)" != "$HOME/.config/archon-cron/projects" ] && [ -e "$HOME/.config/archon-cron/projects" ]; then
-  give_up 1 "list" "ARCHON_PROJECTS_FILE names $OWNER_LIST, which does not exist, but $HOME/.config/archon-cron/projects does — nothing changed. Remove the assignment if the list was moved there" 1
+  give_up 1 "list" "ARCHON_PROJECTS_FILE names $OWNER_LIST, which does not exist, but $HOME/.config/archon-cron/projects does — nothing changed. Remove the assignment if the list was moved there" 1 list-misnamed
 fi
 
 mapfile -t REGISTERED < <(lachesis_repos)

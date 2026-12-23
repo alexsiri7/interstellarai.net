@@ -741,8 +741,8 @@ second ntfy says the project was added to `/etc/archon-user/projects`. A `paused
 becomes `paused unregistered`, with one ntfy; nothing is deleted, and registering it
 again starts it again. Another owner's repository of the same name does not keep it
 running; one GitHub says it was transferred to does, and the active line is rewritten to
-the registered owner. A `list_repos` that fails or is empty changes nothing. A host with
-no list starts from `archon-projects.seed`; a seed project its list leaves out is added
+the registered owner. A `list_repos` that fails or is empty changes nothing. A host that
+never had a list starts from `archon-projects.seed`; a seed project its list leaves out is added
 as paused (or cancelled), never started. `--dry-run` prints what a tick would change. To
 pause or stop a project, set its state; to resume it, remove the state. Do not delete
 the line: a registered project without one counts as new and starts, except one in

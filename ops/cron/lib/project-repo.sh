@@ -6,7 +6,8 @@
 #
 # One list with a state per project, on the host and out of the factory's
 # reach: ~/.config/archon-cron/projects ($ARCHON_PROJECTS_FILE moves it). A host
-# without one, and bats without the variable, use ops/cron/archon-projects.seed.
+# that never had a list, and bats without the variable, use
+# ops/cron/archon-projects.seed.
 # One project per line:
 #
 #   <repo> [active|paused|cancelled] [unregistered] [# comment]
