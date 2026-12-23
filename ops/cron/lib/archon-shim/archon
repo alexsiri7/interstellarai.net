@@ -49,9 +49,8 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         # trial, so no new model would ever earn trust.
         QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE=""
         if [ "$QUOTA_RUN_KIND" = triage ]; then
-            QUOTA_RUN_SIZE=1
             if [[ "${4:-}" =~ \#([0-9]+) ]]; then
-                QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
+                QUOTA_RUN_SIZE=1 QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
             fi
         fi
         export QUOTA_RUN_SIZE QUOTA_RUN_REPO QUOTA_RUN_ISSUE

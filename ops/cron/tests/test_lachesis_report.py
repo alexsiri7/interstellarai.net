@@ -409,6 +409,17 @@ class PlanUsageTest(unittest.TestCase):
         self.assertEqual(failed, {self.KEY: False})
         self.assertEqual(since, "2026-10-06 11:00:00")
 
+    def test_a_failed_triage_is_marked_at_once_and_only_once(self) -> None:
+        """A failed trial has to be on record before the retry is routed."""
+        triage = {"workflow_name": "archon-triage-issue", "user_message": "triage #6"}
+        runs = [self._run("2026-10-06 10:00:00", status="failed", **triage),
+                self._run("2026-10-06 11:00:00", **triage)]
+        calls, failed, _ = lr.plan_usage(runs, [], "factory", {}, "2026-10-06 08:00:00")
+        self.assertEqual(
+            [tool for tool, _ in calls], ["report_usage", "report_run_outcome", "report_usage"]
+        )
+        self.assertEqual(failed, {"alexsiri7/kith#6:archon-triage-issue": False})
+
     def test_a_failure_from_an_earlier_tick_counts_only_for_its_issue_and_workflow(self) -> None:
         runs = [
             self._run("2026-10-06 10:00:00", user_message="fix #7"),

@@ -145,7 +145,9 @@ quota_pause_until_account() {
 # for that account is the safety net when fuel is stale. QUOTA_RUN_SIZE, when
 # set, goes along as the run's size: route_run offers a model on trial only for
 # a sized run. QUOTA_RUN_REPO and QUOTA_RUN_ISSUE, set together, name the
-# issue, so a trial that failed on it is redone by a trusted model. Returns 0
+# issue, so a trial that failed on it is redone by a trusted model. A sized
+# ask that is refused, or that names an Antigravity model which cannot launch
+# here, is asked again without the size. Returns 0
 # launch, 1 hold (one log line why), 2 route_run could not be read.
 quota_route_account() {
   local kind="${QUOTA_RUN_KIND:-implementation}" json via account reason until on
@@ -158,6 +160,11 @@ quota_route_account() {
      + (if $r != "" and $i != "" then {repo: $r, issue: ($i | tonumber)} else {} end)')
   if ! json=$(lachesis_call route_run "$args" 2>/dev/null) \
       || ! jq -e 'has("via")' <<<"$json" >/dev/null 2>&1; then
+    if [ -n "${QUOTA_RUN_SIZE:-}" ]; then
+      echo "$(date -Is) [lachesis-route] $1: route_run gave no answer for a sized $kind — asking without the size"
+      QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
+      return
+    fi
     echo "$(date -Is) [lachesis-route] $1: route_run could not be read — using the local rate-limit hold"
     return 2
   fi
@@ -171,6 +178,14 @@ quota_route_account() {
     # any node that pins Claude runs on the factory account, so the factory's
     # hold applies.
     mapfile -t model_args < <(antigravity_model_args "$json")
+    # The size is what drew a trial. Where agy cannot take it (switch off, the
+    # factory account held), the run still goes to a Claude account.
+    if [ -n "${QUOTA_RUN_SIZE:-}" ] && { [ "${#model_args[@]}" -eq 0 ] \
+        || [ "$(quota_pause_until_account factory)" -gt 0 ]; }; then
+      echo "$(date -Is) [lachesis-route] $1: Antigravity cannot take this $kind here — asking without the size"
+      QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
+      return
+    fi
     if [ "${#model_args[@]}" -eq 0 ]; then
       echo "$(date -Is) [lachesis-route] $1: Lachesis names Antigravity for $kind, but it is off here, the factory does not run as archon, or the model is not usable — no launch"
       return 1
