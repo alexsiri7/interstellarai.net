@@ -57,6 +57,9 @@
 #   branch-release <project> <archon/task-*>
 #                                    detach the worktree of the finished run on that
 #                                    branch, so a later run can check the branch out
+#   deploy-evidence <project> <sha>  keep stdin (at most 64 KiB) for 14 days in a file
+#                                    archon's runs can read, and print its path: what
+#                                    the owner's cron read about a failed deploy (#568)
 #   bun-upgrade                      `bun upgrade` of archon's own bun
 #   claude-update                    `claude update` of archon's own Claude Code, then
 #                                    one opus request; the previous version is put
@@ -754,6 +757,27 @@ verb_branch_release() {
     esac
 }
 
+# The owner's side is runas_store_deploy_evidence (ops/cron/lib/run-as.sh),
+# which stores the same way when the runs are the owner's own.
+verb_deploy_evidence() {
+    { [ "$#" -eq 2 ] && is_project "$1" && [[ "$2" =~ ^[0-9a-f]{7,40}$ ]]; } \
+        || refuse "deploy-evidence <project> <sha>"
+    local dir="$ARCHON_HOME_DIR/.local/state/deploy-evidence" tmp size
+    local file="$dir/$1-${2:0:12}.md"
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    tmp=$(mktemp "$dir/.incoming.XXXXXX")
+    head -c 65537 > "$tmp"
+    size=$(stat -c %s "$tmp")
+    if [ "$size" -eq 0 ] || [ "$size" -gt 65536 ]; then
+        rm -f "$tmp"
+        refuse "deploy-evidence wants 1 to 65536 bytes on stdin"
+    fi
+    mv -f "$tmp" "$file"
+    find "$dir" -type f -mmin +20160 -delete
+    printf '%s\n' "$file"
+}
+
 # trim_cargo_build_dirs <dry 0|1> <closed> <all|orphans> — Cargo build dirs
 # ($ARCHON_HOME_DIR/.cargo/config.toml, written by install.sh step 5:
 # build-dir = .cache/cargo-build/{workspace-path-hash}, laid out <2 hex>/<rest
@@ -1021,6 +1045,7 @@ case "$verb" in
     gh-probe)             verb_gh_probe "$@" ;;
     worktree-trim)        verb_worktree_trim "$@" ;;
     branch-release)       verb_branch_release "$@" ;;
+    deploy-evidence)      verb_deploy_evidence "$@" ;;
     bun-upgrade)          [ "$#" -eq 0 ] || refuse "bun-upgrade takes no arguments"
                           run_in "$ARCHON_HOME_DIR" bun upgrade ;;
     claude-update)        verb_claude_update "$@" ;;
