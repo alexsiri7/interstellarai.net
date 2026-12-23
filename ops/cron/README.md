@@ -722,11 +722,12 @@ merging, `pr-review-cron.sh` reviews the new head, and a report on an earlier he
 starts nothing. A correction whose run, started since that marker's mtime, ended
 `cancelled` or `failed` while the head did not move is launched again, up to
 `CORRECTION_RETRY_MAX` (2) times per head (`<project>-<PR>.correction-retries`); one
-that completed without pushing is not relaunched. Every squash merge carries an
-explicit subject and body built from the PR's own title and body with CI-skip tokens
-removed (`lib/ci-skip.sh`), so a snapshot commit on the branch cannot skip CI on
-`main`; a PR whose title/body cannot be read is
-left for the next tick rather than merged bare. A PR on an `archon/task-*` branch that a
+that completed without pushing is not relaunched (`ops-pr-review.sh` then reviews a
+block of its own once more). Every squash merge carries an explicit
+subject and body built from the PR's own title and body with CI-skip tokens removed
+(`lib/ci-skip.sh`), so a snapshot commit on the branch cannot skip CI on `main`; a PR
+whose title/body cannot be read is left for the next tick rather than merged bare. A PR on
+an `archon/task-*` branch that a
 failed archon run left behind (its worktree is that branch, and no run has adopted it:
 `archon workflow runs --open`) is never promoted or merged, however green — it skipped
 the run's own review and validation; adopt the run or merge it by hand. Phase 2 never
@@ -1357,9 +1358,12 @@ told never to quote it, and a `~/` path is named unexpanded. `merge`: squash-mer
 the reviewed head, then made live with `ops-self-update.sh --approve-reviewed`. While a
 refused release or other `ops/**` commits wait on main it merges nothing but keeps
 reviewing, and what passed merges once they clear (#546); `block`: a review-report
-comment Phase 2 corrects. An `escalate`, and a passed PR that touches the sensitive set
-or a new network host, takes the access review (`lib/access-review.sh`): merged when it
-loosens nothing, else one comment and the owner's queue.
+comment Phase 2 corrects. When the head's correction (at most one completes per head,
+whichever report started it) completed without a new commit, the head is reviewed once
+more, with the report and the trusted comments since it in the prompt; a second block
+goes to the owner's queue (#567). An `escalate`, and a passed PR that touches the
+sensitive set or a new network host, takes the access review (`lib/access-review.sh`):
+merged when it loosens nothing, else one comment and the owner's queue.
 Every decision is logged and written as a Lachesis note; `pipeline-status` shows "ops
 PRs awaiting review"
 
