@@ -476,6 +476,38 @@ antigravity_on() {
     run ! grep -q archon-as-archon "$T/argv"
 }
 
+@test "the ledger records the message wherever the flags sit" {
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ledger_message() {
+        ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-review "$@"
+        [ "$status" -eq 0 ]
+        tail -n 1 "$QUOTA_LEDGER" | cut -f 2-
+    }
+    local want=$'factory\tarchon-review\treview PR #7'
+    [ "$(ledger_message "review PR #7" --branch b --no-worktree)" = "$want" ]
+    [ "$(ledger_message --base feat/x --input scope=7 --input "prior_report=see #3" "review PR #7")" = "$want" ]
+    [ "$(ledger_message --cwd=/mnt/ext-fast/reli --no-worktree "review PR #7")" = "$want" ]
+}
+
+@test "the ledger skips the value of every flag archon-as-archon accepts for workflow run" {
+    source "$LIB/ship-breaker.sh"; source "$LIB/quota-pause.sh"
+    local flags flag
+    flags=$(sed -n '/^        run)/,/;;/s/^ *parse "\([^"]*\)".*/\1/p' "$LIB/../../host/archon-user/archon-as-archon")
+    [[ " $flags " == *" --base "* ]]
+    for flag in $flags; do
+        [ "$(quota_run_message "$flag" value "review PR #7")" = "review PR #7" ] || { echo "$flag"; false; }
+    done
+}
+
+@test "route on: a flags-first review on main is attributed to main" {
+    route_on; routes main
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-review --base feat/x --input scope=7 "review PR #7"
+    [ "$status" -eq 0 ]
+    source "$LIB/ship-breaker.sh"; source "$LIB/quota-pause.sh"
+    [ "$(quota_account_of_run "$(date +%s)" archon-review "review PR #7")" = main ]
+}
+
 @test "the ledger is trimmed when it grows past QUOTA_LEDGER_MAX" {
     export QUOTA_LEDGER="$T/ledger.tsv" QUOTA_LEDGER_MAX=10
     source "$LIB/ship-breaker.sh"; source "$LIB/quota-pause.sh"

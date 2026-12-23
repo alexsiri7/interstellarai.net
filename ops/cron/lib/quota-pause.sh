@@ -87,6 +87,24 @@ quota_pause_until() {
 QUOTA_LEDGER="${QUOTA_LEDGER:-$HOME/.local/state/archon-cron/run-accounts.tsv}"
 QUOTA_LEDGER_MAX="${QUOTA_LEDGER_MAX:-20000}"
 
+# quota_run_message <args after the workflow name...> — the message of an
+# `archon workflow run`, as the CLI stores it: every argument that is neither a
+# flag nor a flag's value, joined by spaces. The flags that take a value are the
+# ones archon-as-archon accepts for `workflow run`.
+quota_run_message() {
+  local -a words=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --cwd|--branch|-b|--from|--from-branch|--base|--input|--model|--adopt|--supersedes|--conversation-id)
+        shift ;;
+      -*) ;;
+      *) words+=("$1") ;;
+    esac
+    [ "$#" -eq 0 ] || shift
+  done
+  printf '%s' "${words[*]}"
+}
+
 # quota_record_launch <account> <workflow> <message> — append to the ledger;
 # never fails the launch.
 quota_record_launch() {
