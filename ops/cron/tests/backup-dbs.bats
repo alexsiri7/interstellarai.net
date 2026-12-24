@@ -44,6 +44,7 @@ setup() {
 if [ "${1:-}" = "--version" ]; then echo "pg_dump (PostgreSQL) ${STUB_PG_DUMP_VERSION:-17.6}"; exit 0; fi
 printf '%s ' "$@" >> "$STUB_ARGV"; echo >> "$STUB_ARGV"
 env | grep '^PG' > "$STUB_ENV"
+case " $* " in *" --schema=${STUB_DUMP_HANGS:-none} "*) echo "CREATE TABLE partial ("; exec sleep 60 ;; esac
 if [ -n "${STUB_DUMP_DIR:-}" ]; then        # one dump file per --schema
     for a in "$@"; do case "$a" in --schema=*) cat "$STUB_DUMP_DIR/${a#--schema=}.sql" ;; esac; done
 elif [ -n "${STUB_DUMP_FILE:-}" ]; then cat "$STUB_DUMP_FILE"; fi
@@ -53,6 +54,7 @@ STUB
     cat > "$T/bin/psql" <<'STUB'
 #!/usr/bin/env bash
 q="$*"
+[ -z "${STUB_PSQL_HANGS:-}" ] || [[ "$q" != *"$STUB_PSQL_HANGS"* ]] || exec sleep 60
 case "$q" in
     *server_version*) echo "${STUB_SERVER_VERSION:-17.6}" ;;
     *information_schema.schemata*) printf '%s\n' "${STUB_SCHEMA_FOUND-1}" ;;
@@ -126,6 +128,7 @@ STUB
     [ "$(archives | wc -l)" -eq 1 ]
     grep -q -- '--schema=reli' "$STUB_ARGV"
     ! grep -q -- '--schema=public' "$STUB_ARGV" || false
+    grep -q 'keepalives_idle=60' "$STUB_ARGV"
     grep -q '^last_run_status=ok$' "$T/state/db-backup-status"
     grep -q '^last_ok=[1-9]' "$T/state/db-backup-status"
     [ ! -f "$T/ntfy-called" ]
@@ -537,4 +540,51 @@ STUB
     [ "$(stat -c %a "$T/backups/reli")" = 700 ]
     [ "$(find "$T/backups/reli" -type f | wc -l)" -eq 3 ]
     [ -z "$(find "$T/backups/reli" -type f ! -perm 600)" ]
+}
+
+@test "a pg_dump that hangs is a FAILED backup, and the next project is still backed up and uploaded (#585)" {
+    rclone_gdrive
+    printf '%s\n' 'ANNIE_DB_URL=postgresql://annie:a@db.example.com:5432/postgres' \
+        'RELI_DB_URL=postgresql://alice:p%40ss@db.example.com:5432/postgres' \
+        'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
+    export STUB_DUMP_HANGS=annie PG_BACKUP_DUMP_TIMEOUT_S=1 NTFY_TOPIC=t
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR: annie backup FAILED — pg_dump timed out after 1s"* ]]
+    [[ "$output" == *"OK: reli backed up"* ]]
+    [ -z "$(find "$T/backups/annie" -type f)" ]
+    grep -q '^last_run_failed=annie$' "$T/state/db-backup-status"
+    [ -f "$T/ntfy-called" ]
+    [ "$(grep '^copy ' "$T/rclone.copies")" = "copy $T/backups/reli gdrive:backups/gas-town/reli" ]
+}
+
+@test "a psql check that hangs is a FAILED backup that says it timed out (#585)" {
+    export PG_BACKUP_QUERY_TIMEOUT_S=1
+    for STUB_PSQL_HANGS in server_version information_schema 'count(*)'; do
+        export STUB_PSQL_HANGS
+        run "$SCRIPT"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"ERROR: reli backup FAILED"*"psql timed out after 1s"* ]]
+        [ "$(archives | wc -l)" -eq 0 ]
+        grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
+    done
+}
+
+@test "an earlier run still going past the limit is reported, and this run backs up as usual (#585)" {
+    export NTFY_TOPIC=t
+    # The stuck run, this run, and a process that only mentions the script.
+    cat > "$T/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+echo "    411  123300 bash /srv/ops/cron/backup-dbs.sh"
+echo "    412       2 bash /srv/ops/cron/backup-dbs.sh"
+echo "    413  999999 vim /srv/ops/cron/backup-dbs.sh"
+STUB
+    chmod +x "$T/bin/ps"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"pid 411 (34h)"* ]]
+    [[ "$output" != *"pid 412"* ]]
+    [[ "$output" != *"pid 413"* ]]
+    [[ "$output" == *"OK: reli backed up"* ]]
+    [ -f "$T/ntfy-called" ]
 }

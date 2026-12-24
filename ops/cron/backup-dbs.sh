@@ -17,7 +17,9 @@
 # count of that table must succeed. Anything else is a FAILED backup: the
 # artifact is deleted, the project is reported in the exit status / log /
 # ntfy, and the status file read by pipeline-health-cron.sh records the
-# failure. A verified archive gets a `<archive>.meta` sidecar (rows=, table=)
+# failure. Every pg_dump and psql check has a time limit (lib/pg-backup.sh); one
+# that hangs is a FAILED backup and the run goes on to the next project.
+# A verified archive gets a `<archive>.meta` sidecar (rows=, table=)
 # that restore-test.sh (weekly) checks a restore of the archive against.
 #
 # pg_dump comes from the user-level PostgreSQL 17 client in
@@ -57,6 +59,9 @@ LOG_TAG="[db-backup]"
 # has landed recently (see check_db_backup there).
 DB_BACKUP_STATE_DIR="${DB_BACKUP_STATE_DIR:-$HOME/.archon/pipeline-health-state}"
 STATUS_FILE="$DB_BACKUP_STATE_DIR/db-backup-status"
+# Seconds after which an earlier run counts as stuck: just under the 3 hours
+# between two runs in ops/cron/crontab, so the next run already reports it.
+BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-10200}"
 
 # project | URL variable | schema | sanity table — PG_BACKUP_PROJECTS in
 # lib/pg-backup.sh, shared with restore-test.sh.
@@ -117,6 +122,24 @@ notify() {
         -d "$msg" 2>/dev/null || true
 }
 
+# report_stuck_runs — log and ntfy the earlier runs of this script that are
+# still going past BACKUP_RUN_LIMIT_S. This run then backs up as usual. The
+# process match is the one safe-reboot waits on (JOBS_RE there).
+report_stuck_runs() {
+    local job_re='^(/usr)?(/bin/)?(ba|da)?sh( -[A-Za-z]+)* [^ ]*ops/cron/backup-dbs\.sh( |$)'
+    local pid age args stuck=""
+    while read -r pid age args; do
+        if [[ "$args" =~ $job_re ]] && [ "$age" -ge "$BACKUP_RUN_LIMIT_S" ]; then
+            stuck+="${stuck:+, }pid $pid ($(( age / 3600 ))h)"
+        fi
+    done < <(ps -ww -eo pid=,etimes=,args=)
+    [ -n "$stuck" ] || return 0
+    log "WARNING: an earlier backup run is still running: $stuck — it holds up the host's reboot until it is ended"
+    notify "DB backup run stuck: $stuck" \
+        "An earlier backup-dbs.sh on $(hostname) is still running: $stuck. The nightly reboot waits for it. Look at it with: ps -ef --forest; then end it and its pg_dump." \
+        high floppy_disk
+}
+
 rotate_backups() {
     local dir="$1" pattern="$2" name="$3"
     find "$dir" \( -name "$pattern" -o -name "$pattern.meta" -o -name "$pattern.age" \) -mtime +"$KEEP_DAYS" -delete 2>/dev/null || true
@@ -160,20 +183,24 @@ backup_project() {
         fail "$url_var is not a parseable postgresql:// URL ($(scrub < "$errfile"))"; return 1
     fi
 
-    if ! server_major=$(pg_server_major) || [ -z "$server_major" ]; then
-        fail "cannot reach the server or read its version"; return 1
+    if ! server_major=$(pg_server_major 2>"$errfile") || [ -z "$server_major" ]; then
+        fail "cannot reach the server or read its version ($(scrub < "$errfile" | head -1))"; return 1
     fi
     if ! client_major=$(pg_check_client "$server_major" 2>"$errfile"); then
         fail "no usable pg_dump for a v$server_major server: $(scrub < "$errfile" | tr '\n' ' ')"; return 1
     fi
 
-    found=$(psql -X -Atq -c \
+    found=$(pg_query \
         "SELECT 1 FROM information_schema.schemata WHERE schema_name = '$schema'" 2>"$errfile") || found=""
     if [ "$found" != "1" ]; then
         fail "schema '$schema' not found on the server ($(scrub < "$errfile" | head -1))"; return 1
     fi
 
-    if ! pg_dump --no-owner --no-acl --schema="$schema" 2>"$errfile" | gzip > "$out"; then
+    rc=0
+    pg_dump_schema "$schema" 2>"$errfile" | gzip > "$out" || rc=$?
+    if [ "$rc" -eq 124 ]; then
+        fail "pg_dump timed out after ${PG_BACKUP_DUMP_TIMEOUT_S}s"; return 1
+    elif [ "$rc" -ne 0 ]; then
         fail "pg_dump (v$client_major client, v$server_major server) exited non-zero: $(scrub < "$errfile" | head -2 | tr '\n' ' ')"; return 1
     fi
     if [ -s "$errfile" ]; then
@@ -187,7 +214,7 @@ backup_project() {
         fail "archive does not contain ${schema}.${table} — wrong schema or truncated dump"; return 1
     fi
 
-    rows=$(psql -X -Atq -c "SELECT count(*) FROM ${schema}.${table}" 2>"$errfile") || rows=""
+    rows=$(pg_query "SELECT count(*) FROM ${schema}.${table}" 2>"$errfile") || rows=""
     if ! [[ "$rows" =~ ^[0-9]+$ ]]; then
         fail "row-count query on ${schema}.${table} failed ($(scrub < "$errfile" | head -1))"; return 1
     fi
@@ -216,6 +243,8 @@ backup_project() {
     pg_clear_env
     return 0
 }
+
+report_stuck_runs
 
 for entry in "${PROJECTS[@]}"; do
     IFS='|' read -r name url_var schema table <<< "$entry"
