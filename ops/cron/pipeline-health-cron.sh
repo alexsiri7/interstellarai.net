@@ -3691,6 +3691,7 @@ check_cron_heartbeats() {
   heartbeat_watch pr-maintenance 15
   heartbeat_watch_mtime lachesis-report 15 "$LOG_DIR/lachesis-report.log"
   heartbeat_watch_mtime onboard-projects 15 "$LOG_DIR/onboard-projects.log"
+  heartbeat_watch_mtime google-setup 60 "$LOG_DIR/google-setup.log"
   heartbeat_watch_mtime pr-review 5 "$LOG_DIR/pr-review.log"
   heartbeat_watch_mtime ops-pr-review 30 "$LOG_DIR/ops-pr-review.log"
   heartbeat_watch_mtime held-pr-review 30 "$LOG_DIR/held-pr-review.log"

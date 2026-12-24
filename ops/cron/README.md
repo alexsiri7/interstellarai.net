@@ -16,7 +16,7 @@ Secrets are **never** committed here. The store of record is **Doppler** (#175).
 
 **The rule:** no agent or script prints, logs, pastes or commits a secret value: not in a chat, a log, an issue, a PR or a commit. Values move only over stdin or through 0600 files. Scripts name the keys they need; the reasons they log never carry a value.
 
-**How the factory reads them.** Every script here reads Doppler project `factory`, config `prd`, through `lib/secrets.sh`, at the point of use and by name only: `secrets_load NAME...` puts the named keys into unexported shell variables with one Doppler call, and `secret_get NAME` prints one value for the single-key readers (`lib/trust.sh`, `lib/lachesis.sh`, `ops-self-update.sh`). The whole store never lands in a script's environment, so the archon runs these scripts start inherit nothing (`lachesis-report.sh` exports its two keys to its own Python child, and `story-sync.sh` its three R2 keys to its own, nothing else). Doppler is called as `doppler secrets download --no-file --format json` with a **read-only service token**:
+**How the factory reads them.** Every script here reads Doppler project `factory`, config `prd`, through `lib/secrets.sh`, at the point of use and by name only: `secrets_load NAME...` puts the named keys into unexported shell variables with one Doppler call, and `secret_get NAME` prints one value for the single-key readers (`lib/trust.sh`, `lib/lachesis.sh`, `ops-self-update.sh`). The whole store never lands in a script's environment, so the archon runs these scripts start inherit nothing (`lachesis-report.sh` exports its two keys to its own Python child, `google-setup.sh` its `NTFY_TOPIC` to its own, and `story-sync.sh` its three R2 keys to its own, nothing else). Doppler is called as `doppler secrets download --no-file --format json` with a **read-only service token**:
 
 ```
 $ARCHON_CRON_DOPPLER_TOKEN   (default: ~/.config/archon-cron/doppler.token, asiri, chmod 600)
@@ -39,6 +39,8 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 - `CLAUDE_ACCOUNTS` — optional override of the colon-separated Claude config dirs `lib/claude-auth.sh` defaults to (read by `sweep-audits.sh` and `pipeline-health-cron.sh`).
 - `RAILWAY_TOKEN_<REPO>` — one optional key per Railway-hosted repository, its name in upper case with every other character as `_` (`RAILWAY_TOKEN_MUSENMINGLE`): a Railway **project token** for the production environment, read only by `pipeline-health-cron.sh` to give the run fixing a failed deploy its log and settings (`lib/railway-evidence.sh`). Railway has no read-only token, so it could also deploy; the script only sends queries. Without it the run starts without that file.
 - `CLOUDFLARE_DNS_API_TOKEN`, `SENTRY_AUTH_TOKEN` — stored, but read by no script here.
+
+**Write tokens for `google-setup.sh`.** The one job that writes to Doppler uses a separate read/write service token per product repository, `~/.config/archon-cron/google-setup/<repo>.token` (asiri, 0600), each limited to that repository's own Doppler project, config `prd`. The owner creates one with `google-setup.sh --connect-doppler <repo>`. See "Google Cloud setup".
 
 **Adding a secret.** From the author's logged-in CLI (the service token is read-only), with the value on stdin from its source and never typed on a command line, e.g. `openssl rand -hex 32 | doppler secrets set NAME --project factory --config prd`. Then add the name to the `secrets_load` call of the script that needs it.
 
@@ -310,7 +312,7 @@ With `archon`:
 - the stale-worktree trim also runs as archon over its own layout;
 - `archon-update.sh` installs the required plugins as archon with `sudo -n -u archon setpriv --no-new-privs -- env -i … archon plugin …`, outside the wrapper, which has no `plugin` verb: the same no_new_privs and fresh environment, but no fixed verb grammar, and the plugin's own code runs as archon;
 - `pr-maintenance-cron.sh` never auto-merges an interstellarai.net PR that touches `ops/**` or `.github/**`;
-- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`. A PR that touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, the project list (`archon-projects.seed`, `onboard-projects.sh`, `lib/archon-projects.sh`, `lib/project-repo.sh`), and the merge and approval gates `ops-approve.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh` and `lib/merge-precondition.sh`) or adds a network host main does not name, and one the review escalates, takes the access review as well (see "Held PRs") and waits for the owner's `ops-approve.sh` only when that says it loosens something. A PR that closes an issue only screening vetted always waits for the owner (one comment, and the PR goes into the owner's queue). `pr-maintenance-cron.sh` is not on that list: most of it is upkeep, and the review escalates a change to the gates inside it. `.env.example` and its like hold names, not values, so they are not on it either;
+- `ops-pr-review.sh` reviews those held PRs with `claude -p` on the owner's account and merges the ones whose review passes, then releases exactly that commit with `ops-self-update.sh --approve-reviewed`. A PR that touches the sensitive set (`lib/owner-paths.sh`, which `held-pr-review.sh` shares: `ops/host/**`, sudoers, `lib/trust.sh`, `lib/screen.sh`, `lib/claude-auth.sh` and the usage-limit wording it keys on, `lib/usage-limit.sh`, `.env*` and secret, credential or Doppler files, the crontab, `lib/run-as.sh`, `lib/archon-shim/`, the project list (`archon-projects.seed`, `onboard-projects.sh`, `lib/archon-projects.sh`, `lib/project-repo.sh`), and the merge and approval gates `ops-approve.sh`, `ops-pr-review.sh`, `ops-self-update.sh`, `held-pr-review.sh`, `.github/unsafe-change.yml`, `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh` and `lib/merge-precondition.sh`, and the job on the owner's Google login, `google-setup.sh` and `lib/google_setup.py`) or adds a network host main does not name, and one the review escalates, takes the access review as well (see "Held PRs") and waits for the owner's `ops-approve.sh` only when that says it loosens something. A PR that closes an issue only screening vetted always waits for the owner (one comment, and the PR goes into the owner's queue). `pr-maintenance-cron.sh` is not on that list: most of it is upkeep, and the review escalates a change to the gates inside it. `.env.example` and its like hold names, not values, so they are not on it either;
 - `ops-self-update.sh` holds any update touching `ops/**` for `ops-approve.sh` (unless `--approve-reviewed` releases the one commit `ops-pr-review.sh` or `ops-approve.sh` just merged), and after a fast-forward that changes `ops/host/**` runs `archon-ops-promote` and `archon-user-install` itself, and `archon-host-install` when it changed what only `ops/host/install.sh` installs.
 
 Setup, cutover, verification and the one-step rollback: [`../host/archon-user/README.md`](../host/archon-user/README.md).
@@ -331,7 +333,7 @@ Since #267 `hold` means "needs a review", not "never merge": `held-pr-review.sh`
 
 - `held_review_owner_hits` marks a PR as touching access, with no Claude call: the unsafe-change checker and its denylist, `CODEOWNERS`, `.github/settings.yml` and `.github/rulesets/`, a deleted workflow, an added or removed workflow line about `permissions:`, secrets, `GITHUB_TOKEN`, `id-token`, `pull_request_target` or `write-all`, `.env*` and secret, credential or Doppler files, and on interstellarai.net the factory's own gates (the list `ops-pr-review.sh` uses, `lib/owner-paths.sh`). A hit takes the access review below. A hit on a PR from an issue only screening vetted, a diff over `HELD_REVIEW_MAX_DIFF_BYTES` even with recorded test data left out, or a PR whose text or linked issue states a merge precondition (`lib/merge-precondition.sh`, as above), keeps the label, posts one comment and puts the PR in the owner's queue.
 - Otherwise a tool-less `claude -p` reviews the PR text, its linked issues (a restated issue's restatement only; none on record: the PR waits) and the diff, and answers `approve`, `block` or `owner`. `approve` adds `archon:approved`, removes the hold label and records the verdict at that head; `block` posts a review report (`Verdict: not ready`, action `correct`) and removes the label, and Phase 2 corrects it as it does a CLEAN PR's report; `owner`, for a PR that says it must stay unmerged, puts it in the owner's queue.
-- **The access review** (`lib/access-review.sh`, both reviewers) is a second, independent `claude -p` on a PR the first one passed that touches access or the factory's own gates. It answers one question from the diff: does anyone or anything get more access, or does any check get weaker? No: the PR merges without the owner, one line goes to `~/.local/state/archon-cron/access-review.log`, and the morning pass lists it. Yes, unsure, or text that argues with its reviewer: the owner's queue. A failed call merges nothing. It is a model's judgement, not a fixed rule: a loosening both reviews miss goes live, as root for `ops/host`.
+- **The access review** (`lib/access-review.sh`, both reviewers) is a second, independent `claude -p` on a PR the first one passed that touches access or the factory's own gates. It answers one question from the diff: does anyone or anything get more access (a job doing more with the owner's Google account included), does any check get weaker, or can anything spend the owner's money without the owner? No: the PR merges without the owner, one line goes to `~/.local/state/archon-cron/access-review.log`, and the morning pass lists it. Yes, unsure, or text that argues with its reviewer: the owner's queue. A failed call merges nothing. It is a model's judgement, not a fixed rule: a loosening both reviews miss goes live, as root for `ops/host`.
 - The record (`~/.archon/state/held-review/<project>-<PR>`, `lib/held-review.sh`) is the approval, not the label: `pr-maintenance` Phase 1 merges only at the recorded head, an `UNSTABLE` or `BLOCKED` PR included (a merge that fails sends one ntfy), and re-adds the hold label (dropping `archon:approved`) when the head moved. `pr-review-cron.sh` fires no review at a head that has a record.
 - At most `HELD_REVIEW_MAX` (6) reviews a run; `HELD_REVIEW_ATTEMPTS` (2) failed calls at one head send one ntfy. Every decision is logged and written as a Lachesis note.
 
@@ -470,6 +472,7 @@ everything, one section.
 | `pr-review-cron.sh` | every 5 min | fires `archon-review` on open non-draft PRs, once per head |
 | `pipeline-health-cron.sh` | every 30 min | main-CI, factory and host health checks; files issues and ntfys |
 | `story-sync.sh` | 06:30 daily | brings story changes from Annie into the game repos |
+| `google-setup.sh` | hourly (at :40); `--connect-doppler` by the owner | sets up Google Cloud for the projects that declare it |
 | `sweep-audits.sh` | 02:00 daily | runs the codebase audits Lachesis plans |
 | `system-maintenance.sh` | 04:00 Sundays | host upkeep: packages, snaps, journal, disk health |
 | `archon-update.sh` | 03:00 Sundays; every 10 min while deferred | merges and proves the newest upstream Archon release, then swaps onto it |
@@ -505,6 +508,7 @@ everything, one section.
 | `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
+| `lib/google_setup.py` | run by `google-setup.sh` | checks a project's Google declaration, creates what it asks for, lists the owner's steps |
 | `lib/railway-evidence.sh` | sourced by `pipeline-health-cron.sh` | a failed Railway deploy's log and settings, as a local file for the run |
 | `lib/pg-backup.sh` | sourced by `backup-dbs.sh`, `restore-test.sh` | shared backup and restore helpers |
 | `archon-projects.seed` | data | the project list of a host that has none yet; the live one is `~/.config/archon-cron/projects` |
@@ -1058,6 +1062,15 @@ never gets two issues. An annotation whose issue could not be filed (or whose se
 failed) stays open in Annie and is retried next run, with one ntfy. These are bridge
 issues (`annie-annotation`, see the trust model): screened before the factory works them
 
+### `google-setup.sh`
+
+runs `lib/google_setup.py` over every active project in the project list, with the owner's
+`gcloud` login, under a `flock`. `--dry-run` reads everything, prints what it would do and
+changes nothing. `--connect-doppler <repo>` is run by the owner, once per project, from a
+session where the Doppler CLI is logged in: it creates the Doppler project when there is
+none and stores a write token for its `prd` config without printing it; a token that still
+works is kept. See "Google Cloud setup"
+
 ### `sweep-audits.sh`
 
 the codebase audits Lachesis plans (#161): up to `SWEEP_MAX_AUDITS` (default 3) per
@@ -1368,6 +1381,16 @@ The review workflow comes from the shared pack, whose verdict has no such outcom
 through the read-only service token, `secrets.env` as the fallback, nothing exported
 (see "Secrets")
 
+### `lib/google_setup.py`
+
+`parse_declaration` checks a repository's `.archon/google.json`, which is untrusted, and
+refuses it whole on any violation. The rest reads what the Google project has, creates
+what is missing, stores the generated keys in Doppler, and keeps the repository's
+"Google setup: steps for the owner" issue current. Exits 1 when any repository failed or
+was refused; the others still run. In `~/.local/state/archon-cron/google-setup/`,
+`<repo>.json` is the state of the issue and `<repo>.faults` the failures already ntfyed.
+See "Google Cloud setup"
+
 ### `lib/railway-evidence.sh`
 
 `railway_evidence PROJECT SHA [RUN_CREATED RUN_UPDATED]` prints the path of a Markdown
@@ -1473,6 +1496,41 @@ ends every run by telling the owner what is next for `ops-approve.sh` (see "Held
 `lib/owner-paths.sh` (sourced by `held-pr-review.sh`, `ops-pr-review.sh`): the paths a
 change to which takes the access review. `lib/access-review.sh` (sourced by the same two):
 that review.
+
+## Google Cloud setup
+
+A project that needs Google Cloud says so in `.archon/google.json` on its default branch. `google-setup.sh` reads it every hour, does what it can with the owner's `gcloud` login, and files one issue in that repository, `Google setup: steps for the owner` (`human-needed`), with the rest. The issue is edited as steps are finished and closes when none remain, or when the declaration is removed. A project's request goes out on the first tick after it is active in the project list and its declaration is on the default branch.
+
+```json
+{
+  "version": 1,
+  "audience": "personal",
+  "apis": ["health.googleapis.com", "calendar-json.googleapis.com"],
+  "service_accounts": [{"name": "sync", "roles": [], "key": "GOOGLE_SYNC_KEY"}],
+  "api_keys": [{"name": "web", "apis": ["calendar-json.googleapis.com"], "secret": "GOOGLE_WEB_API_KEY"}],
+  "oauth": {
+    "origins": ["https://gut.example.net"],
+    "redirect_uris": ["https://gut.example.net/auth/google/callback"],
+    "scopes": ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"]
+  }
+}
+```
+
+- `version` (1) and `audience` are required. `personal` apps share one Google project and one consent screen; a `public` app gets its own.
+- `apis` and `roles` take only what `ALLOWED_APIS` and `ALLOWED_ROLES` in `lib/google_setup.py` list. To add one, open a PR here; the owner approves it. A role in the shared project reaches every personal app, so only roles that open no data belong there.
+- `name` is a lower-case letter followed by up to 10 lower-case letters and digits, unique in its list.
+- `key` and `secret` are Doppler names: `GOOGLE_` and then 1 to 50 capitals, digits and underscores. Each is used once in the file, and `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are reserved for the OAuth client. The value lands in the Doppler project named after the repository, config `prd`. A service account without `key` gets none.
+- An API key's `apis` names at least one API, each also in the file's own `apis`.
+- `origins` are `https://` and a lower-case host name, or `http://localhost`, with an optional port and no path. `redirect_uris` may add a path of letters, digits and `. _ ~ % / -`, but no query or fragment. `scopes` are `openid`, `email`, `profile` or `https://www.googleapis.com/auth/…`.
+- `oauth` creates nothing: Google has no API for a web OAuth client or an external consent screen, so its values go into the owner's steps, which count as done once `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are in Doppler. A later change to `oauth` is therefore not noticed: ask the owner for it.
+- **A key is fixed once it is made.** The job looks only at whether an API key exists at Google and whether a `key` or `secret` name is in Doppler, not at what either was made from. So a later change to that entry's `name`, to an API key's `apis`, or to `audience` does not replace a value already in Doppler, and nothing says so: the app keeps the credentials it has. The rest of the change is applied: a service account with a new `name` is created beside the old one, and a new `audience` sets up the other Google project. To change a credential, declare an entry with a new `name` and a new Doppler name, and move the app to it. After a change of `audience`, also ask the owner for a new OAuth client.
+- The file is at most 16 KiB of JSON, a list has at most 10 entries, and an unknown or repeated key is a violation. Any violation refuses the whole file: nothing is done, and one ntfy per version of the file names the field and the rule.
+
+**Which Google project.** The job finds projects by label only: `factory-shared=yes` for the shared one, `factory-repo=<repo>` (with `.` as `_`) for an app's own. Anyone can label a project of their own, so it uses only one on which the owner's login itself holds the Owner role, and logs any other it ignores. It creates one when there is no match and stops when there are two. To use an existing project, the owner adds the label: `gcloud alpha projects update <id> --update-labels=factory-repo=<repo>`.
+
+**What it never does.** It deletes nothing, overwrites no Doppler name, and touches no billing. In a project with a billing account it changes nothing at all and lists the work for the owner, so nothing here can cost money without the owner. Removing something from the declaration removes nothing at Google or in Doppler, and nothing reports what is left. Secret values pass only through pipes, never a log, an issue or a command line. Archon runs get neither the login nor the write tokens.
+
+**When something is stuck.** A failure is retried every hour and ntfyed once until the repository succeeds again. A service account key can be read only when it is created, so when an account has a key but Doppler lacks the declared name (the write failed, or `key` was renamed), an owner step asks for the value to be stored under that name. If a write token was revoked, run `--connect-doppler` again.
 
 ## Morning pass
 
