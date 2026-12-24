@@ -59,13 +59,15 @@ LOG_TAG="[db-backup]"
 # has landed recently (see check_db_backup there).
 DB_BACKUP_STATE_DIR="${DB_BACKUP_STATE_DIR:-$HOME/.archon/pipeline-health-state}"
 STATUS_FILE="$DB_BACKUP_STATE_DIR/db-backup-status"
-# Seconds after which an earlier run counts as stuck: just under the 3 hours
-# between two runs in ops/cron/crontab, so the next run already reports it.
-BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-10200}"
 
 # project | URL variable | schema | sanity table — PG_BACKUP_PROJECTS in
 # lib/pg-backup.sh, shared with restore-test.sh.
 PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
+
+# Seconds after which an earlier run counts as stuck: what a run takes when all
+# four database steps of every project (one pg_dump, three psql checks) hit
+# their limits, so a run that is only slow is never called stuck.
+BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-$(( ${#PROJECTS[@]} * (PG_BACKUP_DUMP_TIMEOUT_S + 3 * PG_BACKUP_QUERY_TIMEOUT_S + 4 * PG_BACKUP_KILL_AFTER_S) ))}"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -117,26 +119,20 @@ notify() {
         log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
         return 0
     fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
+    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null --max-time 20 \
         -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
         -d "$msg" 2>/dev/null || true
 }
 
 # report_stuck_runs — log and ntfy the earlier runs of this script that are
 # still going past BACKUP_RUN_LIMIT_S. This run then backs up as usual. The
-# process match is the one safe-reboot waits on (JOBS_RE there).
+# pattern leaves out cron's `/bin/sh -c` wrapper, so one run is one pid.
 report_stuck_runs() {
-    local job_re='^(/usr)?(/bin/)?(ba|da)?sh( -[A-Za-z]+)* [^ ]*ops/cron/backup-dbs\.sh( |$)'
-    local pid age args stuck=""
-    while read -r pid age args; do
-        if [[ "$args" =~ $job_re ]] && [ "$age" -ge "$BACKUP_RUN_LIMIT_S" ]; then
-            stuck+="${stuck:+, }pid $pid ($(( age / 3600 ))h)"
-        fi
-    done < <(ps -ww -eo pid=,etimes=,args=)
-    [ -n "$stuck" ] || return 0
-    log "WARNING: an earlier backup run is still running: $stuck — it holds up the host's reboot until it is ended"
-    notify "DB backup run stuck: $stuck" \
-        "An earlier backup-dbs.sh on $(hostname) is still running: $stuck. The nightly reboot waits for it. Look at it with: ps -ef --forest; then end it and its pg_dump." \
+    local stuck
+    stuck=$(pgrep -d ', ' -f -O "$BACKUP_RUN_LIMIT_S" -- '^bash [^ ]*ops/cron/backup-dbs\.sh( |$)') || return 0
+    log "WARNING: an earlier backup run is still running after ${BACKUP_RUN_LIMIT_S}s: pid $stuck — it holds up the host's reboot until it is ended"
+    notify "DB backup run stuck: pid $stuck" \
+        "An earlier backup-dbs.sh on $(hostname) is still running after ${BACKUP_RUN_LIMIT_S}s: pid $stuck. The nightly reboot waits for it. How to end it: ops/cron/README.md, A backup that hangs." \
         high floppy_disk
 }
 
@@ -196,12 +192,8 @@ backup_project() {
         fail "schema '$schema' not found on the server ($(scrub < "$errfile" | head -1))"; return 1
     fi
 
-    rc=0
-    pg_dump_schema "$schema" 2>"$errfile" | gzip > "$out" || rc=$?
-    if [ "$rc" -eq 124 ]; then
-        fail "pg_dump timed out after ${PG_BACKUP_DUMP_TIMEOUT_S}s"; return 1
-    elif [ "$rc" -ne 0 ]; then
-        fail "pg_dump (v$client_major client, v$server_major server) exited non-zero: $(scrub < "$errfile" | head -2 | tr '\n' ' ')"; return 1
+    if ! pg_dump_schema "$schema" 2>"$errfile" | gzip > "$out"; then
+        fail "pg_dump (v$client_major client, v$server_major server) exited non-zero: $(scrub < "$errfile" | tr '\n' ' ')"; return 1
     fi
     if [ -s "$errfile" ]; then
         log "WARNING: $name pg_dump stderr: $(scrub < "$errfile" | head -3 | tr '\n' ' ')"

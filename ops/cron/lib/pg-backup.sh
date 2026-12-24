@@ -14,6 +14,8 @@
 #   PG_BACKUP_MIN_BYTES  smallest compressed archive accepted as a backup
 #   PG_BACKUP_DUMP_TIMEOUT_S, PG_BACKUP_QUERY_TIMEOUT_S
 #                        seconds one pg_dump / one psql check may take
+#   PG_BACKUP_KILL_AFTER_S
+#                        seconds between the TERM at that limit and the KILL
 #
 # The byte floor only catches the ~20-byte gzip of a dump that produced
 # nothing. Whether a dump is real is decided by its content: a CREATE TABLE,
@@ -25,10 +27,11 @@
 
 # A pg_dump on a connection that stopped answering waited 34 hours and held up
 # the host's reboot (interstellarai.net#585). The largest dump is ~70 MB, so 15
-# minutes is far above a healthy one, and even a run in which every project
-# hits its limits ends before the next 3-hourly run starts.
+# minutes is far above a healthy one. The KILL is needed: on TERM pg_dump first
+# asks the server to cancel, which can hang like the dump did.
 : "${PG_BACKUP_DUMP_TIMEOUT_S:=900}"
 : "${PG_BACKUP_QUERY_TIMEOUT_S:=60}"
+: "${PG_BACKUP_KILL_AFTER_S:=10}"
 
 # Passed as pg_dump's/psql's -d: libpq has no environment variable for the
 # keepalives, and the system default sends the first one after two hours. The
@@ -181,30 +184,19 @@ pg_client_major() {
     pg_major_of "$out"
 }
 
-# pg_limited SECONDS COMMAND... → COMMAND's exit status, or 124 with a line on
-# stderr when SECONDS ran out. The KILL is needed: on TERM pg_dump first asks
-# the server to cancel, which can hang like the dump did. After a KILL timeout
-# exits 137, as it does for a command something else killed, so the clock
-# decides which it was.
-pg_limited() {
-    local limit="$1" start=$SECONDS rc=0
-    shift
-    timeout -k 10 "$limit" "$@" || rc=$?
-    if [ "$rc" -ne 0 ] && [ $(( SECONDS - start )) -ge "$limit" ]; then
-        echo "$1 timed out after ${limit}s" >&2
-        return 124
-    fi
-    return "$rc"
-}
+# Both end at their time limit with a non-zero status; `timeout -v` then says so
+# on stderr, which tells a time limit from any other failure.
 
 # pg_query SQL → the bare result of SQL on the server the PG* env points at.
 pg_query() {
-    pg_limited "$PG_BACKUP_QUERY_TIMEOUT_S" psql -X -Atq -d "$PG_KEEPALIVES" -c "$1"
+    timeout -v -k "$PG_BACKUP_KILL_AFTER_S" "$PG_BACKUP_QUERY_TIMEOUT_S" \
+        psql -X -Atq -d "$PG_KEEPALIVES" -c "$1"
 }
 
-# pg_dump_schema SCHEMA → SCHEMA as SQL on stdout, 124 when it timed out.
+# pg_dump_schema SCHEMA → SCHEMA as SQL on stdout.
 pg_dump_schema() {
-    pg_limited "$PG_BACKUP_DUMP_TIMEOUT_S" pg_dump -d "$PG_KEEPALIVES" --no-owner --no-acl --schema="$1"
+    timeout -v -k "$PG_BACKUP_KILL_AFTER_S" "$PG_BACKUP_DUMP_TIMEOUT_S" \
+        pg_dump -d "$PG_KEEPALIVES" --no-owner --no-acl --schema="$1"
 }
 
 # pg_server_major — major version of the server the PG* env points at.

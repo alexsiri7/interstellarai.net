@@ -37,7 +37,7 @@ setup() {
     # rclone: no gdrive remote → SKIP branch.
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/rclone"
     # curl: record ntfy calls.
-    printf '#!/usr/bin/env bash\ntouch "%s/ntfy-called"\n' "$T" > "$T/bin/curl"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s/ntfy-called"\n' "$T" > "$T/bin/curl"
 
     cat > "$T/bin/pg_dump" <<'STUB'
 #!/usr/bin/env bash
@@ -550,7 +550,7 @@ STUB
     export STUB_DUMP_HANGS=annie PG_BACKUP_DUMP_TIMEOUT_S=1 NTFY_TOPIC=t
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"ERROR: annie backup FAILED — pg_dump timed out after 1s"* ]]
+    [[ "$output" == *"ERROR: annie backup FAILED — "*"timeout: sending signal TERM"*"pg_dump"* ]]
     [[ "$output" == *"OK: reli backed up"* ]]
     [ -z "$(find "$T/backups/annie" -type f)" ]
     grep -q '^last_run_failed=annie$' "$T/state/db-backup-status"
@@ -564,27 +564,33 @@ STUB
         export STUB_PSQL_HANGS
         run "$SCRIPT"
         [ "$status" -eq 1 ]
-        [[ "$output" == *"ERROR: reli backup FAILED"*"psql timed out after 1s"* ]]
+        [[ "$output" == *"ERROR: reli backup FAILED"*"timeout: sending signal TERM"*"psql"* ]]
         [ "$(archives | wc -l)" -eq 0 ]
         grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
     done
 }
 
-@test "an earlier run still going past the limit is reported, and this run backs up as usual (#585)" {
+@test "an earlier run still going past the limit is reported once, and this run backs up as usual (#585)" {
     export NTFY_TOPIC=t
-    # The stuck run, this run, and a process that only mentions the script.
-    cat > "$T/bin/ps" <<'STUB'
-#!/usr/bin/env bash
-echo "    411  123300 bash /srv/ops/cron/backup-dbs.sh"
-echo "    412       2 bash /srv/ops/cron/backup-dbs.sh"
-echo "    413  999999 vim /srv/ops/cron/backup-dbs.sh"
-STUB
-    chmod +x "$T/bin/ps"
+    mkdir -p "$T/ops/cron"
+    printf '#!/usr/bin/env bash\necho $$ > "%s/old.pid"\nsleep 30\n' "$T" > "$T/ops/cron/backup-dbs.sh"
+    chmod +x "$T/ops/cron/backup-dbs.sh"
+    # As cron starts it: the wrapper shell stays, and is not a second run.
+    /bin/sh -c "$T/ops/cron/backup-dbs.sh; true" > /dev/null 2>&1 3>&- &
+    wrapper=$!
+    sleep 2
+    old=$(cat "$T/old.pid")
+
     run "$SCRIPT"
+    [[ ! "$output" =~ still\ running.*[^0-9]$old[^0-9] ]]
+
+    export BACKUP_RUN_LIMIT_S=1
+    run "$SCRIPT"
+    pkill -P "$old"; wait "$wrapper"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"pid 411 (34h)"* ]]
-    [[ "$output" != *"pid 412"* ]]
-    [[ "$output" != *"pid 413"* ]]
+    [[ "$output" =~ still\ running.*[^0-9]$old[^0-9] ]]
+    [[ ! "$output" =~ still\ running.*[^0-9]$wrapper[^0-9] ]]
     [[ "$output" == *"OK: reli backed up"* ]]
-    [ -f "$T/ntfy-called" ]
+    # Sent before any backup: without a limit a silent ntfy.sh would stop them all.
+    grep -q -- '--max-time' "$T/ntfy-called"
 }
