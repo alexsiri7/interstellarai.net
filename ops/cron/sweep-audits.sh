@@ -13,6 +13,14 @@
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
 # loop stops at the first failure, since a failed audit stays due.
 #
+# With --spare (every 30 minutes) it runs at most one audit, and only while a
+# Claude account has fuel to spare: read_fuel shows its use at least
+# SWEEP_SPARE_PERCENT (default 15, about a day's share of the week) of the
+# allowance below the pace for today. A spare sweep starts nothing within
+# SWEEP_SPARE_RETRY_HOURS (default 12) of a failed sweep, so a failing audit is
+# not retried all day. One sweep runs at a time: the nightly one waits up to an
+# hour for a spare one to end, a spare one gives way at once.
+#
 # Five kinds have a workflow (audit_spec). The requirements kind's is the
 # override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
 # which picks its specification itself and ignores the prompt. The security kind's
@@ -39,6 +47,7 @@
 #
 # Crontab:
 #   0 2 * * * <repo>/ops/cron/sweep-audits.sh >> ~/.local/state/archon-cron/logs/sweep-audits.log 2>&1
+#   15,45 * * * * <repo>/ops/cron/sweep-audits.sh --spare >> ~/.local/state/archon-cron/logs/sweep-audits-spare.log 2>&1
 
 set -uo pipefail
 
@@ -53,7 +62,15 @@ source "$SCRIPT_DIR/lib/lachesis.sh"
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 # shellcheck source=lib/throttle.sh
 source "$SCRIPT_DIR/lib/throttle.sh"
-should_tick "sweep-audits" || exit 0
+SPARE=0
+case "${1:-}" in
+  "") ;;
+  --spare) SPARE=1 ;;
+  *) echo "usage: sweep-audits.sh [--spare]" >&2; exit 2 ;;
+esac
+sweep_job=sweep-audits
+[ "$SPARE" = 0 ] || sweep_job=sweep-audits-spare
+should_tick "$sweep_job" || exit 0
 runas_may_launch "sweep-audits" || exit 0
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
@@ -430,7 +447,7 @@ sweep_once() {
   logfile="$LOG_DIR/${repo_name}-${sweep_name}-$(date +%Y%m%d).log"
 
   since_epoch=$(date +%s)
-  if CLAUDECODE=0 archon workflow run "$workflow" "$prompt" > "$logfile" 2>&1; then
+  if CLAUDECODE=0 archon workflow run "$workflow" "$prompt" > "$logfile" 2>&1 9>&-; then
     report_audit ok
     # A run whose findings GitHub would not show neither breaks nor extends a streak.
     [ "$outcome" = failed ] || rm -f "$STREAK_DIR/$(audit_key "$repo" "$kind" "$capability")"
@@ -451,6 +468,49 @@ sweep_once() {
   [ "${outcome:-failed}" != failed ] || return 4
   return 0
 }
+
+# One sweep at a time, nightly or spare. The descriptor is closed for the archon
+# runs below (9>&-), so a process they leave behind cannot keep the lock.
+exec 9>"$STATE_DIR/sweep.flock"
+lock_wait=3600
+[ "$SPARE" = 0 ] || lock_wait=0
+if ! flock -w "$lock_wait" 9; then
+  log "another sweep is still running — nothing started"
+  exit 0
+fi
+
+# spare_fuel — true when a Claude account that may launch now is at least
+# SWEEP_SPARE_PERCENT of the allowance below its pace for today. An unread fuel
+# report is not spare fuel.
+spare_fuel() {
+  local fuel
+  fuel=$(lachesis_call read_fuel '{}') || return 1
+  jq -e --argjson spare "${SWEEP_SPARE_PERCENT:-15}" '
+    any(.accounts[]?; .current == true and .paused == false
+                      and .within_pace == true and .only_reserve_left == false
+                      and (.pace.limit_percent - .used_percent) >= $spare)' <<<"$fuel" >/dev/null 2>&1
+}
+
+# sweep_failed_recently — the last recorded sweep failed less than
+# SWEEP_SPARE_RETRY_HOURS ago.
+sweep_failed_recently() {
+  local last
+  [ "$(sed -n 's/^outcome=//p' "$STATE_DIR/last-sweep" 2>/dev/null)" = failed ] || return 1
+  last=$(sed -n 's/^last_run=//p' "$STATE_DIR/last-sweep")
+  [ $(( $(date +%s) - ${last:-0} )) -lt $(( ${SWEEP_SPARE_RETRY_HOURS:-12} * 3600 )) ]
+}
+
+if [ "$SPARE" = 1 ]; then
+  SWEEP_MAX_AUDITS=1
+  if sweep_failed_recently; then
+    log "spare sweep: the last sweep failed recently — left to the nightly one"
+    exit 0
+  fi
+  if ! spare_fuel; then
+    log "spare sweep: no Claude account has fuel to spare — nothing started"
+    exit 0
+  fi
+fi
 
 # Up to SWEEP_MAX_AUDITS audits per night (default 3), one after another, while the
 # quota gate allows and before SWEEP_DEADLINE_HOURS (default 5) have passed since the

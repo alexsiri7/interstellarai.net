@@ -225,7 +225,7 @@ cron_period() {
         [ "$period" = "$(cron_period "$m" "$h" "$dom" "$mon" "$dow")" ] || { echo "$name: watched at $period"; return 1; }
         n=$((n + 1))
     done < <(grep -E '^[^#@].* >> [^ ]+/logs/[^ ]+\.log ' "$SCRIPT_DIR/crontab")
-    [ "$n" -eq 12 ]
+    [ "$n" -eq 13 ]
 }
 
 @test "each mtime watch reads the log its crontab line writes" {

@@ -480,7 +480,7 @@ everything, one section.
 | `pipeline-health-cron.sh` | every 30 min | main-CI, factory and host health checks; files issues and ntfys |
 | `story-sync.sh` | 06:30 daily | brings story changes from Annie into the game repos |
 | `google-setup.sh` | hourly (at :40); `--connect-doppler` by the owner | sets up Google Cloud for the projects that declare it |
-| `sweep-audits.sh` | 02:00 daily | runs the codebase audits Lachesis plans |
+| `sweep-audits.sh` | 02:00 daily; `--spare` every 30 min | runs the codebase audits Lachesis plans, more of them while Claude fuel would go unused |
 | `system-maintenance.sh` | 04:00 Sundays | host upkeep: packages, snaps, journal, disk health |
 | `archon-update.sh` | 03:00 Sundays; every 10 min while deferred | merges and proves the newest upstream Archon release, then swaps onto it |
 | `backup-dbs.sh` | every 3h (at :17) | verified Supabase dumps, kept locally and age-encrypted on Google Drive |
@@ -1036,7 +1036,11 @@ works is kept. See "Google Cloud setup"
 
 the codebase audits Lachesis plans (#161): up to `SWEEP_MAX_AUDITS` (default 3) per
 night, one after another, re-checking the quota gate between them and starting none
-after `SWEEP_DEADLINE_HOURS` (default 5); the first failure ends the night. It asks
+after `SWEEP_DEADLINE_HOURS` (default 5); the first failure ends the night. In between,
+`--spare` runs at most one audit per tick, and only while Lachesis `read_fuel` shows a
+Claude account at least `SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace
+for today; it starts nothing for `SWEEP_SPARE_RETRY_HOURS` (default 12) after a failed
+sweep. A `flock` on `~/.archon/sweep-state/sweep.flock` keeps the two from overlapping. It asks
 Lachesis `next_issue` for its `audit` offer (repo, kind, capability, model, already
 within Lachesis's pace and budget) and runs nothing when none is offered. The kinds
 `architecture` / `security` / `tests` / `requirements` / `clean-code` run

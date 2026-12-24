@@ -75,6 +75,7 @@ echo "\$1 \$2" >> "\$HOME/lachesis-calls"
 case "\$1" in
   next_issue) cat "$TEST_TMP/next.json" ;;
   read_audit_history) cat "$TEST_TMP/history.json" ;;
+  read_fuel) cat "$TEST_TMP/fuel.json" ;;
   *) echo '{}' ;;
 esac
 EOF
@@ -828,4 +829,66 @@ EOF
     # filmduel's older due security audit is unlisted too, so reli's tests audit runs
     grep -q ' workflow run archon-test-audit ' "$HOME/archon-calls"
     [ "$(summary repo)" = reli ]
+}
+
+# fuel <used> <limit> [extra-json] — read_fuel's one account.
+fuel() {
+    local extra="${3:-}"
+    jq -nc --argjson u "$1" --argjson l "$2" --argjson x "${extra:-null}" \
+        '{accounts: [{current: true, paused: false, within_pace: true, only_reserve_left: false,
+                      used_percent: $u, pace: {limit_percent: $l}} + ($x // {})]}' > "$TEST_TMP/fuel.json"
+}
+
+@test "--spare runs one audit while an account is well behind its pace" {
+    export SWEEP_MAX_AUDITS=3
+    fuel 64 100
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 1 ]
+}
+
+@test "--spare starts nothing near the pace, on a paused account, or when fuel is unread" {
+    fuel 40 50
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/archon-calls" ]
+    fuel 10 90 '{"paused": true}'
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/archon-calls" ]
+    fuel 10 90
+    LACHESIS_FAIL=read_fuel run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    grep -q 'no Claude account has fuel to spare' <<<"$output"
+    [ ! -e "$HOME/archon-calls" ]
+}
+
+@test "--spare does not retry after a recent failure; an old one no longer holds it" {
+    fuel 10 90
+    mkdir -p "$HOME/.archon/sweep-state"
+    printf 'last_run=%s\noutcome=failed\n' "$(date +%s)" > "$HOME/.archon/sweep-state/last-sweep"
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/archon-calls" ]
+    printf 'last_run=%s\noutcome=failed\n' "$(( $(date +%s) - 50000 ))" > "$HOME/.archon/sweep-state/last-sweep"
+    run "$SCRIPT" --spare
+    [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 1 ]
+}
+
+@test "--spare gives way to a sweep that is still running" {
+    fuel 10 90
+    mkdir -p "$HOME/.archon/sweep-state"
+    exec 8>"$HOME/.archon/sweep-state/sweep.flock"
+    flock 8
+    run "$SCRIPT" --spare
+    exec 8>&-
+    [ "$status" -eq 0 ]
+    grep -q 'another sweep is still running' <<<"$output"
+    [ ! -e "$HOME/archon-calls" ]
+}
+
+@test "an unknown argument is refused" {
+    run "$SCRIPT" --sparse
+    [ "$status" -eq 2 ]
+    [ ! -e "$HOME/archon-calls" ]
 }
