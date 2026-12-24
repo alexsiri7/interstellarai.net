@@ -33,6 +33,13 @@ LACHESIS_PICKUP_FLAG="${LACHESIS_PICKUP_FLAG:-$HOME/.config/archon-cron/lachesis
 LACHESIS_ROUTE_FLAG="${LACHESIS_ROUTE_FLAG:-$HOME/.config/archon-cron/lachesis-route}"
 LACHESIS_STATE_DIR="${LACHESIS_STATE_DIR:-$HOME/.local/state/archon-cron/lachesis}"
 
+# jq: account_usable — a read_fuel account that may take ordinary work now:
+# current, not paused, within its pace and not down to its reserve. Shared by
+# issue-pickup's second runs and the spare audit sweep.
+# shellcheck disable=SC2034  # read by the sourcing scripts
+LACHESIS_ACCOUNT_USABLE_JQ='def account_usable: .current == true and .paused == false
+  and .within_pace == true and .only_reserve_left == false;'
+
 # lachesis_flag_on <file> <VAR> — true when <file>'s last VAR= line says on.
 # Under bats the host's files are ignored unless the test sets LACHESIS_FLAG_TEST.
 lachesis_flag_on() {

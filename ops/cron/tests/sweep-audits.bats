@@ -856,23 +856,59 @@ fuel() {
     run "$SCRIPT" --spare
     [ "$status" -eq 0 ]
     [ ! -e "$HOME/archon-calls" ]
+    fuel 10 90 '{"current": false}'
+    run "$SCRIPT" --spare
+    grep -q 'no Claude account has fuel to spare' <<<"$output"
+    [ ! -e "$HOME/archon-calls" ]
     fuel 10 90
     LACHESIS_FAIL=read_fuel run "$SCRIPT" --spare
     [ "$status" -eq 0 ]
-    grep -q 'no Claude account has fuel to spare' <<<"$output"
+    grep -q 'could not be read' <<<"$output"
     [ ! -e "$HOME/archon-calls" ]
 }
 
-@test "--spare does not retry after a recent failure; an old one no longer holds it" {
+launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; }
+
+@test "--spare runs again after a success, even with a process left behind by the last run" {
     fuel 10 90
-    mkdir -p "$HOME/.archon/sweep-state"
-    printf 'last_run=%s\noutcome=failed\n' "$(date +%s)" > "$HOME/.archon/sweep-state/last-sweep"
+    printf '#!/usr/bin/env bash\necho "$CLAUDE_CONFIG_DIR $*" >> "$HOME/archon-calls"\nsleep 4 >/dev/null 2>&1 3>&- &\n' > "$HOME/.local/bin/archon"
     run "$SCRIPT" --spare
+    run "$SCRIPT" --spare
+    [ "$(launches)" -eq 2 ]
+}
+
+@test "--spare does not rerun an audit that stays due: failed, unread or unreported" {
+    fuel 10 90
+    local case
+    for case in GH_FAIL=1 LACHESIS_FAIL=report_audit_run broken; do
+        rm -f "$HOME/archon-calls" "$HOME/.archon/sweep-state/spare-held"
+        if [ "$case" = broken ]; then
+            printf '#!/usr/bin/env bash\necho "$CLAUDE_CONFIG_DIR $*" >> "$HOME/archon-calls"\nexit 1\n' > "$HOME/.local/bin/archon"
+            case=UNUSED=1
+        fi
+        run env "$case" "$SCRIPT" --spare
+        run "$SCRIPT" --spare
+        [ "$(launches)" -eq 1 ] || { echo "$case: $(launches)"; return 1; }
+        touch -d '13 hours ago' "$HOME/.archon/sweep-state/spare-held"
+        run "$SCRIPT" --spare
+        [ "$(launches)" -eq 2 ]
+    done
+}
+
+@test "the nightly sweep waits for a running one, and reads its gates after the wait" {
+    mkdir -p "$HOME/.archon/sweep-state" "$HOME/.config/archon-cron"
+    flock "$HOME/.archon/sweep-state/sweep.flock" sleep 2 3>&- &
+    sleep 0.5
+    run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ ! -e "$HOME/archon-calls" ]
-    printf 'last_run=%s\noutcome=failed\n' "$(( $(date +%s) - 50000 ))" > "$HOME/.archon/sweep-state/last-sweep"
-    run "$SCRIPT" --spare
-    [ "$(grep -c ' workflow run ' "$HOME/archon-calls")" -eq 1 ]
+    [ "$(launches)" -eq 1 ]
+
+    flock "$HOME/.archon/sweep-state/sweep.flock" \
+        bash -c 'sleep 2; echo ARCHON_RUN_AS=drain > "$HOME/.config/archon-cron/run-as"' 3>&- &
+    sleep 0.5
+    run env -u BATS_TEST_FILENAME -u ARCHON_RUN_AS -u ARCHON_RUN_AS_FILE "$SCRIPT"
+    grep -q 'ARCHON_RUN_AS=drain' <<<"$output"
+    [ "$(launches)" -eq 1 ]
 }
 
 @test "--spare gives way to a sweep that is still running" {

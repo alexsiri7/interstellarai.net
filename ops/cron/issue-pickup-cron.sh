@@ -941,9 +941,8 @@ ship_extra_ok() {
     EXTRA_WHY="$total runs on the host"; return 1
   fi
   if [ -z "$EXTRA_FUEL" ]; then
-    if lachesis_call read_fuel '{}' 2>/dev/null | jq -e '
-        any(.accounts[]?; .current == true and .paused == false
-                          and .within_pace == true and .only_reserve_left == false)' >/dev/null 2>&1; then
+    if lachesis_call read_fuel '{}' 2>/dev/null | jq -e \
+        "$LACHESIS_ACCOUNT_USABLE_JQ"'any(.accounts[]?; account_usable)' >/dev/null 2>&1; then
       EXTRA_FUEL=ok
     else
       EXTRA_FUEL="no Claude account has usage left for today, or it could not be read"

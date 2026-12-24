@@ -31,7 +31,7 @@ Keys in `factory/prd` (see individual scripts for which ones each uses):
 - `ANNIE_DB_URL`, `RELI_DB_URL`, `FILMDUEL_DB_URL`, `KINDRED_DB_URL`, `LACHESIS_DB_URL`, `MUSENMINGLE_DB_URL`, `KITH_DB_URL` — Supabase connection strings used by `backup-dbs.sh` (`KINDRED_DB_URL` serves two entries: `kindred` and `kindred-auth`). Missing entries cause that DB to be skipped (not a hard failure). The URL is parsed into the libpq `PG*` environment (`lib/pg-backup.sh`) so it never appears on a command line.
 - `BACKUP_AGE_IDENTITY` — the age identity (private key) the DB backups are encrypted to: `backup-dbs.sh` derives the public recipient from it and `restore-test.sh` decrypts with it. It exists only in Doppler — never on Google Drive, in a repository or on disk. See "Encrypted backups (age)".
 - `MUSENMINGLE_DB_URL` — read-only use by `musenmingle-digest.sh` (the `events` schema of Muse & Mingle, formerly Thaleia). Falls back to `THALEIA_DB_URL` (in `secrets.env` only) while that file still carries only the old name.
-- `LACHESIS_FACTORY_TOKEN` — a Lachesis factory token (`create_factory_token`), used by `lachesis-report.sh` to report fuel and run usage to Lachesis, by `sweep-audits.sh` (every night, to ask for and report audits), and by `lib/lachesis.sh` (only that line is read) when Lachesis pickup is on. Without it nothing is reported. The plan-usage plugin never writes fuel in headless sessions, so `lachesis-report.sh` refreshes an account's `plan-usage.json` older than 25 minutes itself with `archon-as-archon [--account main] fuel-probe` (one 1-token haiku request, #165). That verb exists only once `archon-ops-promote` and `archon-user-install` have run (ops-self-update does both itself after an `ops/host` change, #182); main is probed only while the owner's `ARCHON_MAIN_ACCOUNT=on` (see `lib/main-account.sh`) and also needs its credential (`--set-claude-token --account main`).
+- `LACHESIS_FACTORY_TOKEN` — a Lachesis factory token (`create_factory_token`), used by `lachesis-report.sh` to report fuel and run usage to Lachesis, by `sweep-audits.sh` (to read fuel, and to ask for and report audits), and by `lib/lachesis.sh` (only that line is read) when Lachesis pickup is on. Without it nothing is reported. The plan-usage plugin never writes fuel in headless sessions, so `lachesis-report.sh` refreshes an account's `plan-usage.json` older than 25 minutes itself with `archon-as-archon [--account main] fuel-probe` (one 1-token haiku request, #165). That verb exists only once `archon-ops-promote` and `archon-user-install` have run (ops-self-update does both itself after an `ops/host` change, #182); main is probed only while the owner's `ARCHON_MAIN_ACCOUNT=on` (see `lib/main-account.sh`) and also needs its credential (`--set-claude-token --account main`).
 - `ANNIE_R2_ACCOUNT_ID`, `ANNIE_R2_ACCESS_KEY_ID`, `ANNIE_R2_SECRET_ACCESS_KEY` — the Cloudflare account id and an R2 API token with Object Read only on Annie's private `annie-location-images` bucket, used by `story-sync.sh` only to GET location images (SigV4 through R2's S3 API). They are passed to `lib/annie_export.py` alone, never to the archon run. Needed only when an image is not cached yet; without them such an export fails with an ntfy.
 - `ANNIE_MARK_SENT_TOKEN` — an Annie personal API token with the `mark-sent` scope (Settings → API tokens), which reaches only `POST /api/projects/<id>/snapshot-annotations/sent`. `story-sync.sh` uses it to mark the snapshot annotations it handed over `sent`; without it a project with open annotations fails with an ntfy after its sync.
 - `ANNIE_GAME_EXPORT_TOKEN` — an Annie personal API token with the `game-export` scope, which reaches only `GET /api/projects/<id>/game/export`. `story-sync.sh` uses it in bundle mode to fetch a game's bundle. Stored by `ops/cron/story-sync-token-setup`, which checks it against Annie first. Without it a bundle-mode project fails with an ntfy.
@@ -1039,8 +1039,11 @@ night, one after another, re-checking the quota gate between them and starting n
 after `SWEEP_DEADLINE_HOURS` (default 5); the first failure ends the night. In between,
 `--spare` runs at most one audit per tick, and only while Lachesis `read_fuel` shows a
 Claude account at least `SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace
-for today; it starts nothing for `SWEEP_SPARE_RETRY_HOURS` (default 12) after a failed
-sweep. A `flock` on `~/.archon/sweep-state/sweep.flock` keeps the two from overlapping. It asks
+for today; it starts nothing for `SWEEP_SPARE_RETRY_HOURS` (default 12) after a sweep that
+failed or left its audit due (`~/.archon/sweep-state/spare-held`). A `flock` on
+`~/.archon/sweep-state/sweep.flock` keeps sweeps from overlapping: a spare one gives way at
+once, the nightly one waits up to an hour and then skips that night, which only its log
+says. It asks
 Lachesis `next_issue` for its `audit` offer (repo, kind, capability, model, already
 within Lachesis's pace and budget) and runs nothing when none is offered. The kinds
 `architecture` / `security` / `tests` / `requirements` / `clean-code` run
@@ -1085,7 +1088,7 @@ not held), then the sweep passes over it like a kind with no workflow until
 cause is fixed. Before the workflow it probes a Claude account (`CLAUDE_ACCOUNTS`,
 alternating by day; default `~/.claude:~/.claude-secondary`) with a real request and
 falls back through the others; only when every account fails is the sweep skipped. Each
-sweep with an audit to run (or with Lachesis unreadable) records `outcome=ok|failed`,
+sweep with an audit to run (or whose `next_issue` read fails) records `outcome=ok|failed`,
 `reason=auth|workflow|no-clone|lachesis` (`lachesis`: unreachable, or an answer that
 does not parse or names a repo that is not one `owner/name` or a capability that is not
 one `specs/` directory name) and the account used in `~/.archon/sweep-state/last-sweep`, which
