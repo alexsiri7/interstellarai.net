@@ -66,12 +66,14 @@ ci_status() {
     local repo="$1"
     local result
     # Exclude scheduled monitoring/health workflows (uptime, health, disk, resource, backup checks).
-    # Only count push/pull_request-triggered runs as real CI.
+    # Exclude the jobs GitHub runs itself for Dependabot, version updates and
+    # dependency-graph updates: they are not the project's CI (#586).
     # A rerun leaves the earlier run of the same check (often cancelled) on
     # HEAD, so only the newest run of each check name counts (#294).
-    result=$(gh api "repos/$(project_repo "$repo")/commits/HEAD/check-runs" \
+    result=$(gh api "repos/$(project_repo "$repo")/commits/HEAD/check-runs?per_page=100" \
         --jq '[.check_runs[] | select(.status=="completed")
-              | select(.name | test("health|uptime|monitor|disk|backup|resource"; "i") | not)]
+              | select(.name | test("health|uptime|monitor|disk|backup|resource"; "i") | not)
+              | select(.name | test("^(Dependabot|update-.+-graph)$") | not)]
               | group_by(.name) | map(max_by(.id))
               | if length==0 then "none"
                 elif (map(select(.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | length) > 0 then "fail"

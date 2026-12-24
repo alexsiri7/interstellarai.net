@@ -259,14 +259,16 @@ EOF
 }
 
 # ci_status reads `gh api .../check-runs --jq <filter>`; this stand-in applies
-# the filter to $CHECK_RUNS_JSON the way gh would.
+# the filter to $CHECK_RUNS_JSON the way gh would. Like GitHub, it returns one
+# page: 30 check runs unless the endpoint asks for more with per_page.
 gh() {
-    local filter=""
+    local filter="" page_size=30
+    [[ "$*" =~ [?\&]per_page=([0-9]+) ]] && page_size="${BASH_REMATCH[1]}"
     while [ $# -gt 0 ]; do
         [ "$1" = --jq ] && { filter="$2"; break; }
         shift
     done
-    jq -r "$filter" <<<"$CHECK_RUNS_JSON"
+    jq --argjson n "$page_size" '.check_runs |= .[:$n]' <<<"$CHECK_RUNS_JSON" | jq -r "$filter"
 }
 
 @test "ci_status ignores a cancelled run superseded by a successful rerun of the same check" {
@@ -292,6 +294,32 @@ gh() {
         {"id":1,"name":"unsafe-change-recheck","status":"completed","conclusion":"cancelled"},
         {"id":2,"name":"test","status":"completed","conclusion":"success"}]}'
     run ci_status catscape-watchface
+    [ "$output" = fail ]
+}
+
+@test "ci_status ignores failed Dependabot jobs, but not a project check named after it" {
+    CHECK_RUNS_JSON='{"check_runs":[
+        {"id":1,"name":"backend","status":"completed","conclusion":"success"},
+        {"id":2,"name":"Dependabot","status":"completed","conclusion":"failure"},
+        {"id":3,"name":"update-pip-graph","status":"completed","conclusion":"failure"}]}'
+    run ci_status filmduel
+    [ "$output" = pass ]
+
+    local name
+    for name in "Dependabot config" "Validate Dependabot" update-pip-graph-docs check-update-pip-graph; do
+        CHECK_RUNS_JSON='{"check_runs":[
+            {"id":1,"name":"backend","status":"completed","conclusion":"success"},
+            {"id":2,"name":"'"$name"'","status":"completed","conclusion":"failure"}]}'
+        run ci_status filmduel
+        [ "$output" = fail ]
+    done
+}
+
+@test "ci_status reads fail when the failed check comes after the first 30 check runs" {
+    CHECK_RUNS_JSON=$(jq -n '{check_runs: (
+        [range(100; 60; -1) | {id: ., name: "backend", status: "completed", conclusion: "success"}]
+        + [{id: 1, name: "frontend", status: "completed", conclusion: "failure"}])}')
+    run ci_status filmduel
     [ "$output" = fail ]
 }
 
