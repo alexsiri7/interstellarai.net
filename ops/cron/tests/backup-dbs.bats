@@ -44,7 +44,8 @@ setup() {
 if [ "${1:-}" = "--version" ]; then echo "pg_dump (PostgreSQL) ${STUB_PG_DUMP_VERSION:-17.6}"; exit 0; fi
 printf '%s ' "$@" >> "$STUB_ARGV"; echo >> "$STUB_ARGV"
 env | grep '^PG' > "$STUB_ENV"
-case " $* " in *" --schema=${STUB_DUMP_HANGS:-none} "*) echo "CREATE TABLE partial ("; exec sleep 60 ;; esac
+case " $* " in *" --schema=${STUB_DUMP_HANGS:-none} "*)
+    printf 'pg_dump: warning: %s\n' one two three >&2; echo "CREATE TABLE partial ("; exec sleep 60 ;; esac
 if [ -n "${STUB_DUMP_DIR:-}" ]; then        # one dump file per --schema
     for a in "$@"; do case "$a" in --schema=*) cat "$STUB_DUMP_DIR/${a#--schema=}.sql" ;; esac; done
 elif [ -n "${STUB_DUMP_FILE:-}" ]; then cat "$STUB_DUMP_FILE"; fi
@@ -575,9 +576,12 @@ STUB
     mkdir -p "$T/ops/cron"
     printf '#!/usr/bin/env bash\necho $$ > "%s/old.pid"\nsleep 30\n' "$T" > "$T/ops/cron/backup-dbs.sh"
     chmod +x "$T/ops/cron/backup-dbs.sh"
-    # As cron starts it: the wrapper shell stays, and is not a second run.
-    /bin/sh -c "$T/ops/cron/backup-dbs.sh; true" > /dev/null 2>&1 3>&- &
+    # The command line cron gives it: the wrapper shell stays, and is not a second run.
+    /bin/sh -c "$T/ops/cron/backup-dbs.sh >> $T/old.log 2>&1" 3>&- &
     wrapper=$!
+    # Only names the script.
+    tail -f --pid="$wrapper" "$T/ops/cron/backup-dbs.sh" > /dev/null 2>&1 3>&- &
+    bystander=$!
     sleep 2
     old=$(cat "$T/old.pid")
 
@@ -586,10 +590,11 @@ STUB
 
     export BACKUP_RUN_LIMIT_S=1
     run "$SCRIPT"
-    pkill -P "$old"; wait "$wrapper"
+    pkill -P "$old"; wait "$wrapper" || true
     [ "$status" -eq 0 ]
     [[ "$output" =~ still\ running.*[^0-9]$old[^0-9] ]]
     [[ ! "$output" =~ still\ running.*[^0-9]$wrapper[^0-9] ]]
+    [[ ! "$output" =~ still\ running.*[^0-9]$bystander[^0-9] ]]
     [[ "$output" == *"OK: reli backed up"* ]]
     # Sent before any backup: without a limit a silent ntfy.sh would stop them all.
     grep -q -- '--max-time' "$T/ntfy-called"

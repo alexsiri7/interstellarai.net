@@ -64,10 +64,9 @@ STATUS_FILE="$DB_BACKUP_STATE_DIR/db-backup-status"
 # lib/pg-backup.sh, shared with restore-test.sh.
 PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
 
-# Seconds after which an earlier run counts as stuck: what a run takes when all
-# four database steps of every project (one pg_dump, three psql checks) hit
-# their limits, so a run that is only slow is never called stuck.
-BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-$(( ${#PROJECTS[@]} * (PG_BACKUP_DUMP_TIMEOUT_S + 3 * PG_BACKUP_QUERY_TIMEOUT_S + 4 * PG_BACKUP_KILL_AFTER_S) ))}"
+# Seconds after which an earlier run counts as stuck: just under the 3 hours
+# between two runs in ops/cron/crontab, so the next run already reports it.
+BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-10200}"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -126,7 +125,7 @@ notify() {
 
 # report_stuck_runs — log and ntfy the earlier runs of this script that are
 # still going past BACKUP_RUN_LIMIT_S. This run then backs up as usual. The
-# pattern leaves out cron's `/bin/sh -c` wrapper, so one run is one pid.
+# pattern leaves out cron's `/bin/sh -c` wrapper, which is part of the same run.
 report_stuck_runs() {
     local stuck
     stuck=$(pgrep -d ', ' -f -O "$BACKUP_RUN_LIMIT_S" -- '^bash [^ ]*ops/cron/backup-dbs\.sh( |$)') || return 0
