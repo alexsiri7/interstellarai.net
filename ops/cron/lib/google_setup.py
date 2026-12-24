@@ -64,6 +64,8 @@ MAX_BYTES = 16 * 1024
 MAX_ITEMS = 10
 
 _REPO = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
+# The names onboard-projects.sh lists: wider than _REPO, and safe in a file name.
+_LISTED = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _GH_REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _NAME = re.compile(r"[a-z][a-z0-9]{0,10}")
 _SECRET = re.compile(r"GOOGLE_[A-Z0-9_]{1,50}")
@@ -1004,6 +1006,24 @@ def process(repo: str, gh_repo: str, dry_run: bool) -> bool:
     return False
 
 
+def refuse(repo: str, dry_run: bool) -> None:
+    """Say which listed project is not set up because of its name."""
+    if not _LISTED.fullmatch(repo):
+        log("skipped a repository whose name has unsupported characters")
+        return
+    if _REPO.fullmatch(repo):
+        fault = "not set up: its GitHub repository name has unsupported characters"
+    else:
+        fault = (
+            "not set up: a project name may have only lower-case letters, digits, "
+            "'.' and '-', and at most 63 characters"
+        )
+    if dry_run:
+        log(f"{repo}: {fault}")
+    else:
+        report_fault(repo, fault)
+
+
 def main(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
     pairs = [arg for arg in argv if arg != "--dry-run"]
@@ -1011,7 +1031,7 @@ def main(argv: list[str]) -> int:
     for pair in pairs:
         repo, _, gh_repo = pair.partition("=")
         if not _REPO.fullmatch(repo) or not _GH_REPO.fullmatch(gh_repo):
-            log("skipped a repository whose name has unsupported characters")
+            refuse(repo, dry_run)
             failed += 1
         elif not process(repo, gh_repo, dry_run):
             failed += 1

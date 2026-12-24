@@ -525,6 +525,44 @@ def test_one_repository_failing_does_not_stop_the_next(world: World) -> None:
 # ---------------------------------------------------------------- telling the owner
 
 
+@pytest.mark.parametrize("name", ["My_App", "my_app", "Gut", "a" * 64])
+def test_a_listed_name_that_cannot_be_set_up_is_told_once_by_name(
+    world: World, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    pair = f"{name}=alexsiri7/{name}"
+    assert gs.main([pair]) == 1
+    assert gs.main([pair]) == 1
+    assert [title for title, _, _ in world.alerts] == [f"Google setup failed: {name}"]
+    assert f"{name}: not set up" in capsys.readouterr().out
+    assert world.data["calls"] == []
+
+
+def test_an_unsupported_github_name_is_told_by_project_name(world: World) -> None:
+    assert gs.main(["gut-tracker=alexsiri7/gut tracker"]) == 1
+    [(title, message, _)] = world.alerts
+    assert title == "Google setup failed: gut-tracker"
+    assert "GitHub repository name" in message
+
+
+def test_a_dry_run_names_a_refused_project_and_alerts_nobody(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert gs.main(["--dry-run", "My_App=alexsiri7/My_App"]) == 1
+    assert "My_App: not set up" in capsys.readouterr().out
+    assert world.alerts == []
+    assert not gs.faults_file("My_App").exists()
+
+
+def test_a_name_unsafe_in_a_path_is_not_used_or_repeated(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert gs.main(["../escape=alexsiri7/escape"]) == 1
+    out = capsys.readouterr().out
+    assert "skipped a repository" in out and "escape" not in out
+    assert world.alerts == []
+    assert not gs.faults_file("../escape").exists()
+
+
 def test_an_undelivered_alert_is_sent_again(world: World) -> None:
     world.save(fail=["projects list"])
     world.ntfy_works = False

@@ -1501,6 +1501,8 @@ that review.
 
 A project that needs Google Cloud says so in `.archon/google.json` on its default branch. `google-setup.sh` reads it every hour, does what it can with the owner's `gcloud` login, and files one issue in that repository, `Google setup: steps for the owner` (`human-needed`), with the rest. The issue is edited as steps are finished and closes when none remain, or when the declaration is removed. A project's request goes out on the first tick after it is active in the project list and its declaration is on the default branch.
 
+Only a project whose name has lower-case letters, digits, `.` and `-`, starts with a letter or digit and is at most 63 characters is set up. The project list takes more names (capitals, `_`, up to 100 characters). Such a project runs in the factory, but gets no Google setup even with a declaration: each run counts it as failed, and one ntfy names it.
+
 ```json
 {
   "version": 1,
