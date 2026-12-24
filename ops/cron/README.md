@@ -1037,9 +1037,10 @@ works is kept. See "Google Cloud setup"
 the codebase audits Lachesis plans (#161): up to `SWEEP_MAX_AUDITS` (default 3) per
 night, one after another, re-checking the quota gate between them and starting none
 after `SWEEP_DEADLINE_HOURS` (default 5); the first failure ends the night. In between,
-`--spare` runs at most one audit per tick, and only while Lachesis `read_fuel` shows a
-Claude account at least `SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace
-for today; it starts nothing for `SWEEP_SPARE_RETRY_HOURS` (default 12) after a sweep that
+`--spare` runs at most one audit per tick, and only while Lachesis `read_fuel` shows the
+Claude account the audit would run on (the one `route_run` names) at least
+`SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace for today; it starts nothing for
+`SWEEP_SPARE_RETRY_HOURS` (default 12) after a sweep that
 failed or left its audit due (`~/.archon/sweep-state/spare-held`). A `flock` on
 `~/.archon/sweep-state/sweep.flock` keeps sweeps from overlapping: a spare one gives way at
 once, the nightly one waits up to an hour and then skips that night, which only its log
@@ -1086,8 +1087,10 @@ ntfy (another one when the hold file or the streak file cannot be written, and i
 not held), then the sweep passes over it like a kind with no workflow until
 `~/.archon/sweep-state/held/<owner>_<repo>-<kind>[-<capability>]` is removed once the
 cause is fixed. Before the workflow it probes a Claude account (`CLAUDE_ACCOUNTS`,
-alternating by day; default `~/.claude:~/.claude-secondary`) with a real request and
-falls back through the others; only when every account fails is the sweep skipped. Each
+alternating by day; default `~/.claude:~/.claude-secondary`; under
+`ARCHON_RUN_AS=archon` only the factory's own credential, and the archon shim then
+launches on the account `route_run` names) with a real request and falls back through
+the others; only when every account fails is the sweep skipped. Each
 sweep with an audit to run (or whose `next_issue` read fails) records `outcome=ok|failed`,
 `reason=auth|workflow|no-clone|lachesis` (`lachesis`: unreachable, or an answer that
 does not parse or names a repo that is not one `owner/name` or a capability that is not

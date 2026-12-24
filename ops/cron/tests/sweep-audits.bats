@@ -76,6 +76,7 @@ case "\$1" in
   next_issue) cat "$TEST_TMP/next.json" ;;
   read_audit_history) cat "$TEST_TMP/history.json" ;;
   read_fuel) cat "$TEST_TMP/fuel.json" ;;
+  route_run) cat "$TEST_TMP/route.json" ;;
   *) echo '{}' ;;
 esac
 EOF
@@ -831,11 +832,11 @@ EOF
     [ "$(summary repo)" = reli ]
 }
 
-# fuel <used> <limit> [extra-json] — read_fuel's one account.
+# fuel <used> <limit> [extra-json] — read_fuel's one account, factory.
 fuel() {
     local extra="${3:-}"
     jq -nc --argjson u "$1" --argjson l "$2" --argjson x "${extra:-null}" \
-        '{accounts: [{current: true, paused: false, within_pace: true, only_reserve_left: false,
+        '{accounts: [{name: "factory", current: true, paused: false, within_pace: true, only_reserve_left: false,
                       used_percent: $u, pace: {limit_percent: $l}} + ($x // {})]}' > "$TEST_TMP/fuel.json"
 }
 
@@ -858,13 +859,32 @@ fuel() {
     [ ! -e "$HOME/archon-calls" ]
     fuel 10 90 '{"current": false}'
     run "$SCRIPT" --spare
-    grep -q 'no Claude account has fuel to spare' <<<"$output"
+    grep -q 'the factory account has no fuel to spare' <<<"$output"
     [ ! -e "$HOME/archon-calls" ]
     fuel 10 90
     LACHESIS_FAIL=read_fuel run "$SCRIPT" --spare
     [ "$status" -eq 0 ]
     grep -q 'could not be read' <<<"$output"
     [ ! -e "$HOME/archon-calls" ]
+}
+
+@test "--spare judges the account Lachesis routes audits to, not another with fuel left" {
+    export LACHESIS_FLAG_TEST=1 LACHESIS_ROUTE_FLAG="$TEST_TMP/route"
+    export MAIN_ACCOUNT_FLAG_TEST=1 MAIN_ACCOUNT_FLAG="$TEST_TMP/main"
+    echo LACHESIS_ROUTE=on > "$LACHESIS_ROUTE_FLAG"
+    echo ARCHON_MAIN_ACCOUNT=on > "$MAIN_ACCOUNT_FLAG"
+    fuel 10 90
+    jq '.accounts += [.accounts[0] | .name = "main" | .used_percent = 85]' "$TEST_TMP/fuel.json" > "$TEST_TMP/two.json"
+    mv "$TEST_TMP/two.json" "$TEST_TMP/fuel.json"
+    echo '{"model":"claude","via":"allowance","account":"main","reason":"r"}' > "$TEST_TMP/route.json"
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    grep -q 'the main account has no fuel to spare' <<<"$output"
+    [ ! -e "$HOME/archon-calls" ]
+    grep -q '^route_run .*"audit"' "$HOME/lachesis-calls"
+    echo '{"model":"claude","via":"allowance","account":"factory","reason":"r"}' > "$TEST_TMP/route.json"
+    run "$SCRIPT" --spare
+    [ "$(launches)" -eq 1 ]
 }
 
 launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; }

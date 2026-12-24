@@ -13,13 +13,15 @@
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
 # loop stops at the first failure, since a failed audit stays due.
 #
-# With --spare (every 30 minutes) it runs at most one audit, and only while a
-# Claude account has fuel to spare: read_fuel shows its use at least
+# With --spare (every 30 minutes) it runs at most one audit, and only while
+# the Claude account the audit would run on (Lachesis route_run's,
+# lib/quota-pause.sh) has fuel to spare: read_fuel shows its use at least
 # SWEEP_SPARE_PERCENT (default 15, about a day's share of the week) of the
 # allowance below the pace for today. A spare sweep starts nothing within
-# SWEEP_SPARE_RETRY_HOURS (default 12) of a sweep that failed or left its audit
-# due, so one audit is not run all day. One sweep runs at a time: a spare one
-# gives way at once, the nightly one waits up to an hour, then skips the night.
+# SWEEP_SPARE_RETRY_HOURS (default 12) of a sweep that failed or left its
+# audit due, so one audit is not run all day. One sweep runs at a time: a
+# spare one gives way at once, the nightly one waits up to an hour, then skips
+# the night.
 #
 # Five kinds have a workflow (audit_spec). The requirements kind's is the
 # override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
@@ -89,6 +91,8 @@ source "$SCRIPT_DIR/lib/ship-breaker.sh"
 # shellcheck source=lib/quota-pause.sh
 source "$SCRIPT_DIR/lib/quota-pause.sh"
 # Every sweep is an archon run: none while the Claude account is rate limited.
+# A spare one asks as the audit it is, since spare_fuel judges the account named.
+[ "$SPARE" = 0 ] || export QUOTA_RUN_KIND=audit
 quota_may_launch "sweep-audits" || exit 0
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
@@ -485,14 +489,16 @@ sweep_once() {
   return 0
 }
 
-# spare_fuel — 0 when a Claude account that may take work (lib/lachesis.sh) is at
-# least SWEEP_SPARE_PERCENT of the allowance below its pace for today, 1 when none
-# is, 2 when that could not be read or judged.
+# spare_fuel — 0 when the account the quota gate chose (QUOTA_ACCOUNT, which the
+# archon shim asks for again at launch) may take work (lib/lachesis.sh) and is at
+# least SWEEP_SPARE_PERCENT of the allowance below its pace for today, 1 when it is
+# not, 2 when that could not be read or judged. Spare fuel on another account does
+# not count: the audit would spend this one's.
 spare_fuel() {
   local fuel rc=0
   fuel=$(lachesis_call read_fuel '{}') || return 2
-  jq -e --argjson spare "${SWEEP_SPARE_PERCENT:-15}" "$LACHESIS_ACCOUNT_USABLE_JQ"'
-    any(.accounts[]?; account_usable and (.pace.limit_percent - .used_percent) >= $spare)' \
+  jq -e --argjson spare "${SWEEP_SPARE_PERCENT:-15}" --arg account "$QUOTA_ACCOUNT" "$LACHESIS_ACCOUNT_USABLE_JQ"'
+    any(.accounts[]?; .name == $account and account_usable and (.pace.limit_percent - .used_percent) >= $spare)' \
     <<<"$fuel" >/dev/null || rc=$?
   [ "$rc" -le 1 ] || rc=2
   return "$rc"
@@ -508,7 +514,7 @@ if [ "$SPARE" = 1 ]; then
   rc=0; spare_fuel || rc=$?
   case "$rc" in
     0) ;;
-    1) log "spare sweep: no Claude account has fuel to spare — nothing started"; exit 0 ;;
+    1) log "spare sweep: the $QUOTA_ACCOUNT account has no fuel to spare — nothing started"; exit 0 ;;
     *) log "spare sweep: the fuel left could not be read — nothing started"; exit 0 ;;
   esac
 fi
