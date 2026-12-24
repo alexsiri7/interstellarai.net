@@ -295,6 +295,21 @@ gh() {
     [ "$output" = fail ]
 }
 
+@test "ci_status ignores failed Dependabot jobs, but not a project check named after it" {
+    CHECK_RUNS_JSON='{"check_runs":[
+        {"id":1,"name":"backend","status":"completed","conclusion":"success"},
+        {"id":2,"name":"Dependabot","status":"completed","conclusion":"failure"},
+        {"id":3,"name":"update-pip-graph","status":"completed","conclusion":"failure"}]}'
+    run ci_status filmduel
+    [ "$output" = pass ]
+
+    CHECK_RUNS_JSON='{"check_runs":[
+        {"id":1,"name":"backend","status":"completed","conclusion":"success"},
+        {"id":2,"name":"dependabot-config","status":"completed","conclusion":"failure"}]}'
+    run ci_status filmduel
+    [ "$output" = fail ]
+}
+
 @test "checkout_note: a repo with a clone has no note" {
     BASE_DIR="$TEST_TMP/base"
     mkdir -p "$BASE_DIR/cloned/.git"
