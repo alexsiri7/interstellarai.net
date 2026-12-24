@@ -895,6 +895,20 @@ launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; 
     done
 }
 
+@test "--spare is held after a sweep that failed before it could launch an audit" {
+    fuel 10 90
+    LACHESIS_FAIL=next_issue run "$SCRIPT" --spare
+    [ "$status" -eq 1 ]
+    [ "$(summary reason)" = lachesis ]
+    [ ! -e "$HOME/archon-calls" ]
+    run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/archon-calls" ]
+    touch -d '13 hours ago' "$HOME/.archon/sweep-state/spare-held"
+    run "$SCRIPT" --spare
+    [ "$(launches)" -eq 1 ]
+}
+
 @test "the nightly sweep waits for a running one, and reads its gates after the wait" {
     mkdir -p "$HOME/.archon/sweep-state" "$HOME/.config/archon-cron"
     flock "$HOME/.archon/sweep-state/sweep.flock" sleep 2 3>&- &
