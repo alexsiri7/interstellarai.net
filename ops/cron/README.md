@@ -1039,7 +1039,8 @@ night, one after another, re-checking the quota gate between them and starting n
 after `SWEEP_DEADLINE_HOURS` (default 5); the first failure ends the night. In between,
 `--spare` runs at most one audit per tick, and only while Lachesis `read_fuel` shows the
 Claude account the audit would run on (the one `route_run` names) at least
-`SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace for today; it starts nothing for
+`SWEEP_SPARE_PERCENT` (default 15) of its allowance below its pace for today; it starts nothing
+unless `ARCHON_RUN_AS=archon`, since only then does the audit run on that account, nor for
 `SWEEP_SPARE_RETRY_HOURS` (default 12) after a sweep that
 failed or left its audit due (`~/.archon/sweep-state/spare-held`). A `flock` on
 `~/.archon/sweep-state/sweep.flock` keeps sweeps from overlapping: a spare one gives way at

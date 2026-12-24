@@ -832,6 +832,26 @@ EOF
     [ "$(summary repo)" = reli ]
 }
 
+# as_archon — the live run-as mode, through the real archon shim: sudo and the
+# archon-as-archon wrapper are stubs, and the wrapper ends in the archon stub.
+as_archon() {
+    export ARCHON_RUN_AS=archon ARCHON_AS_WRAPPER="$TEST_TMP/archon-as-archon"
+    export QUOTA_LEDGER="$TEST_TMP/ledger.tsv"
+    cat > "$HOME/.local/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+while [[ "$1" == -* ]]; do [ "$1" = -u ] && shift; shift; done
+exec "$@"
+EOF
+    cat > "$ARCHON_AS_WRAPPER" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" claude-probe "*) echo ok ;;
+  *" workflow run "*) exec "$HOME/.local/bin/archon" "$@" ;;
+esac
+EOF
+    chmod +x "$HOME/.local/bin/sudo" "$ARCHON_AS_WRAPPER"
+}
+
 # fuel <used> <limit> [extra-json] — read_fuel's one account, factory.
 fuel() {
     local extra="${3:-}"
@@ -841,6 +861,7 @@ fuel() {
 }
 
 @test "--spare runs one audit while an account is well behind its pace" {
+    as_archon
     export SWEEP_MAX_AUDITS=3
     fuel 64 100
     run "$SCRIPT" --spare
@@ -849,6 +870,7 @@ fuel() {
 }
 
 @test "--spare starts nothing near the pace, on a paused account, or when fuel is unread" {
+    as_archon
     fuel 40 50
     run "$SCRIPT" --spare
     [ "$status" -eq 0 ]
@@ -869,6 +891,7 @@ fuel() {
 }
 
 @test "--spare judges the account Lachesis routes audits to, not another with fuel left" {
+    as_archon
     export LACHESIS_FLAG_TEST=1 LACHESIS_ROUTE_FLAG="$TEST_TMP/route"
     export MAIN_ACCOUNT_FLAG_TEST=1 MAIN_ACCOUNT_FLAG="$TEST_TMP/main"
     echo LACHESIS_ROUTE=on > "$LACHESIS_ROUTE_FLAG"
@@ -885,11 +908,27 @@ fuel() {
     echo '{"model":"claude","via":"allowance","account":"factory","reason":"r"}' > "$TEST_TMP/route.json"
     run "$SCRIPT" --spare
     [ "$(launches)" -eq 1 ]
+    ! grep -q -- '--account main' "$HOME/archon-calls" || false
+    rm "$HOME/archon-calls"
+    jq '.accounts |= [.[1], .[0]] | .accounts[0].name = "factory" | .accounts[1].name = "main"' "$TEST_TMP/fuel.json" > "$TEST_TMP/two.json"
+    mv "$TEST_TMP/two.json" "$TEST_TMP/fuel.json"
+    echo '{"model":"claude","via":"allowance","account":"main","reason":"r"}' > "$TEST_TMP/route.json"
+    run "$SCRIPT" --spare
+    grep -q -- '--account main workflow run' "$HOME/archon-calls"
+}
+
+@test "--spare starts nothing unless the factory runs as archon" {
+    fuel 10 90
+    ARCHON_RUN_AS=asiri run "$SCRIPT" --spare
+    [ "$status" -eq 0 ]
+    grep -q 'only while the factory runs as archon' <<<"$output"
+    [ ! -e "$HOME/archon-calls" ]
 }
 
 launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; }
 
 @test "--spare runs again after a success, even with a process left behind by the last run" {
+    as_archon
     fuel 10 90
     printf '#!/usr/bin/env bash\necho "$CLAUDE_CONFIG_DIR $*" >> "$HOME/archon-calls"\nsleep 4 >/dev/null 2>&1 3>&- &\n' > "$HOME/.local/bin/archon"
     run "$SCRIPT" --spare
@@ -898,6 +937,7 @@ launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; 
 }
 
 @test "--spare does not rerun an audit that stays due: failed, unread or unreported" {
+    as_archon
     fuel 10 90
     local case
     for case in GH_FAIL=1 LACHESIS_FAIL=report_audit_run broken; do
@@ -916,6 +956,7 @@ launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; 
 }
 
 @test "--spare is held after a sweep that failed before it could launch an audit" {
+    as_archon
     fuel 10 90
     LACHESIS_FAIL=next_issue run "$SCRIPT" --spare
     [ "$status" -eq 1 ]
@@ -946,6 +987,7 @@ launches() { grep -c ' workflow run ' "$HOME/archon-calls" 2>/dev/null || true; 
 }
 
 @test "--spare gives way to a sweep that is still running" {
+    as_archon
     fuel 10 90
     mkdir -p "$HOME/.archon/sweep-state"
     exec 8>"$HOME/.archon/sweep-state/sweep.flock"

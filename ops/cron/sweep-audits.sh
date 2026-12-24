@@ -17,7 +17,8 @@
 # the Claude account the audit would run on (Lachesis route_run's,
 # lib/quota-pause.sh) has fuel to spare: read_fuel shows its use at least
 # SWEEP_SPARE_PERCENT (default 15, about a day's share of the week) of the
-# allowance below the pace for today. A spare sweep starts nothing within
+# allowance below the pace for today. It starts nothing unless the factory runs
+# as archon (lib/run-as.sh), where that account is the one used, nor within
 # SWEEP_SPARE_RETRY_HOURS (default 12) of a sweep that failed or left its
 # audit due, so one audit is not run all day. One sweep runs at a time: a
 # spare one gives way at once, the nightly one waits up to an hour, then skips
@@ -86,6 +87,12 @@ source "$SCRIPT_DIR/lib/gh-factory.sh"
 source "$SCRIPT_DIR/lib/throttle.sh"
 should_tick "$sweep_job" || exit 0
 runas_may_launch "sweep-audits" || exit 0
+# Only the archon shim launches on the account Lachesis names; as asiri the audit
+# would spend a login whose fuel nobody checked.
+if [ "$SPARE" = 1 ] && ! runas_archon; then
+  echo "$(date -Is) [sweep-audits] spare sweep: only while the factory runs as archon (ARCHON_RUN_AS=$ARCHON_RUN_AS) — nothing started"
+  exit 0
+fi
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
 # shellcheck source=lib/quota-pause.sh
