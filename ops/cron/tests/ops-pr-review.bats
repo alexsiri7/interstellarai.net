@@ -170,7 +170,8 @@ answer() { # the PR's comments: one before the block report, the report, a stran
              ops/cron/lib/archon-shim/archon ops/cron/archon-projects.txt \
              ops/cron/ops-pr-review.sh ops/cron/ops-self-update.sh .github/unsafe-change.yml \
              ops/cron/held-pr-review.sh ops/cron/ops-approve.sh \
-             ops/cron/lib/held-review.sh ops/cron/lib/owner-digest.sh ops/cron/lib/owner-paths.sh; do
+             ops/cron/lib/held-review.sh ops/cron/lib/owner-digest.sh ops/cron/lib/owner-paths.sh \
+             ops/cron/google-setup.sh ops/cron/lib/google_setup.py; do
         run ops_review_sensitive <<<"$f"
         [ "$status" -eq 0 ] || { echo "not flagged: $f"; false; }
         [[ "$output" == "$f ("*")" ]]

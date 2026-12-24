@@ -269,7 +269,8 @@ Removing it entirely:
   2. Add the repo to the PAT (GitHub → the token → Edit). Not needed with an all-repositories token.
   3. Clone it where the owner's crons work: `git clone https://github.com/alexsiri7/<repo> /mnt/ext-fast/<repo>`. No cron does this; until it exists every cron skips the project and pipeline-health ntfys `No checkout: <repo>`.
   4. Once the change is on main, ops-self-update fast-forwards to it (after `ops/cron/ops-approve.sh`) and then runs `sudo -n /usr/local/sbin/archon-ops-promote` and `sudo -n /usr/local/sbin/archon-user-install` itself, which rewrites `/etc/archon-user/projects`, the list the wrapper accepts, from the promoted snapshot. Nothing to type.
-  5. The wrapper clones its own copy for archon on first use.
+  5. If it needs Google Cloud (an API, a key, an OAuth client), put `.archon/google.json` on its default branch: see "Google Cloud setup" in `ops/cron/README.md`.
+  6. The wrapper clones its own copy for archon on first use.
 - **Moving a project to another owner** (filmduel to Alex-Siri-ltd, #424).
   1. Install the factory GitHub App on the new owner with the repo selected. Check: `sudo -n -u archon /usr/local/bin/archon-as-archon gh-probe` prints "writable through the factory GitHub App" for it.
   2. Point the owner's clone at the new URL: `git -C /mnt/ext-fast/<repo> remote set-url origin https://github.com/<owner>/<repo>.git`. issue-pickup's stale sweep reads the owner from it. pipeline-health's worktree autoclean does not yet: it still lists PRs at `alexsiri7/<repo>` (#417), so check the moved project's worktrees by hand until that is fixed.

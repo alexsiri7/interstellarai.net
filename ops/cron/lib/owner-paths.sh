@@ -12,7 +12,8 @@
 # Prints the category and returns 0 when <path> is one of them:
 # secrets and credentials in any repo; with `factory`, on the factory's own
 # repo, its host install, trust and screening, the archon-user sandbox and
-# its merge and approval gates. pr-maintenance-cron.sh is not listed: most of
+# its merge and approval gates, and the job that holds the owner's Google login
+# (#573). pr-maintenance-cron.sh is not listed: most of
 # it is upkeep, and the reviewer escalates a change to the gates inside it.
 
 [ -n "${_OWNER_PATHS_SH:-}" ] && return 0
@@ -23,6 +24,7 @@ owner_only_path() {
   local re_trust='^ops/cron/lib/(trust|screen|claude-auth|usage-limit)\.sh$'
   local re_sandbox='^ops/cron/lib/run-as\.sh$|^ops/cron/lib/archon-shim/|^ops/cron/archon-projects\.txt$'
   local re_gates='^ops/cron/(ops-approve|ops-pr-review|held-pr-review|ops-self-update)\.sh$|^ops/cron/lib/(held-review|owner-digest|owner-paths|access-review|merge-precondition)\.sh$|^\.github/unsafe-change\.yml$'
+  local re_google='^ops/cron/(google-setup\.sh|lib/google_setup\.py)$'
   lower="${path,,}"
   base="${lower##*/}"
   if [[ "$base" =~ ^\.env\.(example|sample|template)$ ]]; then :   # names, no values
@@ -36,6 +38,7 @@ owner_only_path() {
   elif [ "$path" = ops/cron/crontab ]; then echo "crontab install"
   elif [[ "$path" =~ $re_sandbox ]]; then echo "archon-user sandboxing"
   elif [[ "$path" =~ $re_gates ]]; then echo "the merge and approval gates"
+  elif [[ "$path" =~ $re_google ]]; then echo "the owner's Google login"
   else return 1
   fi
 }
