@@ -201,6 +201,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/severity.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/factory-close.sh"
 # shellcheck source=lib/owner-conditions.sh
 source "$(dirname "${BASH_SOURCE[0]}")/owner-conditions.sh"
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
 # Archon v0.18 (#410): archon-ship's result is typed, {delivered, pr_url,
 # reason, summary}, and a stop's summary is the deciding node's own words with
 # no verdict prefix. ship_verdict_line (lib/ship-verdict.sh) rebuilds the v0.14
@@ -285,7 +287,7 @@ if [ -n "$outcome_json" ]; then
 fi
 declared_tier=""
 [ -n "$outcome_json" ] && declared_tier=$(jq -r '.tier // empty' <<<"$outcome_json" 2>/dev/null)
-repo="alexsiri7/$project"
+repo="$(project_repo "$project")"
 
 # park_unread_result — the fail-safe for a result settle cannot read (#410):
 # parks the issue as archon:skipped and, with Lachesis pickup on, asks the

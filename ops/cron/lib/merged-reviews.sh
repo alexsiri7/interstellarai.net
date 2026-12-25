@@ -20,6 +20,9 @@
 [ -n "${_MERGED_REVIEWS_SH:-}" ] && return 0
 _MERGED_REVIEWS_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 ARCHON_REVIEW_WORKFLOWS_RE='^archon-(review|smart-pr-review)$'
 
 # abandon_reviews <repo_dir> <project> <pr> — cancel every running or paused
@@ -58,7 +61,7 @@ abandon_review() {
 # gh_pr_state <project> <pr> — print the PR's GitHub state. Exits non-zero
 # when gh cannot read it.
 gh_pr_state() {
-  gh pr view "$2" --repo "alexsiri7/$1" --json state --jq .state 2>/dev/null
+  gh pr view "$2" --repo "$(project_repo "$1")" --json state --jq .state 2>/dev/null
 }
 
 # review_pr_merged <project> <user_message> — print the PR number the review's

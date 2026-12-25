@@ -43,7 +43,7 @@ can be done while the factory runs; they change nothing it uses.
 ### (a) Create the GitHub token for archon
 
 Since 2026-10-06 archon acts as its own GitHub machine user, **`alexsiri7-factory`**, a
-collaborator (Write) on the repos in `ops/cron/archon-projects.txt`. Its token is a
+collaborator (Write) on the factory's repos. Its token is a
 **classic** PAT of that account with scopes `repo` and `workflow` (fine-grained tokens
 only reach repos their own account owns, so they cannot serve a collaborator). Install it
 with `--set-gh-token` as below. With its own identity GitHub tells factory work from the
@@ -65,7 +65,7 @@ archon gets its own GitHub token, not a copy of yours. To create it:
    | Token name | `archon-factory@interstellar` |
    | Expiration | 1 year. Put a reminder in your calendar; `verify.sh` fails once it expires. |
    | Resource owner | `alexsiri7` |
-   | Repository access | **Only select repositories**: `un-reminder`, `cosmic-match`, `word-coach-annie`, `filmduel`, `reli`, `kindred`, `lachesis`, `interstellarai.net`, `musenmingle`, `zoomies`, `catscape`, `dibs`, `kith`, `catscape-watchface`, `punland`, `vlc-subtitle-sync`, `impackto-ops`, `leave-now`, `gut-tracker`. This is the list in `ops/cron/archon-projects.txt`. **Not `Archon`**: `archon-update.sh` pushes its upstream-sync branches to that fork. Alternatively **All repositories**, so new projects need no token edit; then opt in, see "An all-repositories token" below. |
+   | Repository access | **Only select repositories**: `un-reminder`, `cosmic-match`, `word-coach-annie`, `filmduel`, `reli`, `kindred`, `lachesis`, `interstellarai.net`, `musenmingle`, `zoomies`, `catscape`, `dibs`, `kith`, `catscape-watchface`, `punland`, `vlc-subtitle-sync`, `impackto-ops`, `leave-now`, `gut-tracker`. These are the projects in `ops/cron/archon-projects.seed`. **Not `Archon`**: `archon-update.sh` pushes its upstream-sync branches to that fork. Alternatively **All repositories**, so new projects start with no token edit (with App mode on, runs use the App instead); then opt in, see "An all-repositories token" below. |
    | Permissions → Repository permissions | **Contents: Read and write** · **Pull requests: Read and write** · **Issues: Read and write** · **Workflows: Read and write** · Actions: Read-only · Checks: Read-only · Commit statuses: Read-only · Metadata: Read-only (mandatory, preselected) · everything else: No access |
    | Workflows (a repository permission) | **Read and write** since 2026-10-04 (see "Decisions" below). Without it every push that touches `.github/workflows/` is refused. |
    | Permissions → Account permissions | none |
@@ -216,7 +216,7 @@ tail -f ~/.local/state/archon-cron/logs/issue-pickup.log
 
 `verify.sh` checks the following:
 
-- **Host.** The flag. The server unit runs as archon, asiri's unit is stopped, the server answers 200. The shim link and the crontab line. sudo lets asiri run the wrapper, and anything else, as archon without a password, but never with `-E`. As root it allows only the three ops entrypoints, and `sudo -n /bin/true` as root is refused. The entrypoints are root 0755, and the ops snapshot is root-only and not behind the live checkout's `ops/` (WARN if it is). The probes use `sudo -k`, which ignores a cached `sudo` password for that call, so a recent `sudo` in the same terminal cannot make them pass or fail.
+- **Host.** The flag. The server unit runs as archon, asiri's unit is stopped, the server answers 200. The shim link and the crontab line. sudo lets asiri run the wrapper, and anything else, as archon without a password, but never with `-E`. As root it allows only the four ops entrypoints, and `sudo -n /bin/true` as root is refused. The entrypoints are root 0755, and the ops snapshot is root-only and not behind the live checkout's `ops/` (WARN if it is). The probes use `sudo -k`, which ignores a cached `sudo` password for that call, so a recent `sudo` in the same terminal cannot make them pass or fail.
 - **Owner side.** The modes of the home, the secret dirs and the secret files. asiri is in group `archon`. A warning for `safe.directory = *`.
 - **Archon side** (`archon-as-archon selftest`, run as archon):
   - archon is in no extra groups and has no sudo.
@@ -252,7 +252,7 @@ sudo systemctl disable --now archon-serve.service && systemctl --user enable --n
 Removing it entirely:
 
 - `sudo rm /etc/sudoers.d/archon-user /usr/local/bin/archon-as-archon /etc/systemd/system/archon-serve.service`
-- `sudo rm -r /usr/local/sbin/archon-{user-install,host-install,ops-promote} /usr/local/lib/archon-ops`
+- `sudo rm -r /usr/local/sbin/archon-{user-install,host-install,ops-promote,project-add} /usr/local/lib/archon-ops`
 - `sudo setfacl -x u:archon <paths>` (or leave the ACLs; they name a user that no longer exists — but resolve the name *before* `userdel` below, since `setfacl -x u:archon` fails once the account is gone). `/mnt/ext-fast` itself also carries the *default* ACL step 3 sets (so a directory created under it inherits the deny without a re-run); plain `-x u:archon` does not remove that, so for it use `sudo setfacl -x u:archon,d:u:archon /mnt/ext-fast` (or `setfacl -k /mnt/ext-fast` to drop the whole default ACL) — also before `userdel`.
 - `sudo userdel archon` (its home `/mnt/ext-fast/archon-home` is kept until you delete it)
 - `sudo rm /etc/apt/apt.conf.d/80-archon-user-docker-acl` (the hook that re-applies the docker ACL after every dpkg run)
@@ -261,22 +261,20 @@ Removing it entirely:
 
 - **Running archon by hand.** `archon workflow …` as asiri goes through the shim to the factory user; the wrapper refuses anything outside the verbs in its header. Anything else: `sudo -n -u archon -H bash -c '…'`, no password since `--install-sudo-ops` (for instance `sudo -n -u archon -H bash -c 'cd ~/repos/reli && ~/.bun/bin/archon workflow list'`). That shell gets sudo's reset environment, not the wrapper's allowlist, so do not start factory runs that way; use `archon workflow run …` (the shim) for those. Do not use the `CLAUDECODE=0 bun /mnt/ext-fast/archon/packages/cli/src/cli.ts workflow run …` form from `archon-playground/AGENTS.md` after the cutover. It runs the agent as asiri, with every secret in reach, against the old DB.
 - **Global workflow overrides** live in `/mnt/ext-fast/archon-home/.archon/workflows/`. They are owned by asiri, readable by archon and not writable by it. `~/.archon/workflows` is no longer read. The workflows this repository ships in `ops/host/archon-user/workflows/` (`archon-architect-sweep`, the one `sweep-audits.sh` runs for architecture audits, `archon-requirements-audit`, which replaces the bundled workflow of that name for its requirements audits, and `archon-security-audit`, which replaces the bundled workflow of that name for its security audits) are installed there and kept in step with the checkout by `install.sh` on every run, so edit them in the repo, not in place; the owner's own overrides are still only copied when missing. `install.sh` also drift-checks the live `archon-architect.yaml` override (whether it got there by that copy or the owner wrote it directly): every node but `validate` must still match `ops/cron/tests/fixtures/archon-architect.yaml`, since `archon-architect-sweep.yaml` hand-copies those nodes from it (see `ops/cron/README.md`'s "Script index" entry for `sweep-audits.sh`). Editing any of those nodes for manual-run purposes fails the next `install.sh` at the `home` step until the fixture (and the shipped sweep workflow) are updated to match.
-- **Adding a project.**
-  1. Add it to `ops/cron/archon-projects.txt`. This also enrolls it in `daily-release-cron.sh`'s
-     daily auto-release (tag, workflow dispatch, or dated GitHub release, per its own
-     `release*.yml` — see `ops/cron/README.md`'s `daily-release-cron.sh` section) unless the slug
-     is added to `DAILY_RELEASE_OPT_OUT`.
-  2. Add the repo to the PAT (GitHub → the token → Edit). Not needed with an all-repositories token.
-  3. Clone it where the owner's crons work: `git clone https://github.com/alexsiri7/<repo> /mnt/ext-fast/<repo>`. No cron does this; until it exists every cron skips the project and pipeline-health ntfys `No checkout: <repo>`.
-  4. Once the change is on main, ops-self-update fast-forwards to it (after `ops/cron/ops-approve.sh`) and then runs `sudo -n /usr/local/sbin/archon-ops-promote` and `sudo -n /usr/local/sbin/archon-user-install` itself, which rewrites `/etc/archon-user/projects`, the list the wrapper accepts, from the promoted snapshot. Nothing to type.
-  5. If it needs Google Cloud (an API, a key, an OAuth client), put `.archon/google.json` on its default branch: see "Google Cloud setup" in `ops/cron/README.md`.
-  6. The wrapper clones its own copy for archon on first use.
+- **Adding a project.** Register it in Lachesis (`create_project` creates the repository and registers it). Nothing on the host, provided the factory has access to the repository (with App mode on, the factory GitHub App is installed for it; otherwise `alexsiri7-factory` is a collaborator with Write): within 15 minutes `ops/cron/onboard-projects.sh` checks that it belongs to `alexsiri7` or `Alex-Siri-ltd`, is not a fork and can be written by the factory, clones it to `/mnt/ext-fast/<repo>`, adds it to `/etc/archon-user/projects` (the list the wrapper accepts) through `archon-project-add`, has the wrapper make archon's own clone, and lists it as active. One ntfy says it has started. The next `issue-pickup` tick takes its first issue.
+  - **It also gets daily releases** (tag, workflow dispatch, or dated GitHub release, per its own `release*.yml`; see `daily-release-cron.sh` in `ops/cron/README.md`) unless the slug is in `DAILY_RELEASE_OPT_OUT`.
+  - **If this host still sets `ARCHON_PROJECTS_FILE`** (the old list override), move the file it names to `~/.config/archon-cron/projects`, then remove the assignment. Until then the crons read the file it names, so edit that one.
+  - **Pause, cancel, resume.** Edit its line in `~/.config/archon-cron/projects`: `<repo> paused`, `<repo> cancelled`, or `<repo>` alone. A repository registered under `Alex-Siri-ltd` is written `Alex-Siri-ltd/<repo>`. The job never changes a `paused` or `cancelled` line. Do not delete the line: a registered project without one counts as new and starts, except one in `ops/cron/archon-projects.seed`, which comes back paused (or cancelled).
+  - **Unregistering it** pauses it (`paused unregistered`, one ntfy) and deletes nothing. Registering it again starts it again.
+  - **When a step fails**, one ntfy names it (`owner`, `repository`, `write access`, `clone`, `wrapper list`, `factory clone` or `list`), and it is retried every 15 minutes; the reason is in `~/.local/state/archon-cron/logs/onboard-projects.log`. `write access` means the factory's credential does not reach the repo, unless the ntfy says GitHub gave no answer: with App mode on, the factory GitHub App must be installed for it; otherwise `alexsiri7-factory`, whose token archon uses, must be a collaborator with Write. `ops/cron/onboard-projects.sh --dry-run` prints what the next tick would change.
+  - **Google Cloud.** If it needs an API, a key or an OAuth client, put `.archon/google.json` on its default branch: see "Google Cloud setup" in `ops/cron/README.md`.
 - **Moving a project to another owner** (filmduel to Alex-Siri-ltd, #424).
   1. Install the factory GitHub App on the new owner with the repo selected. Check: `sudo -n -u archon /usr/local/bin/archon-as-archon gh-probe` prints "writable through the factory GitHub App" for it.
   2. Point the owner's clone at the new URL: `git -C /mnt/ext-fast/<repo> remote set-url origin https://github.com/<owner>/<repo>.git`. issue-pickup's stale sweep reads the owner from it. pipeline-health's worktree autoclean does not yet: it still lists PRs at `alexsiri7/<repo>` (#417), so check the moved project's worktrees by hand until that is fixed.
   3. With no run of that project live, point archon's clone and its codebase record at the new URL together. Every launch refuses a clone whose remotes do not match the record, and the App token is looked up from the record's URL. archon has no command for this, so edit the one column; keep the project's name, which archon's workspace paths use:
      `sudo -n -u archon -H bash -c "git -C ~/repos/<repo> remote set-url origin https://github.com/<owner>/<repo>.git && sqlite3 ~/.archon/archon.db \"UPDATE remote_agent_codebases SET repository_url = 'https://github.com/<owner>/<repo>.git' WHERE default_cwd = '/mnt/ext-fast/archon-home/repos/<repo>';\""`
-     If archon's clone is ever deleted, the wrapper re-clones it from `alexsiri7/<repo>`; repeat the `remote set-url` then.
+     If archon's clone is ever deleted, the wrapper re-clones it from `alexsiri7/<repo>`, or from the new owner through the App when its token cannot; in the first case repeat the `remote set-url`.
+  4. Register the repo in Lachesis under its new owner and unregister the old name. Within 15 minutes `onboard-projects.sh` sees that GitHub calls both the same repository and rewrites its active line in `~/.config/archon-cron/projects` to `<owner>/<repo>`, which the crons then use. It does not touch a `paused` or `cancelled` line: change the owner there yourself. While Lachesis still has the old name, keep the old line: its issues are offered under the registered name.
 - **Toolchains.** Toolchains are copies, owned by archon, so the factory cannot alter the owner's. Claude and bun are upgraded for both users by `tool-freshness.sh --apply` (Claude Code does not update itself in the `-p`/Agent SDK runs the factory makes; its version decides which model `opus` means). Everything else (gh, JDK, Android SDK, rustup, Flutter, Playwright, uv): re-run `sudo -n /usr/local/sbin/archon-user-install` after upgrading the owner's copy. The copy is written *by archon* (`runuser`; rsync's receiving side runs as archon), so a symlink archon planted in its home cannot redirect a root write.
 - **Never run git as asiri inside `/mnt/ext-fast/archon-home`.** git executes hooks and config (`core.fsmonitor`, `core.hooksPath`) from the repository, which archon controls. asiri's `~/.gitconfig` has `safe.directory = *`, which switches off git's own guard against exactly that; `verify.sh` warns about it. Read files there, but run git as archon: `sudo -u archon -H git -C … log`.
 - **Logs.** Cron logs are unchanged (`~/.local/state/archon-cron/logs`, and `.archon-logs/` in the owner's clones, written by the cron's own redirect). Archon's own run logs and artifacts are under `/mnt/ext-fast/archon-home/.archon/workspaces/`. They are group-readable to asiri, who is in group `archon`.
@@ -296,7 +294,7 @@ gates apply:
   ops/cron/ops-approve.sh    # shows the next change that waits, asks, merges it and makes it live
   ```
 
-  After a fast-forward (either way) whose range changes `ops/host/**` or `ops/cron/archon-projects.txt`, it then runs `sudo -n /usr/local/sbin/archon-ops-promote` and, if that succeeded, `sudo -n /usr/local/sbin/archon-user-install` itself (#182). Each result goes to `ops-self-update.log`; a failure sends one ntfy with the command and exit code and leaves the checkout where it is, so run that command by hand. `--dry-run` prints what a tick would do without doing it. It does not restart `archon-serve`; the docker deny (#367, see Decisions) reaches the running server only after `sudo systemctl restart archon-serve.service`.
+  After a fast-forward (either way) whose range changes `ops/host/**`, it then runs `sudo -n /usr/local/sbin/archon-ops-promote` and, if that succeeded, `sudo -n /usr/local/sbin/archon-user-install` itself (#182). Each result goes to `ops-self-update.log`; a failure sends one ntfy with the command and exit code and leaves the checkout where it is, so run that command by hand. `--dry-run` prints what a tick would do without doing it. It does not restart `archon-serve`; the docker deny (#367, see Decisions) reaches the running server only after `sudo systemctl restart archon-serve.service`.
 
   Changes outside `ops/` (the website, the workers) flow as before. They are the factory's job and deploy through CI, not through this host.
 
@@ -356,7 +354,7 @@ Installed by `install.sh --install-sudo-ops` (also part of step 7 of a plain
 sudo /mnt/ext-fast/interstellarai.net/ops/host/archon-user/install.sh --install-sudo-ops
 ```
 
-It installs the three entrypoints, bootstraps the snapshot from the live
+It installs the four entrypoints, bootstraps the snapshot from the live
 checkout (the same checks as a promote), then installs the sudoers drop-in
 (`visudo -c`, rolled back on failure). After that:
 
@@ -366,6 +364,7 @@ checkout (the same checks as a promote), then installs the sudoers drop-in
 | `sudo -n /usr/local/sbin/archon-user-install [args]` | the snapshot's `ops/host/archon-user/install.sh` as root |
 | `sudo -n /usr/local/sbin/archon-host-install [args]` | the snapshot's `ops/host/install.sh` as root |
 | `sudo -n /usr/local/sbin/archon-ops-promote [--status]` | refreshes the snapshot from the live checkout |
+| `sudo -n /usr/local/sbin/archon-project-add <owner/repo>` | adds one repository to `/etc/archon-user/projects` |
 | `sudo -n systemctl restart archon-serve.service` | (as before) |
 
 **Why a snapshot.** archon can push to this repo. ops-self-update pulls
@@ -378,6 +377,14 @@ root only runs `/usr/local/lib/archon-ops/releases/<sha>/ops/…`:
 - `current` is a root-owned symlink to the promoted release.
 - Each entrypoint checks every path component from `/` to every file of `current`, and every directory on the PATH it hands over. Then it `exec`s the installer from `/` under `env -i` with a fixed PATH. So test hooks like `ARCHON_USER_INSTALL_SANDBOX` or `HOST_INSTALL_SUDOERS_D` cannot reach it. The scripts also ignore those hooks whenever they run as root.
 
+**Adding a project.** `archon-project-add` lets a registration in Lachesis open the
+wrapper's list (the owner's decision, #572). It takes one argument, `alexsiri7/<repo>` or
+`Alex-Siri-ltd/<repo>` with a plain name, appends that name to
+`/etc/archon-user/projects` and can write no other file. Each addition is in the journal
+(`journalctl -t archon-project-add`). Its caller, `ops/cron/onboard-projects.sh`, checks
+that the repository is registered, is not a fork and can be written by the factory,
+because root holds no GitHub credential. archon cannot call it.
+
 **Promotion.** `archon-ops-promote`:
 
 - writes `git archive HEAD ops/` (the committed content, not the working tree) into a new `releases/<sha>`;
@@ -389,7 +396,7 @@ It refuses unless both of these hold:
 - nothing under `ops/` is modified or untracked in the live checkout;
 - `HEAD` is reachable from `refs/remotes/origin/main`. That means HEAD is what ops-self-update fast-forwarded to, which for an `ops/**` change means you approved it.
 
-git never runs as root. It runs as the checkout's owner, with `env -i`, `GIT_CONFIG_NOSYSTEM`, no global config, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and `safe.directory`. Root checks the tar stream before extracting it: only regular files and directories under `ops/`. After an ops PR merges, ops-self-update fast-forwards the live checkout (by itself for the owner's pull request; a factory commit waits for `ops/cron/ops-self-update.sh --approve`). When that range changes `ops/host/**` or `ops/cron/archon-projects.txt`, it then runs the promote and `archon-user-install` itself, in that order (#182); nothing to type unless it ntfys a failure. `archon-host-install` is still yours to run when a change needs it:
+git never runs as root. It runs as the checkout's owner, with `env -i`, `GIT_CONFIG_NOSYSTEM`, no global config, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and `safe.directory`. Root checks the tar stream before extracting it: only regular files and directories under `ops/`. After an ops PR merges, ops-self-update fast-forwards the live checkout (by itself for the owner's pull request; a factory commit waits for `ops/cron/ops-self-update.sh --approve`). When that range changes `ops/host/**`, it then runs the promote and `archon-user-install` itself, in that order (#182); nothing to type unless it ntfys a failure. `archon-host-install` is still yours to run when a change needs it:
 
 ```bash
 sudo -n /usr/local/sbin/archon-host-install      # only for changes to ops/host/install.sh's part
@@ -465,8 +472,8 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 | `../factory-gh-app/app-env.sh` | `/usr/local/lib/archon-user/factory-gh-app/app-env.sh` (root 0644) | the app.env parsing grammar `archon-as-archon`'s `factory_app_env` sources |
 | `../../cron/lib/github-origin.sh` | `/usr/local/lib/archon-user/github-origin.sh` (root 0644) | the "origin is a plain github.com/<owner>/<repo> URL" predicate; `archon-as-archon`'s `github_origin`/`github_repo` source it |
 | `workflow-run-flags.sh` | `/usr/local/lib/archon-user/workflow-run-flags.sh` (root 0644) | the `workflow run` flags that take a value; `archon-as-archon` sources it and refuses `workflow run` without it; `ops/cron/lib/quota-pause.sh` sources the checkout's copy |
-| `sudoers-archon-user` | `/etc/sudoers.d/archon-user` (0440) | asiri → archon: the wrapper, and `NOPASSWD:NOSETENV: ALL`; asiri → root: `systemctl restart archon-serve.service` and the three entrypoints below |
-| `../archon-ops/archon-ops` | `/usr/local/sbin/archon-{user-install,host-install,ops-promote}` (root 0755, three copies) | run the snapshot's installers; promote the snapshot (`/usr/local/lib/archon-ops`) |
+| `sudoers-archon-user` | `/etc/sudoers.d/archon-user` (0440) | asiri → archon: the wrapper, and `NOPASSWD:NOSETENV: ALL`; asiri → root: `systemctl restart archon-serve.service` and the four entrypoints below |
+| `../archon-ops/archon-ops` | `/usr/local/sbin/archon-{user-install,host-install,ops-promote,project-add}` (root 0755, four copies) | run the snapshot's installers; promote the snapshot (`/usr/local/lib/archon-ops`); add a project to the wrapper's list |
 | `archon-serve.service` | `/etc/systemd/system/archon-serve.service` | the server as archon |
 | `verify.sh` | — | the checks above |
 | `no-self-match` | `~archon/.local/bin/pgrep`, `~archon/.local/bin/pidwait` (archon 0755, step 5) | runs `/usr/bin/pgrep`/`pidwait` with `--ignore-ancestors`, so a `pgrep -f` wait loop cannot match its own shell (#243, #293) |
@@ -475,7 +482,7 @@ These were grepped for `secrets.env|railway|psql|SUPABASE|CLOUDFLARE|wrangler|DA
 
 Also written by `install.sh`:
 
-- `/etc/archon-user/projects`
+- `/etc/archon-user/projects`, only when it does not exist; `archon-project-add` extends it
 - `/etc/archon-user/config`, owner opt-ins (`ALLOW_ALL_REPOS_TOKEN=1`), only by `--allow-all-repos-token`
 - `/usr/local/lib/archon-user/bin/archon`, a symlink to the engine's CLI
 - `/mnt/ext-fast/archon-home/{.archon/config.yaml,.archon/.env,.gitconfig,.claude/settings.json}`

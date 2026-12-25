@@ -114,6 +114,14 @@ skipped() {
     [[ "$argv" == *"--input scope=300 --input prior_report=$path review PR #300" ]]
 }
 
+@test "a moved project's report is found under the owner archon recorded it with" {
+    echo Alex-Siri-ltd/proj > "$ARCHON_PROJECTS_FILE"
+    report "$OLD" "not ready"
+    path=$(publish run-1 "$OLD")
+    tick
+    [[ "$(fired)" == *"--input prior_report=$path "* ]]
+}
+
 @test "the report is already on this head: skipped, whatever its verdict" {
     report "$NEW" "ready"; tick; skipped
     rm -rf "$HOME/.archon/state"

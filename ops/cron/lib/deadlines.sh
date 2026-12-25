@@ -62,6 +62,9 @@
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 DEADLINE_STATE_DIR="${DEADLINE_STATE_DIR:-$HOME/.archon/state/deadlines}"
 DEADLINE_NOTIFY_SECONDS="${DEADLINE_NOTIFY_SECONDS:-43200}"
 DEADLINE_SALVAGE_SECONDS="${DEADLINE_SALVAGE_SECONDS:-86400}"
@@ -69,7 +72,11 @@ DEADLINE_RENOTIFY_SECONDS="${DEADLINE_RENOTIFY_SECONDS:-86400}"
 DEADLINE_FRESH_SECONDS="${DEADLINE_FRESH_SECONDS:-3600}"
 DEADLINE_GONE_SECONDS="${DEADLINE_GONE_SECONDS:-21600}"
 DEADLINE_SALVAGE_MAX="${DEADLINE_SALVAGE_MAX:-2}"
-DEADLINE_OWNER="${DEADLINE_OWNER:-alexsiri7}"
+# _deadline_repo <project> — <owner>/<repo>; $DEADLINE_OWNER, when set,
+# overrides the owner the project list names.
+_deadline_repo() {
+  if [ -n "${DEADLINE_OWNER:-}" ]; then printf '%s\n' "$DEADLINE_OWNER/$1"; else project_repo "$1"; fi
+}
 # Per-repo stall markers, read by ops/bin/pipeline-status.
 STALL_STATE_DIR="${STALL_STATE_DIR:-$HOME/.archon/state/stalled}"
 STALL_WINDOW_SECONDS="${STALL_WINDOW_SECONDS:-86400}"
@@ -133,7 +140,7 @@ _deadline_set() {
 
 _deadline_url() { # <project> <kind> <number>
   local path=pull; [ "$2" = needs-author ] && path=issues
-  echo "https://github.com/$DEADLINE_OWNER/$1/$path/$3"
+  echo "https://github.com/$(_deadline_repo "$1")/$path/$3"
 }
 
 _deadline_protected() { # <project> — a repo whose PRs need a human merge
@@ -145,16 +152,16 @@ _deadline_protected() { # <project> — a repo whose PRs need a human merge
 deadline_prompt() {
   local kind="$1" project="$2" num="$3" reason="$4" what
   if [ "$kind" = review-not-ready ]; then
-    printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason), and no run has touched it since. \
+    printf '%s' "PR #$num on $(_deadline_repo "$project") is a draft whose archon review left it not ready ($reason), and no run has touched it since. \
 Read its latest review report: the newest PR comment containing <!-- archon-review-report -->. Check out the PR's branch and fix every finding that report leaves open. \
 A finding or a needs_human action that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
 Either way, then remove the archon:in-progress label from that issue, so issue pickup can start other work on this repo. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
     return 0
   elif [ "$kind" = needs-author ]; then
-    what="Issue #$num on $DEADLINE_OWNER/$project has waited over 24 hours for an answer from its author (label needs-author). Review the issue, its open question and any linked PR. If you can settle it from the repo, the issue and its specs, do the work, open a PR, and merge it only if your own review of it passes and every check is green."
+    what="Issue #$num on $(_deadline_repo "$project") has waited over 24 hours for an answer from its author (label needs-author). Review the issue, its open question and any linked PR. If you can settle it from the repo, the issue and its specs, do the work, open a PR, and merge it only if your own review of it passes and every check is green."
   else
-    what="PR #$num on $DEADLINE_OWNER/$project has been parked for over 24 hours: $reason. Review the PR: its diff, its linked issue and its CI. If it is sound, fix what it needs, push, and merge it only if your own review of it passes and every check is green."
+    what="PR #$num on $(_deadline_repo "$project") has been parked for over 24 hours: $reason. Review the PR: its diff, its linked issue and its CI. If it is sound, fix what it needs, push, and merge it only if your own review of it passes and every check is green."
   fi
   printf '%s %s' "$what" "Otherwise leave one clear comment on it saying what is wrong and the exact decision a human must make, and change nothing else. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
 }
@@ -215,7 +222,7 @@ deadline_escalate() {
     case "$kind" in
       untrusted) continue ;;
       ops-merge)
-        if gh pr comment "$num" --repo "$DEADLINE_OWNER/$project" --body "This PR has waited over 24 hours for ops-pr-review.sh, which merges it or leaves it for the owner: $reason. See ops-pr-review.log for why it has not." >/dev/null 2>&1; then
+        if gh pr comment "$num" --repo "$(_deadline_repo "$project")" --body "This PR has waited over 24 hours for ops-pr-review.sh, which merges it or leaves it for the owner: $reason. See ops-pr-review.log for why it has not." >/dev/null 2>&1; then
           _deadline_set "$f" salvaged "$sha"
           log "deadline: $project PR #$num — commented that it still waits for ops-pr-review"
         else
@@ -293,13 +300,13 @@ stall_check() {
   local project="$1" now since merged open f json
   now=$(deadline_now)
   since=$(date -u -d "@$((now - STALL_WINDOW_SECONDS))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null) || return 0
-  if ! merged=$(gh pr list --repo "$DEADLINE_OWNER/$project" --state merged \
+  if ! merged=$(gh pr list --repo "$(_deadline_repo "$project")" --state merged \
         --search "merged:>=$since" --limit 100 --json number --jq 'length' 2>/dev/null) \
      || ! [[ "$merged" =~ ^[0-9]+$ ]]; then
     log "stall: $project — could not count merged PRs, skipping"
     return 0
   fi
-  if ! json=$(gh pr list --repo "$DEADLINE_OWNER/$project" --state open --limit 100 \
+  if ! json=$(gh pr list --repo "$(_deadline_repo "$project")" --state open --limit 100 \
         --json number,labels,createdAt,author,isCrossRepository,headRefName,title,body 2>/dev/null); then
     log "stall: $project — could not list open PRs, skipping"
     return 0
@@ -325,7 +332,7 @@ stall_check() {
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   if [ "$notified" = 0 ]; then
     if notify_checked "Factory stalled: $project" \
-         "$project: $open open PR(s) older than 24h and none merged in 24h. https://github.com/$DEADLINE_OWNER/$project/pulls" \
+         "$project: $open open PR(s) older than 24h and none merged in 24h. https://github.com/$(_deadline_repo "$project")/pulls" \
          high warning; then
       notified="$now"
     fi

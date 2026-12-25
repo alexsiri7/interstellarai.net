@@ -335,16 +335,6 @@ gh_says_owner() {  # every commit's pull request was opened by alexsiri7
     ! grep -q '^sudo' "$T/argv"
 }
 
-@test "self-update, archon mode: a new factory project is installed too" {
-    mk_repos
-    commit_file ops/cron/archon-projects.txt
-    target=$(git -C "$T/work" rev-parse HEAD)
-    ARCHON_RUN_AS=archon OPS_CHECKOUT="$T/live" run bash -c "echo y | '$CRON/ops-self-update.sh' --approve"
-    [ "$status" -eq 0 ]
-    [ "$(git -C "$T/live" rev-parse HEAD)" = "$target" ]
-    [ "$(grep '^sudo' "$T/argv")" = "$(printf 'sudo -n %s\nsudo -n %s' "$P" "$U")" ]
-}
-
 @test "self-update, archon mode: a held ops/host change installs nothing" {
     mk_repos
     commit_file ops/host/archon-user/install.sh

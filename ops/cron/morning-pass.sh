@@ -14,7 +14,7 @@
 #      the factory token: no dependency on the session's MCP OAuth) and collects
 #      a host snapshot: pipeline-status, the tails of the cron logs, the
 #      archon user's gh auth status, archon run logs of the last 24h, main CI of
-#      every project in archon-projects.txt, Lachesis read_fuel, the reference
+#      every active project, Lachesis read_fuel, the reference
 #      crontab lines the live crontab lacks, the factory's ntfy alerts of the
 #      last 24h (the local copy --collect-alerts keeps, and a live read), the
 #      security findings settle accepted without asking in the last 24h, the
@@ -101,6 +101,8 @@ source "$SCRIPT_DIR/lib/human-labels.sh"
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/issue-pickup-log.sh
 source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
+# shellcheck source=lib/archon-projects.sh
+source "$SCRIPT_DIR/lib/archon-projects.sh"
 
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 STATE="${MORNING_PASS_STATE:-$HOME/.local/state/archon-cron/morning-pass}"
@@ -166,7 +168,7 @@ section() {
   sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | head -n 250
 }
 
-projects() { grep -vE '^[[:space:]]*(#|$)' "$SCRIPT_DIR/archon-projects.txt" | awk '{print $1}'; }
+projects() { local names; load_archon_projects names; printf '%s\n' "${names[@]}"; }
 
 # The work-loop crons' heartbeat_watch periods. Their snapshot lines carry the
 # heartbeat heartbeat_watch reads and the age at which it alerts, so the
@@ -235,7 +237,7 @@ snap_failed_runs() {
 snap_main_ci() {
   local p
   while IFS= read -r p; do
-    timeout 30 gh run list --repo "alexsiri7/$p" --branch main --event push --limit 15 \
+    timeout 30 gh run list --repo "$(project_repo "$p")" --branch main --event push --limit 15 \
       --json databaseId,workflowName,status,conclusion,headSha,createdAt,url 2>/dev/null \
       | jq -r --arg p "$p" '
           if length == 0 then "\($p): no push runs on main"
@@ -353,13 +355,13 @@ snap_ntfy() {
       end' 2>/dev/null || echo "could not parse the ntfy alerts"
 }
 
-# The open requirements-gap issues of every project in archon-projects.txt:
+# The open requirements-gap issues of every active project:
 # filed by the requirements-audit sweep, never claimed by the factory until the
 # owner has vetted them. A count by project, then the oldest ten.
 snap_vetting() {
   local p
   while IFS= read -r p; do
-    timeout 30 gh issue list --repo "alexsiri7/$p" --label "$REQUIREMENTS_GAP_LABEL" --state open --limit 500 \
+    timeout 30 gh issue list --repo "$(project_repo "$p")" --label "$REQUIREMENTS_GAP_LABEL" --state open --limit 500 \
       --json number,title,url,createdAt 2>/dev/null \
       | jq -c --arg p "$p" '.[] | . + {project: $p}' 2>/dev/null \
       || jq -cn --arg p "$p" '{failed: $p}'
@@ -404,12 +406,15 @@ snap_pickup_ages() {
 # lib/settle-ship-outcome.sh settle_accept_risk writes to issue-pickup.log;
 # logrotate.conf rotates that log at 10M, so .log.1 covers the rest of the day.
 snap_accepted_risks() {
-  local since lines
+  local since lines project
   since=$(date -Is -d '24 hours ago')
   lines=$(cat "$LOG_DIR/issue-pickup.log.1" "$LOG_DIR/issue-pickup.log" 2>/dev/null \
     | grep -E '^[^ ]+ \[issue-pickup\] [A-Za-z0-9_.-]+: #[0-9]+ — accepted as a documented risk' \
     | awk -v since="$since" '$1 >= since' \
-    | sed -E 's#^([^ ]+) \[issue-pickup\] ([A-Za-z0-9_.-]+): \#([0-9]+) — #\1 https://github.com/alexsiri7/\2/issues/\3 #')
+    | while IFS= read -r line; do
+        project="${line#* \[issue-pickup\] }"; project="${project%%:*}"
+        sed -E "s|^([^ ]+) \[issue-pickup\] [^ ]+: #([0-9]+) — |\1 https://github.com/$(project_repo "$project")/issues/\2 |" <<<"$line"
+      done)
   if [ -n "$lines" ]; then printf '%s\n' "$lines"
   else echo "no security finding accepted without asking in the last 24h"; fi
 }
@@ -437,7 +442,7 @@ snap_pickup() {
 snap_requirements_closed() {
   local since found repo n title url comments evidence count=0 lines=""
   since=$(date -u -d '-24 hours' +%FT%TZ)
-  if ! found=$(timeout 30 gh api -X GET search/issues -f q="user:$TRUST_OWNER label:$REQUIREMENTS_GAP_LABEL is:issue is:closed closed:>=$since" -f per_page=100 2>/dev/null); then
+  if ! found=$(timeout 30 gh api -X GET search/issues -f q="user:Alex-Siri-ltd user:$TRUST_OWNER label:$REQUIREMENTS_GAP_LABEL is:issue is:closed closed:>=$since" -f per_page=100 2>/dev/null); then
     echo "could not search the closed requirements-gap issues"; return
   fi
   while IFS=$'\t' read -r repo n title url; do
@@ -604,12 +609,12 @@ fi
   snap_logs 2>&1 | section "cron logs"
   snap_gh_archon 2>&1 | section "archon user's gh auth status (sudo -n -u archon env HOME=$GH_ARCHON_HOME gh auth status)"
   snap_failed_runs 2>&1 | section "archon run logs of the last 24h (newest first, last lines)"
-  snap_main_ci 2>&1 | section "main CI at HEAD (push runs) per project in archon-projects.txt"
+  snap_main_ci 2>&1 | section "main CI at HEAD (push runs) per active project"
   snap_fuel 2>&1 | section "Lachesis read_fuel"
   snap_crontab 2>&1 | section "crontab: reference vs live"
   snap_pickup 2>&1 | section "Lachesis pickup switch"
   snap_ntfy 2>&1 | section "factory ntfy alerts of the last 24h (grouped by title; the local copy and a live read)"
-  snap_vetting 2>&1 | section "requirements-gap issues waiting for the owner's vetting (per project in archon-projects.txt)"
+  snap_vetting 2>&1 | section "requirements-gap issues waiting for the owner's vetting (per active project)"
   timeout 180 "$OPS_APPROVE" --list 2>&1 | section "what waits for the owner's approval (ops/cron/ops-approve.sh --list)"
   snap_pickup_ages 2>&1 | section "last issue pickup per project (newest cron-issue run log)"
   snap_accepted_risks 2>&1 | section "security findings the factory accepted without asking, last 24h"

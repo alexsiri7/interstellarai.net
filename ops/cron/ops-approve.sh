@@ -92,7 +92,7 @@ QUEUE=$(owner_queue)
 if [ "$MODE" = list ]; then
   [ -n "$QUEUE" ] || { echo "Nothing waits for your approval."; exit 0; }
   while IFS=$'\t' read -r project pr _ ready title why day; do
-    printf 'https://github.com/%s/%s/pull/%s — %s\n    waiting since %s; why it needs the owner: %s\n' "$TRUST_OWNER" "$project" "$pr" "$title" "$day" "$why"
+    printf 'https://github.com/%s/pull/%s — %s\n    waiting since %s; why it needs the owner: %s\n' "$(project_repo "$project")" "$pr" "$title" "$day" "$why"
     [ "$ready" = ready ] || printf '    not ready to merge: %s\n' "$ready"
   done <<<"$QUEUE"
   exit 0
@@ -105,7 +105,7 @@ if [ -z "$NEXT" ]; then
   exit 0
 fi
 IFS=$'\t' read -r PROJECT PR SHA _ TITLE WHY _ <<<"$NEXT"
-REPO="$TRUST_OWNER/$PROJECT"
+REPO="$(project_repo "$PROJECT")"
 wanted "$SHA"
 
 BODY=$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""') || die "could not read $REPO#$PR"

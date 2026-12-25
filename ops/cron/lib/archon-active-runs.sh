@@ -42,6 +42,9 @@
 #
 # Requires: archon >= 0.10 (workflow runs --json), python3, awk.
 
+# shellcheck source=project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 ARCHON_RUNS_SNAPSHOT="${ARCHON_RUNS_SNAPSHOT:-/tmp/.archon-active-runs.$(basename "${0:-tick}" .sh)}"
 
 # The CLI refuses to start outside a git checkout, even for `workflow runs
@@ -613,7 +616,7 @@ ARCHON_CORRECTION_WORKFLOW=archon-assist
 # review correction for this PR starts, which finds its runs: the " on " keeps
 # PR #43 from matching #432's.
 archon_correction_prefix() {
-  printf '%s' "PR #$2 on alexsiri7/$1 is green, but its latest archon review report says"
+  printf '%s' "PR #$2 on $(project_repo "$1") is green, but its latest archon review report says"
 }
 
 # archon_correction_marker <project> <pr> — the file in which pr-maintenance

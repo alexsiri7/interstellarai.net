@@ -40,12 +40,13 @@ section_lines() {
 ROW_ONLY='`generate-android-keystore.sh`
 `logrotate.conf`
 `lib/archon-projects.sh`
+`lib/project-repo.sh`
 `lib/github-origin.sh`
 `screen-bridge-issues.sh`
 `lib/ci-skip.sh`
 `lib/markdown.sh`
 `doppler-push.sh`
-`archon-projects.txt`
+`archon-projects.seed`
 `lib/run-as.sh`, `lib/archon-shim/archon`'
 
 @test "Scripts sections are well-formed" {

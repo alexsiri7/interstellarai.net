@@ -645,6 +645,114 @@ STUB
     [[ "$output" == *"no GitHub origin for reli — skipping its worktrees"* ]]
 }
 
+@test "repo-probe asks for an unlisted repo with the credential runs would use, and refuses other names" {
+    stub_moved_repo
+    run "$W" repo-probe alexsiri7/notlisted          # App mode off: archon's own token
+    [ "$status" -eq 0 ]
+    run "$W" repo-probe alexsiri7/filmduel
+    [ "$status" -eq 1 ]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel       # App mode on: the App's token
+    [ "$status" -eq 0 ]
+    [[ "$output" != *ghs_apptoken* ]]
+    run "$W" repo-probe alexsiri7/notlisted          # no installation token for it
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"gets no token for alexsiri7"* ]]
+    for bad in evil/x alexsiri7/a/b alexsiri7/a..b alexsiri7/-x x; do
+        run "$W" repo-probe "$bad"
+        [ "$status" -eq 64 ]
+    done
+}
+
+@test "ensure-clones <project> clones just that one, an organisation's repo through the App; an unlisted one is refused" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    rm -rf "$T/home/repos"
+    cat > "$T/home/.local/bin/git" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *ghs_apptoken* ]] && { echo "token on argv" >&2; exit 9; }
+[ "${GH_TOKEN:-}" = ghs_apptoken ] && [[ "$*" == *"clone -q https://github.com/Alex-Siri-ltd/filmduel.git "* ]] || exit 128
+mkdir -p "${@: -1}/.git"
+STUB
+    chmod +x "$T/home/.local/bin/git"
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 0 ]
+    [ -d "$T/home/repos/filmduel/.git" ] && [ ! -e "$T/home/repos/reli" ]
+    [[ "$output" != *ghs_apptoken* ]]
+    run "$W" ensure-clones notlisted
+    [ "$status" -eq 66 ]
+}
+
+@test "a clone or a write probe that hangs is cut off, and the clone says so" {
+    stub_moved_repo
+    rm -rf "$T/home/repos"
+    # any allowance is one second here
+    printf '#!/usr/bin/env bash\nshift; exec %s 1 "$@"\n' "$(command -v timeout)" > "$T/home/.local/bin/timeout"
+    printf '#!/usr/bin/env bash\nexec sleep 20\n' > "$T/home/.local/bin/git"
+    cp "$T/home/.local/bin/git" "$T/home/.local/bin/gh"
+    chmod +x "$T/home/.local/bin/timeout" "$T/home/.local/bin/git"
+    run "$W" ensure-clones reli
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"failed"* ]]
+    SECONDS=0
+    run "$W" repo-probe alexsiri7/notlisted
+    [ "$status" -eq 75 ]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    cp "$T/home/.local/bin/git" "$T/home/.local/bin/curl"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+    cp "$T/home/.local/bin/git" "$T/minter"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+    [ "$SECONDS" -lt 15 ]
+}
+
+@test "repo-probe tells an error on GitHub's side from a refusal" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    while read -r answer want; do
+        printf '#!/usr/bin/env bash\nprintf %s\n' "$answer" > "$T/home/.local/bin/curl"
+        run "$W" repo-probe Alex-Siri-ltd/filmduel
+        [ "$status" -eq "$want" ] || { echo "$answer: $status"; return 1; }
+    done <<<"403 1
+404 1
+429 75
+502 75
+000 75"
+    printf '#!/usr/bin/env bash\nexit 22\n' > "$T/minter"      # its request to GitHub failed
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+}
+
+@test "a clone through the App: git's own error, its limit and the token minter's limits" {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    rm -rf "$T/home/repos"
+    printf '#!/usr/bin/env bash\nshift; exec %s 1 "$@"\n' "$(command -v timeout)" > "$T/home/.local/bin/timeout"
+    app_git() {   # what git does when it has the App's token
+        printf '#!/usr/bin/env bash\n[ -n "${GH_TOKEN:-}" ] || { echo "fatal: repository not found" >&2; exit 128; }\n%s\n' "$1" > "$T/home/.local/bin/git"
+        chmod +x "$T/home/.local/bin/git" "$T/home/.local/bin/timeout"
+    }
+    app_git 'echo "fatal: error: 502" >&2; exit 128'
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"git clone of filmduel failed: fatal: error: 502"* ]]
+    app_git 'exec sleep 20'
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"stopped after 10 minutes"* && "$output" != *"failed"* ]]
+    cp "$T/minter" "$T/minter.ok"
+    SECONDS=0
+    # the token for the clone itself: the second one asked for
+    sed "2i [ \"\$1\" != --owner ] || mkdir $T/minted 2>/dev/null || exec sleep 20" "$T/minter.ok" > "$T/minter"
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ] && [ -d "$T/minted" ]
+    sed '2i [ "$1" != --installations ] || exec sleep 20' "$T/minter.ok" > "$T/minter"
+    run "$W" ensure-clones filmduel
+    [ "$status" -eq 1 ]
+    [ "$SECONDS" -lt 15 ]
+}
+
 # #417: ensure_clone's origin still names alexsiri7/filmduel after the move, and
 # archon's PAT cannot list the repo's PRs at either path; the App can.
 @test "worktree-trim lists a moved repo's open PRs through the GitHub App; no listing, nothing trimmed" {
@@ -960,4 +1068,79 @@ claude_versions() {
     [ "$status" -eq 0 ]
     [[ "$output" == *unproven* ]]
     [ "$(readlink "$T/home/.local/bin/claude")" = "$V/2.0" ]
+}
+
+# The App is installed on alexsiri7 and can write reli there; the stored token
+# cannot read it (#572).
+stub_app_only_repo() {
+    stub_moved_repo
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    printf 'reli\n' > "$T/projects"
+    rm -rf "$T/home/repos"
+    cat > "$T/minter" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  --installations) printf '1\talexsiri7\n2\tAlex-Siri-ltd\n' ;;
+  "--owner alexsiri7") echo ghs_apptoken ;;
+  *) exit 1 ;;
+esac
+STUB
+    printf '#!/usr/bin/env bash\ncat >/dev/null; [[ "$*" == */repos/alexsiri7/reli/git/refs* ]] && printf 422 || printf 404\n' > "$T/home/.local/bin/curl"
+    cat > "$T/home/.local/bin/git" <<'STUB'
+#!/usr/bin/env bash
+[ "${GH_TOKEN:-}" = ghs_apptoken ] && [[ "$*" == *"clone -q https://github.com/alexsiri7/reli.git "* ]] || { echo "fatal: repository not found" >&2; exit 128; }
+mkdir -p "${@: -1}/.git"
+STUB
+    chmod +x "$T/home/.local/bin/git"
+}
+
+@test "an alexsiri7 repo only the App can read: the probe passes and both forms of ensure-clones clone it" {
+    stub_app_only_repo
+    run "$W" repo-probe alexsiri7/reli
+    [ "$status" -eq 0 ]
+    for arg in alexsiri7/reli reli; do
+        rm -rf "$T/home/repos"
+        run "$W" ensure-clones "$arg"
+        [ "$status" -eq 0 ] || { echo "$arg: $output"; return 1; }
+        [ -d "$T/home/repos/reli/.git" ]
+    done
+}
+
+@test "gh-probe: an alexsiri7 repo only the App can write passes, and is not called moved" {
+    stub_app_only_repo
+    sed -i 's#^  \*"/git/refs"\*)#  *"repos/alexsiri7/reli/git/refs"*) echo "HTTP/2.0 404 Not Found"; exit 1 ;;\n&#' "$T/home/.local/bin/gh"
+    run "$W" gh-probe
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PASS gh: alexsiri7/reli is writable through the factory GitHub App (the stored token cannot write it"* ]]
+}
+
+@test "ensure-clones <owner/project> clones that owner's repo with the stored token, App mode off" {
+    cat > "$T/home/.local/bin/git" <<'STUB'
+#!/usr/bin/env bash
+[[ "$*" == *"clone -q https://github.com/Alex-Siri-ltd/reli.git "* ]] || exit 128
+mkdir -p "${@: -1}/.git"
+STUB
+    chmod +x "$T/home/.local/bin/git"
+    rm -rf "$T/home/repos"
+    run "$W" ensure-clones Alex-Siri-ltd/reli
+    [ "$status" -eq 0 ]
+    [ -d "$T/home/repos/reli/.git" ]
+    run "$W" ensure-clones evil/reli
+    [ "$status" -eq 66 ]
+    run "$W" ensure-clones Alex-Siri-ltd/notlisted
+    [ "$status" -eq 66 ]
+}
+
+@test "repo-probe: a 403 for a rate limit is no verdict, with the App's token or the stored one" {
+    stub_moved_repo
+    printf '#!/usr/bin/env bash\ncase "$*" in *"/git/refs"*) printf "HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\n"; exit 1 ;; esac\n' > "$T/home/.local/bin/gh"
+    run "$W" repo-probe alexsiri7/reli
+    [ "$status" -eq 75 ]
+    printf 'FACTORY_APP_ENABLED=1\n' >> "$T/home/.config/factory-gh-app/app.env"
+    printf '#!/usr/bin/env bash\ncat >/dev/null; printf "HTTP/2 403\\r\\n\\r\\n{\\"message\\":\\"You have exceeded a secondary rate limit.\\"}\\n403"\n' > "$T/home/.local/bin/curl"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 75 ]
+    printf '#!/usr/bin/env bash\ncat >/dev/null; printf "HTTP/2 403\\r\\nx-ratelimit-remaining: 4999\\r\\n\\r\\n{\\"message\\":\\"Resource not accessible by integration\\"}\\n403"\n' > "$T/home/.local/bin/curl"
+    run "$W" repo-probe Alex-Siri-ltd/filmduel
+    [ "$status" -eq 1 ]
 }

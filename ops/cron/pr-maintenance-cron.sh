@@ -130,7 +130,7 @@ log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 # ensure_hold_label <project> — create the hold label once per repo (same
 # idempotent pattern as issue-pickup-cron's ensure_labels; exists => no-op).
 ensure_hold_label() {
-  gh label create "$HOLD_LABEL" --repo "alexsiri7/$1" \
+  gh label create "$HOLD_LABEL" --repo "$(project_repo "$1")" \
     --color "5319E7" --description "Do not auto-merge, auto-review or auto-maintain" 2>/dev/null || true
 }
 
@@ -295,7 +295,7 @@ dependabot_upgrade_body() {
   cat <<EOF
 ## Upgrade \`$3\` to $4
 
-Dependabot's bump of \`$3\` to $4 ($1, directory \`$2\`) has had failing checks for over 24h: https://github.com/alexsiri7/$PROJECT/pull/$5
+Dependabot's bump of \`$3\` to $4 ($1, directory \`$2\`) has had failing checks for over 24h: https://github.com/$(project_repo "$PROJECT")/pull/$5
 
 ### Failing checks
 $checks
@@ -468,7 +468,7 @@ head_unchanged_for() {
 # "Reviewed commit:" is that head: a report on an earlier head is stale.
 review_not_ready_action() {
   local rows login type b64 body action reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
+  rows=$(gh api --paginate "repos/$(project_repo "$PROJECT")/issues/$1/comments" \
     --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 1
   [ -n "$rows" ] || return 1
@@ -514,7 +514,7 @@ report_verdict() {
 # when there is none, 2 when the comments cannot be read.
 latest_review_report() {
   local rows updated login type url b64 body reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
+  rows=$(gh api --paginate "repos/$(project_repo "$PROJECT")/issues/$1/comments" \
     --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 2
   while IFS=$'\t' read -r updated login type url b64; do
@@ -550,13 +550,13 @@ close_failed_run_pr() {
   log "$PROJECT: closed PR #$pr, left by failed archon run $run ($reason) and not reviewed ready at ${sha:0:7}"
   issue=$(pr_closing_issue "$5")
   [ -n "$issue" ] || return 0
-  if lachesis_release_issue "alexsiri7/$PROJECT" "$issue"; then
+  if lachesis_release_issue "$(project_repo "$PROJECT")" "$issue"; then
     released="Released archon:in-progress: $requeue_note"
   else
     log "$PROJECT: #$issue — could not release it for a fresh run after closing PR #$pr"
     released="Could not release archon:in-progress: it needs re-queueing by hand."
   fi
-  gh issue comment "$issue" --repo "alexsiri7/$PROJECT" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. $released
+  gh issue comment "$issue" --repo "$(project_repo "$PROJECT")" --body "PR #$pr was orphaned by failed archon run $run ($reason). Closed it so a fresh run can redo this; $pointer. $released
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
@@ -590,7 +590,7 @@ UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 label_change_times() {
   local n="$1" events
   shift
-  events=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$n/events" 2>/dev/null) || return 1
+  events=$(gh api --paginate "repos/$(project_repo "$PROJECT")/issues/$n/events" 2>/dev/null) || return 1
   printf '%s' "$events" | jq -r '
     select(type == "array") | .[]
     | select((.event == "labeled" or .event == "unlabeled") and (.label.name | IN($ARGS.positional[])))
@@ -639,7 +639,7 @@ unsafe_change_fresh() {
     echo "hold $UNSAFE_CHANGE_CHECK re-run did not start: it passed before the labels it reads last changed (screened issue${screened})"; return
   fi
   for id in $(printf '%s\n' "$stale" | cut -d' ' -f1); do
-    if ! gh run rerun "$id" --repo "alexsiri7/$PROJECT" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
+    if ! gh run rerun "$id" --repo "$(project_repo "$PROJECT")" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
       echo "hold could not re-run the stale $UNSAFE_CHANGE_CHECK check (run $id)"; return
     fi
   done
@@ -728,7 +728,7 @@ pr_scope_decision() {
     FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
-      if gh api "repos/alexsiri7/$PROJECT/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
+      if gh api "repos/$(project_repo "$PROJECT")/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
         echo wait
       else
         echo "hold no $UNSAFE_CHANGE_POLICY in this repo (screened issue${screened})"
@@ -798,7 +798,7 @@ merge_precondition_clear() {
   [ ! -f "$marker" ] || return 0
   case "$(held_review_get "$PROJECT" "$pr")" in *" owner "*) return 0 ;; esac
   [ -n "$view" ] || view=$(gh pr view "$pr" --json body,closingIssuesReferences 2>/dev/null) || view=""
-  found=$(merge_precondition_find "alexsiri7/$PROJECT" "$view") || rc=$?
+  found=$(merge_precondition_find "$(project_repo "$PROJECT")" "$view") || rc=$?
   case "$rc" in
     1) return 0 ;;
     2) log "$PROJECT: PR #$pr — could not read $found for a merge precondition, not promoting or merging it this tick"
@@ -817,7 +817,7 @@ The factory cannot confirm it is met. Remove the \`$HOLD_LABEL\` label once it i
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 || log "$PROJECT: PR #$pr — could not post the merge-precondition comment"
   trust_notify_once "$PROJECT" merge-precondition "$pr" \
-    "PR #$pr is held for the owner: $source states a precondition to meet before it merges. Remove $HOLD_LABEL once it is met. https://github.com/alexsiri7/$PROJECT/pull/$pr" \
+    "PR #$pr is held for the owner: $source states a precondition to meet before it merges. Remove $HOLD_LABEL once it is met. https://github.com/$(project_repo "$PROJECT")/pull/$pr" \
     "PR held for an owner precondition"
   log "$PROJECT: PR #$pr — $source states a precondition to meet before it merges; labelled $HOLD_LABEL for the owner"
   return 1
@@ -886,8 +886,9 @@ pr_checks_green() {
 # blocks. Sets SUPERSEDED_ISSUES and SUPERSEDED_MAIN for the close comment, so
 # never call it in a subshell.
 superseded_blocked() {
-  local pr="$1" repo="alexsiri7/$PROJECT" view fields state base author head oid cross created held
+  local pr="$1" repo view fields state base author head oid cross created held
   local refs body launched n issue rc=0
+  repo=$(project_repo "$PROJECT")
   SUPERSEDED_WHY="it could not be read" SUPERSEDED_ISSUES="" SUPERSEDED_MAIN=""
   view=$(gh pr view "$pr" --json state,author,headRefName,headRefOid,baseRefName,isCrossRepository,labels,body,createdAt,closingIssuesReferences 2>/dev/null) || return 0
   fields=$(printf '%s' "$view" | jq -er --arg hold "$HOLD_LABEL" --arg held "$TRUST_HELD_LABEL" '
@@ -1021,9 +1022,9 @@ for PROJECT in "${PROJECTS[@]}"; do
 
   cd "$REPO_DIR"
   ensure_hold_label "$PROJECT"
-  gh label create "$TRUST_HELD_LABEL" --repo "alexsiri7/$PROJECT" \
+  gh label create "$TRUST_HELD_LABEL" --repo "$(project_repo "$PROJECT")" \
     --color "d93f0b" --description "Held by the factory for the owner" 2>/dev/null || true
-  gh label create "$TRUST_SOURCE_VETTED_LABEL" --repo "alexsiri7/$PROJECT" \
+  gh label create "$TRUST_SOURCE_VETTED_LABEL" --repo "$(project_repo "$PROJECT")" \
     --color "0e8a16" --description "Every source issue of this factory PR is owner-vetted" 2>/dev/null || true
 
   # --- Tell each repo's unsafe-change check which factory PRs are exempt ---
@@ -1320,7 +1321,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     else
       log "$PROJECT: PR #$PR — could not merge, skipping"
       [ "$HELD_APPROVED" = 0 ] || trust_notify_once "$PROJECT" held-merge-failed "$PR" \
-        "held-pr-review approved PR #$PR on $PROJECT at ${SHA:0:10}, but it could not be merged ($STATE; see pr-maintenance.log). https://github.com/alexsiri7/$PROJECT/pull/$PR" \
+        "held-pr-review approved PR #$PR on $PROJECT at ${SHA:0:10}, but it could not be merged ($STATE; see pr-maintenance.log). https://github.com/$(project_repo "$PROJECT")/pull/$PR" \
         "Approved held PR not merging"
     fi
   done <<< "$CLEAN_PRS"
@@ -1389,12 +1390,13 @@ for PROJECT in "${PROJECTS[@]}"; do
     [ -n "$ISSUE_URL" ] && pr_on_hold "$PR" "$HOLD" && continue
     if [ -z "$ISSUE_URL" ]; then
       log "$PROJECT: dependabot PR #$PR ($PKG $VERSION) red for $((RED_FOR / 3600))h — filing an upgrade issue"
-      ISSUE_URL=$(gh issue create --repo "alexsiri7/$PROJECT" \
+      ISSUE_URL=$(gh issue create --repo "$(project_repo "$PROJECT")" \
           --title "Upgrade $PKG to $VERSION in $DIR and fix what breaks" \
           --label "bug,archon:queued" \
           --body "$(dependabot_upgrade_body "$ECO" "$DIR" "$PKG" "$VERSION" "$PR" "$HEAD" "$CHECKS")" \
           2>>"$LOG_DIR/pr-maintenance-errors.log" | tail -1) || true
-      if ! [[ "$ISSUE_URL" =~ ^https://github\.com/alexsiri7/[^/]+/issues/[0-9]+$ ]]; then
+      if ! [[ "$ISSUE_URL" =~ ^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$ ]] \
+          || ! is_project_repo "$PROJECT" "${BASH_REMATCH[1]}"; then
         log "$PROJECT: PR #$PR — could not file the upgrade issue (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
         continue
       fi

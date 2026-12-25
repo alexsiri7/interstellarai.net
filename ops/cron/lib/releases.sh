@@ -4,8 +4,8 @@
 #
 # Why (#248): the cron hardcoded the 7 original projects, so every repo
 # onboarded later (catscape-watchface, zoomies, punland, ...) was never
-# released and nothing said so. The cron now releases every project in
-# archon-projects.txt except those this lib excludes, and pipeline-health
+# released and nothing said so. The cron now releases every active
+# project except those this lib excludes, and pipeline-health
 # flags a project whose main has gone unreleased for 48h by the same rules,
 # so a missing clone or a broken cron surfaces as well.
 #
@@ -52,10 +52,17 @@
 [ -n "${_ARCHON_RELEASES_SH:-}" ] && return 0
 _ARCHON_RELEASES_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # shellcheck source=lib/deadlines.sh
 source "$(dirname "${BASH_SOURCE[0]}")/deadlines.sh"
 
-RELEASE_OWNER="${RELEASE_OWNER:-alexsiri7}"
+# release_repo <project> — <owner>/<repo>; $RELEASE_OWNER, when set, overrides
+# the owner the project list names.
+release_repo() {
+  if [ -n "${RELEASE_OWNER:-}" ]; then printf '%s\n' "$RELEASE_OWNER/$1"; else project_repo "$1"; fi
+}
 # Space-separated slugs daily-release-cron.sh must never release, from the
 # environment or $DAILY_RELEASE_OPT_OUT_FILE (default
 # ~/.config/archon-cron/daily-release.env, sourced when present, values there
@@ -279,14 +286,14 @@ sys.exit(0)
 release_classify() {
   local project="$1" paths path content shape pattern first_path=""
   local best_mode="none" best_path="" best_pattern=""
-  paths=$(gh api "repos/$RELEASE_OWNER/$project/git/trees/main?recursive=1" \
+  paths=$(gh api "repos/$(release_repo "$project")/git/trees/main?recursive=1" \
     --jq '.tree[] | select(.type == "blob") | .path | select(test("^\\.github/workflows/release[^/]*\\.ya?ml$"; "i"))' \
     2>/dev/null) || return 2
   [ -z "$paths" ] && return 3
   while IFS= read -r path; do
     [ -n "$path" ] || continue
     [ -z "$first_path" ] && first_path="$path"
-    content=$(gh api "repos/$RELEASE_OWNER/$project/contents/$path?ref=main" --jq '.content' 2>/dev/null \
+    content=$(gh api "repos/$(release_repo "$project")/contents/$path?ref=main" --jq '.content' 2>/dev/null \
       | base64 -d 2>/dev/null) || return 2
     [ -n "$content" ] || return 2
     shape=$(printf '%s\n' "$content" | _release_trigger_shape) || return 2
@@ -440,7 +447,7 @@ _release_unreadable_check() {
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   if [ "$notified" = 0 ] && [ "$((now - since))" -ge "$RELEASE_LAG_SECONDS" ]; then
     if notify_checked "Release workflow unreadable: $project" \
-         "$project: could not read its release workflow(s) on GitHub for over $((RELEASE_LAG_SECONDS / 3600))h (since $(date -u -d "@$since" '+%Y-%m-%dT%H:%M:%SZ')). daily-release-cron.sh cannot release it and release_lag_check cannot tell whether it is current. Check: the project's slug in archon-projects.txt, gh auth, and whether the repo was renamed or removed. https://github.com/$RELEASE_OWNER/$project" \
+         "$project: could not read its release workflow(s) on GitHub for over $((RELEASE_LAG_SECONDS / 3600))h (since $(date -u -d "@$since" '+%Y-%m-%dT%H:%M:%SZ')). daily-release-cron.sh cannot release it and release_lag_check cannot tell whether it is current. Check: the project's entry in the project list, gh auth, and whether the repo was renamed or removed. https://github.com/$(release_repo "$project")" \
          high warning; then
       notified="$now"
     fi
@@ -471,7 +478,7 @@ _release_lag_evidence_unreadable_check() {
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   if [ "$notified" = 0 ] && [ "$((now - since))" -ge "$RELEASE_LAG_SECONDS" ]; then
     if notify_checked "Release lag evidence unreadable: $project" \
-         "$project: could not read the GitHub evidence release_lag_check needs (a tag listing, a workflow's runs, or a commit comparison/count) for over $((RELEASE_LAG_SECONDS / 3600))h (since $(date -u -d "@$since" '+%Y-%m-%dT%H:%M:%SZ')). release_lag_check cannot tell whether $project is current. Check: gh auth and GitHub's API status. https://github.com/$RELEASE_OWNER/$project" \
+         "$project: could not read the GitHub evidence release_lag_check needs (a tag listing, a workflow's runs, or a commit comparison/count) for over $((RELEASE_LAG_SECONDS / 3600))h (since $(date -u -d "@$since" '+%Y-%m-%dT%H:%M:%SZ')). release_lag_check cannot tell whether $project is current. Check: gh auth and GitHub's API status. https://github.com/$(release_repo "$project")" \
          high warning; then
       notified="$now"
     fi
@@ -496,7 +503,7 @@ _release_lag_evidence_unreadable_clear() { # <project>
 # dispatch run (#248 R1, R2/R3).
 _release_dispatch_evidence() {
   local project="$1" path="$2"
-  gh api "repos/$RELEASE_OWNER/$project/actions/workflows/${path##*/}/runs?event=workflow_dispatch" \
+  gh api "repos/$(release_repo "$project")/actions/workflows/${path##*/}/runs?event=workflow_dispatch" \
     --jq '[.workflow_runs[] | select(.status=="completed" and .conclusion=="success")][0].created_at // ""' 2>/dev/null
 }
 
@@ -551,7 +558,7 @@ release_lag_check() {
 
   case "$mode" in
     tag)
-      if ! refs=$(gh api --paginate "repos/$RELEASE_OWNER/$project/git/matching-refs/tags/$(_release_glob_prefix "$pattern")" \
+      if ! refs=$(gh api --paginate "repos/$(release_repo "$project")/git/matching-refs/tags/$(_release_glob_prefix "$pattern")" \
             --jq '.[].ref' 2>/dev/null); then
         log "release-lag: $project — could not list $pattern tags, skipping"
         _release_lag_evidence_unreadable_check "$project" "$now"
@@ -584,7 +591,7 @@ release_lag_check() {
       fi
       ;;
     none)
-      if ! refs=$(gh api --paginate "repos/$RELEASE_OWNER/$project/git/matching-refs/tags/$(_release_glob_prefix "$RELEASE_FALLBACK_TAG_PATTERN")" \
+      if ! refs=$(gh api --paginate "repos/$(release_repo "$project")/git/matching-refs/tags/$(_release_glob_prefix "$RELEASE_FALLBACK_TAG_PATTERN")" \
             --jq '.[].ref' 2>/dev/null); then
         log "release-lag: $project — could not list release tags, skipping"
         _release_lag_evidence_unreadable_check "$project" "$now"
@@ -596,14 +603,14 @@ release_lag_check() {
   if [ -n "$tag" ]; then
     if [ "$mode" = dispatch ]; then
       local raw
-      if raw=$(gh api --paginate --slurp "repos/$RELEASE_OWNER/$project/commits?sha=main&since=$tag" 2>/dev/null); then
+      if raw=$(gh api --paginate --slurp "repos/$(release_repo "$project")/commits?sha=main&since=$tag" 2>/dev/null); then
         out=$(printf '%s' "$raw" \
           | jq -r '[.[][].commit.committer.date] as $d | "\($d|length) \($d|min // "")"' 2>/dev/null) || out=""
       else
         out=""
       fi
     else
-      out=$(gh api "repos/$RELEASE_OWNER/$project/compare/$tag...main" \
+      out=$(gh api "repos/$(release_repo "$project")/compare/$tag...main" \
         --jq '"\(.ahead_by) \([.commits[].commit.committer.date] | min // "")"' 2>/dev/null) || out=""
     fi
     ahead="${out%% *}"; oldest="${out#* }"
@@ -616,7 +623,7 @@ release_lag_check() {
       ahead=0
     fi
   else
-    out=$(gh api "repos/$RELEASE_OWNER/$project/commits?sha=main&until=$cutoff&per_page=1" \
+    out=$(gh api "repos/$(release_repo "$project")/commits?sha=main&until=$cutoff&per_page=1" \
       --jq 'length' 2>/dev/null) || out=""
     if ! [[ "$out" =~ ^[0-9]+$ ]]; then
       log "release-lag: $project — could not list main commits, skipping"
@@ -640,7 +647,7 @@ release_lag_check() {
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   if [ "$notified" = 0 ]; then
     if notify_checked "Unreleased: $project" \
-         "$project: ${ahead} commit(s) on main not released since ${tag:-the repo started}, oldest ${oldest}. daily-release-cron.sh releases at 08:00; check ~/.local/state/archon-cron/logs/daily-release.log. https://github.com/$RELEASE_OWNER/$project/releases" \
+         "$project: ${ahead} commit(s) on main not released since ${tag:-the repo started}, oldest ${oldest}. daily-release-cron.sh releases at 08:00; check ~/.local/state/archon-cron/logs/daily-release.log. https://github.com/$(release_repo "$project")/releases" \
          high warning; then
       notified="$now"
     fi

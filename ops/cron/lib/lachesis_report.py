@@ -116,7 +116,8 @@ class Lachesis:
 
     def __init__(self, url: str, token: str) -> None:
         self.url = url
-        self.token = token
+        # A stray CR would make http.client refuse the header and quote the token.
+        self.token = token.strip()
         self.session: str | None = None
         self._id = 0
 

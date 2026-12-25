@@ -16,6 +16,8 @@ setup() {
     export -f log
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "${SCRIPT_FILE%/*}/lib/project-repo.sh"
     load_fn dir_size_mb
     load_fn autoclean_step
     load_fn bun_pm_cache
@@ -354,6 +356,13 @@ make_worktree_sandbox() {
     grep -q '^gh pr list --repo alexsiri7/reli ' "$GH_CALLS"
     [ ! -e "$fd/task-archon-ship-7" ]
     [[ "$output" == *"pruned 1 stale worktrees for filmduel"* ]]
+}
+
+@test "a moved project's workspace is found under the owner archon recorded it with" {
+    make_worktree_sandbox
+    export ARCHON_PROJECTS_FILE="$STATE_DIR/projects"
+    echo Alex-Siri-ltd/reli > "$ARCHON_PROJECTS_FILE"
+    [ "$(archon_project_worktrees reli | grep -cxF "$MODERN/task-archon-ship-4")" -eq 1 ]
 }
 
 @test "autoclean_stale_worktrees leaves a checkout that is not a registered project alone, silently" {

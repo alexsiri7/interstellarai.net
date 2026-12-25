@@ -132,20 +132,20 @@ PROMOTED_ISSUES=()
 ensure_labels() {
   local repo="$1"
   for label in archon:queued archon:in-progress archon:triage-in-progress archon:done archon:failed archon:skipped archon:blocked; do
-    gh label create "$label" --repo "alexsiri7/$repo" \
+    gh label create "$label" --repo "$(project_repo "$repo")" \
       --color "c2e0c6" --description "Archon pipeline state" 2>/dev/null || true
   done
   # The ship circuit breaker parks with it (lib/ship-breaker.sh); a missing
   # label fails its whole `gh issue edit`.
-  gh label create "manual-review" --repo "alexsiri7/$repo" \
+  gh label create "manual-review" --repo "$(project_repo "$repo")" \
     --color "d93f0b" --description "Needs a human before the factory touches it" 2>/dev/null || true
-  gh label create "$TRUST_APPROVED_LABEL" --repo "alexsiri7/$repo" \
+  gh label create "$TRUST_APPROVED_LABEL" --repo "$(project_repo "$repo")" \
     --color "0e8a16" --description "Owner vetted: the factory may work this bridge-filed issue" 2>/dev/null || true
-  gh label create "$SCREEN_AUTO_LABEL" --repo "alexsiri7/$repo" \
+  gh label create "$SCREEN_AUTO_LABEL" --repo "$(project_repo "$repo")" \
     --color "c2e0c6" --description "Passed automated screening: the factory may work this bridge-filed issue" 2>/dev/null || true
-  gh label create "$SCREEN_RESTATED_LABEL" --repo "alexsiri7/$repo" \
+  gh label create "$SCREEN_RESTATED_LABEL" --repo "$(project_repo "$repo")" \
     --color "c2e0c6" --description "The factory works this issue from screening's restatement only" 2>/dev/null || true
-  gh label create "$TRUST_HELD_LABEL" --repo "alexsiri7/$repo" \
+  gh label create "$TRUST_HELD_LABEL" --repo "$(project_repo "$repo")" \
     --color "d93f0b" --description "Held by the factory for the owner" 2>/dev/null || true
 }
 
@@ -164,12 +164,12 @@ ensure_labels() {
 has_open_blockers() {
   local project="$1" issue_num="$2"
   local blockers children
-  blockers=$(gh api "repos/alexsiri7/$project/issues/$issue_num/dependencies/blocked_by" \
+  blockers=$(gh api "repos/$(project_repo "$project")/issues/$issue_num/dependencies/blocked_by" \
     --jq '[.[] | select(.state == "open")] | length' 2>/dev/null || echo 0)
   if [ "${blockers:-0}" -gt 0 ]; then
     return 0
   fi
-  children=$(gh api "repos/alexsiri7/$project/issues/$issue_num/sub_issues" \
+  children=$(gh api "repos/$(project_repo "$project")/issues/$issue_num/sub_issues" \
     --jq '[.[] | select(.state == "open")] | length' 2>/dev/null || echo 0)
   [ "${children:-0}" -gt 0 ]
 }
@@ -184,13 +184,13 @@ has_open_blockers() {
 # ("no longer depends on #9", "not blocked by #9", "was blocked by #9"), and a
 # named ref that is a PR, is closed or does not resolve (404, or 410 for a repo
 # with issues disabled) is ignored, so a typo cannot hold an issue forever. A
-# body-named ref outside alexsiri7's own repos is never looked up or recorded —
+# body-named ref outside the issue's own repo and alexsiri7's is never looked up or recorded —
 # the body is someone else's text, and this is the owner's token.
 # Prints `owner/repo<TAB>number<TAB>source` (dependency, sub-issue or body), one
 # per blocker. Exit 0 with blockers, 1 with none, 2 when a lookup failed: unlike
 # has_open_blockers this one gates a launch, so the caller fails closed.
 launch_blockers() {
-  local project="$1" issue="$2" body="${3:-}" this="alexsiri7/$1" found named ref r n out owner
+  local project="$1" issue="$2" body="${3:-}" this="$(project_repo "$1")" found named ref r n src out owner
   local open='.[] | select(.state == "open") | [(.repository_url | sub("^.*/repos/"; "")), .number'
   found=$(gh api "repos/$this/issues/$issue/dependencies/blocked_by?per_page=100" \
     --jq "$open, \"dependency\"] | @tsv" 2>/dev/null) || return 2
@@ -225,12 +225,12 @@ launch_blockers() {
           *) r="$this" ;;
         esac
         n="${ref##*[#/]}"
-        [ "${r,,}" = "${this,,}" ] && r="$this"
+        is_project_repo "$project" "$r" && r="$this"
         # Only the owner's own repos: a body can name anyone's issue number,
         # but a blocker worth looking up (and, downstream, recording as a
         # native link or asking Lachesis about) must be one the factory's
         # token actually has standing over.
-        owner="${r%%/*}"; [ "${owner,,}" = "alexsiri7" ] || continue
+        owner="${r%%/*}"; [ "$r" = "$this" ] || [ "${owner,,}" = "alexsiri7" ] || continue
         [ "$r" = "$this" ] && [ "$n" = "$issue" ] && continue
         printf '%s\t%s\n' "$r" "$n"
       done | awk '!seen[tolower($0)]++' | head -n 10)
@@ -245,7 +245,12 @@ launch_blockers() {
     [ "$out" = $'issue\topen' ] && found+=$'\n'"$r"$'\t'"$n"$'\tbody'
   done <<<"$named"
 
-  found=$(awk -F'\t' 'NF == 3 && !seen[tolower($1) "#" $2]++' <<<"$found")
+  # GitHub names a transferred repository by its new owner.
+  found=$(while IFS=$'\t' read -r r n src; do
+      [ -n "$src" ] || continue
+      is_project_repo "$project" "$r" && r="$this"
+      printf '%s\t%s\t%s\n' "$r" "$n" "$src"
+    done <<<"$found" | awk -F'\t' '!seen[tolower($1) "#" $2]++')
   [ -n "$found" ] || return 1
   printf '%s\n' "$found"
 }
@@ -253,7 +258,7 @@ launch_blockers() {
 # blocker_refs <project> — launch_blockers' lines on stdin as one phrase,
 # "#50 (sub-issue), owner/other#7 (dependency)".
 blocker_refs() {
-  awk -F'\t' -v this="alexsiri7/$1" '
+  awk -F'\t' -v this="$(project_repo "$1")" '
     { printf "%s%s#%s (%s)", (NR > 1 ? ", " : ""), (tolower($1) == tolower(this) ? "" : $1), $2, $3 }'
 }
 
@@ -265,7 +270,7 @@ blocker_refs() {
 # the hold. Exit 1 when it is not, 2 when the comments could not be read.
 blocked_verdict_recent() {
   local newest at verdict
-  newest=$(gh api --paginate "repos/alexsiri7/$1/issues/$2/comments" \
+  newest=$(gh api --paginate "repos/$(project_repo "$1")/issues/$2/comments" \
     --jq '.[-1] // empty | [.created_at, ((.body // "") | startswith("archon-ship finished without a PR: '"$VERDICT_BLOCKED"'"))] | @tsv' \
     2>/dev/null) || return 2
   IFS=$'\t' read -r at verdict <<<"$(tail -n 1 <<<"$newest")"
@@ -302,9 +307,7 @@ auto_triage() {
   local project="$1" launch_smoke_re='^(\[Sentry\] )?launch-smoke '
   local repo_dir="$BASE_DIR/$project"
 
-  if [ ! -d "$repo_dir/.git" ]; then
-    return
-  fi
+  if [ -n "$(project_setup_gap "$project")" ]; then return; fi
   [ "$QUOTA_HELD" = 1 ] && return
   [ "${GH_FACTORY_HELD:-0}" = 1 ] && return
 
@@ -322,7 +325,7 @@ auto_triage() {
   fi
 
   local issues
-  issues=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
+  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
     --json number,labels,createdAt,author,title,body 2>/dev/null || echo "[]")
   issues=$(trust_filter_issues "$project" <<<"$issues")
 
@@ -342,14 +345,14 @@ auto_triage() {
     # --paginate: the API lists events oldest first, 30 to a page, so on a long
     # thread page one ends days before the label was last added (see
     # unstick_stale). Each page prints its matches; the last line is the newest.
-    labeled_at=$(gh api --paginate "repos/alexsiri7/$project/issues/$stale_num/events" \
+    labeled_at=$(gh api --paginate "repos/$(project_repo "$project")/issues/$stale_num/events" \
       --jq '.[] | select(.event=="labeled" and .label.name=="archon:triage-in-progress") | .created_at' 2>/dev/null | tail -n 1)
     [ -z "$labeled_at" ] || [ "$labeled_at" = "null" ] && continue
     labeled_sec=$(date -d "$labeled_at" +%s 2>/dev/null || echo 0)
     label_age=$((now_sec - labeled_sec))
     [ "$label_age" -lt "$STUCK_AGE_SECONDS" ] && continue
     log "$project: #$stale_num — triage-in-progress for ${label_age}s with no run, retrying triage"
-    if gh issue edit "$stale_num" --repo "alexsiri7/$project" \
+    if gh issue edit "$stale_num" --repo "$(project_repo "$project")" \
         --remove-label "archon:triage-in-progress" 2>/dev/null; then
       issues=$(echo "$issues" | jq --argjson n "$stale_num" \
         'map(if .number == $n then .labels |= map(select(.name != "archon:triage-in-progress")) else . end)')
@@ -385,7 +388,7 @@ auto_triage() {
     # one triage run on leaves and the root waits for the whole chain. Fixes #63.
     if has_open_blockers "$project" "$num"; then
       log "$project: labeling #$num archon:blocked (untriaged, open blockers)"
-      if gh issue edit "$num" --repo "alexsiri7/$project" \
+      if gh issue edit "$num" --repo "$(project_repo "$project")" \
           --add-label "archon:blocked" 2>/dev/null; then
         SUMMARY_BLOCKED=$((SUMMARY_BLOCKED + 1))
       else
@@ -404,7 +407,7 @@ auto_triage() {
 
   [ -z "$triage_issue" ] && return
 
-  gh issue edit "$triage_issue" --repo "alexsiri7/$project" \
+  gh issue edit "$triage_issue" --repo "$(project_repo "$project")" \
     --add-label "archon:triage-in-progress" 2>/dev/null || true
 
   cd "$repo_dir"
@@ -440,12 +443,12 @@ dedupe_sentry() {
   # Trusted authors only, open and closed: a stranger can file a Sentry-shaped
   # body and close it as completed, which would make it the survivor the real
   # Sentry issues get closed against.
-  open_json=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
+  open_json=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
     --json number,body,labels,author 2>/dev/null || echo "[]")
   # Author only: this phase starts no archon run, and the issues it dedupes
   # are the Sentry bridges' own, which the bridge check would drop.
   open_json=$(TRUST_AUTHOR_ONLY=1 trust_filter_issues "$project" <<<"$open_json")
-  closed_json=$(gh issue list --repo "alexsiri7/$project" --state closed --limit 100 \
+  closed_json=$(gh issue list --repo "$(project_repo "$project")" --state closed --limit 100 \
     --json number,body,stateReason,author 2>/dev/null || echo "[]")
   closed_json=$(TRUST_AUTHOR_ONLY=1 TRUST_QUIET=1 trust_filter_issues "$project" <<<"$closed_json")
 
@@ -460,7 +463,7 @@ dedupe_sentry() {
       log "$project: #$num duplicates #$survivor (Sentry $sentry_id) but is human-owned, leaving it"
       continue
     fi
-    if gh issue close "$num" --repo "alexsiri7/$project" --duplicate-of "$survivor" \
+    if gh issue close "$num" --repo "$(project_repo "$project")" --duplicate-of "$survivor" \
         --comment "Duplicate of #$survivor: both carry Sentry issue $sentry_id. Closed by issue-pickup's Sentry dedupe.
 
 <!-- lachesis:automated -->" >/dev/null 2>&1; then
@@ -502,7 +505,7 @@ dedupe_sentry() {
 settle_parked() {
   local project="$1"
   local issues nums num verdict_file
-  issues=$(gh issue list --repo "alexsiri7/$project" --state open --label "archon:skipped" \
+  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --label "archon:skipped" \
     --limit 100 --json number,comments,author,labels 2>/dev/null || echo "[]")
   # Author only: a re-check starts no archon run; it closes or leaves the issue.
   issues=$(TRUST_AUTHOR_ONLY=1 trust_filter_issues "$project" <<<"$issues")
@@ -549,7 +552,7 @@ settle_parked() {
 # still tested every tick, so a permission granted later just works. An unmet
 # condition, or a lookup that failed, waits for the next tick without a word.
 recheck_owner_conditions() {
-  local project="$1" issues="$2" repo="alexsiri7/$1" row n park all labels
+  local project="$1" issues="$2" repo="$(project_repo "$1")" row n park all labels
   local rows login body trusted thread picked
   local c ev rc held evidence unreadable_note ids id answered
   local -a conditions unreadable
@@ -679,12 +682,12 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 # as stuck (e.g. previous run died from rate-limit or crash) and re-queue.
 # Uses the issue events API to find when the in-progress label was last added.
 # The repo is the one the owner's clone's origin names, falling back to
-# alexsiri7/<project>: gh's label filter is a search, and search at a moved
+# the owner the project list names: gh's label filter is a search, and search at a moved
 # repo's old owner lists nothing (filmduel#984 stuck in-progress, #424).
 unstick_stale() {
   local project="$1"
   local repo_dir="$BASE_DIR/$project"
-  local gh_repo; gh_repo=$(github_repo_of "$repo_dir") || gh_repo="alexsiri7/$project"
+  local gh_repo; gh_repo=$(github_repo_of "$repo_dir") || gh_repo="$(project_repo "$project")"
   local issues
   issues=$(gh issue list --repo "$gh_repo" --state open \
     --label "archon:in-progress" --limit 50 --json number,author,labels,title,body 2>/dev/null || echo "[]")
@@ -813,7 +816,7 @@ unstick_stale() {
 auto_queue() {
   local project="$1"
   local issues
-  issues=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
+  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
     --json number,labels,createdAt,author,title,body 2>/dev/null || echo "[]")
   issues=$(trust_filter_issues "$project" <<<"$issues")
 
@@ -862,7 +865,7 @@ auto_queue() {
     else
       log "$project: auto-queuing #$num (age ${age}s)"
     fi
-    if gh issue edit "$num" --repo "alexsiri7/$project" --add-label "$initial_label" 2>/dev/null; then
+    if gh issue edit "$num" --repo "$(project_repo "$project")" --add-label "$initial_label" 2>/dev/null; then
       if [ "$initial_label" = "archon:queued" ]; then
         QUEUED_ISSUES+=("$num")
       fi
@@ -879,7 +882,7 @@ promote_unblocked() {
   local project="$1"
   PROMOTED_ISSUES=()
   local blocked_json
-  blocked_json=$(gh issue list --repo "alexsiri7/$project" --state open \
+  blocked_json=$(gh issue list --repo "$(project_repo "$project")" --state open \
     --label "archon:blocked" --limit 100 --json number,author,labels,title,body 2>/dev/null || echo "[]")
   blocked_json=$(trust_filter_issues "$project" <<<"$blocked_json")
   SUMMARY_BLOCKED=$(echo "$blocked_json" | jq 'length' 2>/dev/null || echo 0)
@@ -894,7 +897,7 @@ promote_unblocked() {
       continue
     fi
     log "$project: #$num unblocked — promoting archon:blocked → archon:queued"
-    if gh issue edit "$num" --repo "alexsiri7/$project" \
+    if gh issue edit "$num" --repo "$(project_repo "$project")" \
         --remove-label "archon:blocked" --add-label "archon:queued" 2>/dev/null; then
       PROMOTED_ISSUES+=("$num")
       SUMMARY_PROMOTED=$((SUMMARY_PROMOTED + 1))
@@ -957,17 +960,15 @@ EXTRA_LAUNCHED=0   # launches this tick, not in the run list yet (fire_ship)
 # parked on the repo as it may have, or the Claude rate limit holds. A tick
 # starts one run per repo at most.
 ship_slot_busy() {
-  local project="$1"
-  local repo_dir="$BASE_DIR/$project"
-
-  if [ ! -d "$repo_dir/.git" ]; then
-    log "$project: no repo at $repo_dir, skipping"
+  local project="$1" runs n=0 why
+  why=$(project_setup_gap "$project")
+  if [ -n "$why" ]; then
+    log "$project: $why, skipping"
     SUMMARY_ACTION="skip"
-    SUMMARY_NOTE="repo missing"
+    SUMMARY_NOTE="not set up: $why"
     return 0
   fi
 
-  local runs n=0 why
   runs=$(ship_runs "$project")
   [ -z "$runs" ] || n=$(grep -c '' <<<"$runs")
   if [ "$n" -gt 0 ]; then
@@ -1044,7 +1045,7 @@ fire_ship() {
   # next_issue passes over, so it must not ride on a removal that can fail.
   local -a relabel=(--add-label "archon:in-progress")
   [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || relabel=(--remove-label "archon:queued" "${relabel[@]}")
-  gh issue edit "$issue" --repo "alexsiri7/$project" "${relabel[@]}" 2>/dev/null || true
+  gh issue edit "$issue" --repo "$(project_repo "$project")" "${relabel[@]}" 2>/dev/null || true
   SUMMARY_ACTION="pickup #$issue"
 
   cd "$repo_dir"
@@ -1110,7 +1111,7 @@ CLAIM_REFUSED=""
 CLAIM_RESERVED_LABEL=""
 CLAIM_TRIAGE_SKIP=""
 claim_ok() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" fresh state labels events l
+  local project="$1" issue="$2" repo="$(project_repo "$1")" fresh state labels events l
   CLAIM_REFUSED=""
   CLAIM_RESERVED_LABEL=""
   CLAIM_TRIAGE_SKIP=""
@@ -1156,7 +1157,7 @@ claim_ok() {
 # and claim_triage_skip read. Events come a page at a time, so readers look
 # across every page's output, not inside one page's --jq.
 skip_label_events() {
-  gh api --paginate "repos/alexsiri7/$1/issues/$2/events" \
+  gh api --paginate "repos/$(project_repo "$1")/issues/$2/events" \
     --jq '.[] | select((.event == "labeled" or .event == "unlabeled") and (.label.name == "archon:skipped" or .label.name == "archon:triage-in-progress")) | {at: .created_at, event, label: .label.name, actor: (.actor.login // "")}' 2>/dev/null
 }
 
@@ -1165,7 +1166,7 @@ skip_label_events() {
 # claim_ok), from its skip_label_events. Label pickup re-queues a park only by
 # removing archon:skipped, so there it is never one.
 claim_factory_park() {
-  local project="$1" issue="$2" events="$3" repo="alexsiri7/$1" labeled parked
+  local project="$1" issue="$2" events="$3" repo="$(project_repo "$1")" labeled parked
   labeled=$(jq -r 'select(.event == "labeled" and .label == "archon:skipped") | .at' <<<"$events" 2>/dev/null \
     | tail -n 1)
   [ -n "$labeled" ] || return 1
@@ -1206,7 +1207,7 @@ claim_triage_skip() {
 # new `labeled` event read on its own. False when the label could not be
 # removed.
 claim_release_triage_skip() {
-  local project="$1" issue="$2" repo="alexsiri7/$1"
+  local project="$1" issue="$2" repo="$(project_repo "$1")"
   gh issue edit "$issue" --repo "$repo" --remove-label "archon:skipped" >/dev/null 2>&1 || return 1
   gh issue comment "$issue" --repo "$repo" --body "The factory's own triage labelled this issue \`archon:skipped\`. While Lachesis orders the work that label is no one's decision, and it held this repository's pickup (alexsiri7/interstellarai.net#451). The factory removed it and runs the issue now; the run's outcome closes it with evidence, asks a question, or releases it. Add \`archon:skipped\` again to keep the factory off it.
 
@@ -1226,7 +1227,7 @@ pick_and_fire() {
   # issue B, declare A as a `blocked_by` dep of B. Don't rely on filing order,
   # issue number, or gh's list sort.
   local queued_json
-  queued_json=$(gh issue list --repo "alexsiri7/$project" --state open \
+  queued_json=$(gh issue list --repo "$(project_repo "$project")" --state open \
     --label "archon:queued" --limit 50 --json number,author,labels,title,body 2>/dev/null || echo "[]")
   queued_json=$(trust_filter_issues "$project" <<<"$queued_json")
 
@@ -1273,7 +1274,7 @@ pick_and_fire() {
     fi
     # A candidate unioned in above is missing from queued_json: read its body.
     if ! body=$(jq -er --argjson n "$cand" 'first(.[] | select(.number == $n) | .body // "")' <<<"$queued_json" 2>/dev/null) \
-        && ! body=$(gh issue view "$cand" --repo "alexsiri7/$project" --json body 2>/dev/null | jq -er '.body // ""'); then
+        && ! body=$(gh issue view "$cand" --repo "$(project_repo "$project")" --json body 2>/dev/null | jq -er '.body // ""'); then
       log "$project: #$cand — could not read its body; not launching blind"
       continue
     fi
@@ -1386,12 +1387,12 @@ lachesis_questions_blocking() {
 # blocks <issue>, 1 when none does, 2 when the open questions cannot be read.
 lachesis_question_open() {
   lachesis_questions_fetch || return 2
-  [ -n "$(lachesis_questions_blocking "$TRUST_OWNER/$1" "$2")" ]
+  [ -n "$(lachesis_questions_blocking "$(project_repo "$1")" "$2")" ]
 }
 
 # lachesis_issue_for <project> — the issue next_issue offers on <project>, if any.
 lachesis_issue_for() {
-  jq -r --arg repo "$TRUST_OWNER/$1" '
+  jq -r --arg repo "$(project_repo "$1")" '
     ([.issue // empty] + (.also_eligible // []))
     | map(select((.repo // "" | ascii_downcase) == ($repo | ascii_downcase)))
     | .[0].number // empty' <<<"$LACHESIS_NEXT_JSON" 2>/dev/null
@@ -1403,7 +1404,7 @@ lachesis_issue_for() {
 # decides. A Lachesis answering .repos without the repo has not registered it;
 # one answering no .repos at all falls back to the whole answer's reason.
 lachesis_why_none() {
-  jq -r --arg repo "$TRUST_OWNER/$1" '
+  jq -r --arg repo "$(project_repo "$1")" '
     if has("repos") then
       ((.repos | to_entries
         | map(select((.key | ascii_downcase) == ($repo | ascii_downcase))) | .[0].value)
@@ -1481,7 +1482,7 @@ lachesis_try() {
   # needs-owner-review hold, waits for the owner to vet it (archon:approved
   # releases it); a bridge issue not yet screened waits for lib/screen.sh,
   # which runs every tick and never holds for the owner.
-  if ! view=$(gh issue view "$issue" --repo "alexsiri7/$project" \
+  if ! view=$(gh issue view "$issue" --repo "$(project_repo "$project")" \
       --json number,author,labels,title,body 2>/dev/null); then
     log "$project: #$issue — could not read the issue; not starting archon this tick"
     return
@@ -1579,7 +1580,7 @@ lachesis_try() {
 # (the backlog unreadable, or eligible issues held for the budget's sake); 4
 # when every issue left is passed over.
 lachesis_fall_through() {
-  local project="$1" offered="$2" repo="alexsiri7/$1" label="$CLAIM_RESERVED_LABEL"
+  local project="$1" offered="$2" repo="$(project_repo "$1")" label="$CLAIM_RESERVED_LABEL"
   local refused="$SUMMARY_NOTE" backlog listed lines kind n rc
   local -a walk=() reserved=("$offered") held=()
   if ! backlog=$(lachesis_call get_backlog "$(jq -nc --arg r "$repo" '{repo: $r}')" 2>/dev/null) \
@@ -1653,7 +1654,7 @@ gh_depend_body_blockers() {
   while IFS=$'\t' read -r r n src; do
     [ "$src" = body ] || continue
     if ! id=$(gh api "repos/$r/issues/$n" --jq .id 2>/dev/null) || ! [[ "$id" =~ ^[0-9]+$ ]] \
-        || ! gh api --method POST "repos/alexsiri7/$project/issues/$issue/dependencies/blocked_by" \
+        || ! gh api --method POST "repos/$(project_repo "$project")/issues/$issue/dependencies/blocked_by" \
           -F issue_id="$id" >/dev/null 2>&1; then
       failed+=", $r#$n"
     fi
@@ -1669,10 +1670,11 @@ gh_depend_body_blockers() {
 # itself once they close. A native dependency in this repo is already one.
 # They mirror links the owner made; nothing is asked of anyone.
 lachesis_hold_blocked() {
-  local project="$1" issue="$2" lines="$3" r n src failed="" recorded=0 refs
+  local project="$1" issue="$2" lines="$3" r n src failed="" recorded=0 refs this
+  this=$(project_repo "$project")
   local -a cross=()
   while IFS=$'\t' read -r r n src; do
-    if [ "${r,,}" != "alexsiri7/${project,,}" ]; then
+    if [ "${r,,}" != "${this,,}" ]; then
       cross+=("$r#$n")
     elif [ "$src" != dependency ]; then
       if lachesis_depend "$project" "$issue" "$n"; then recorded=1; else failed+=", add_dependency #$n"; fi
@@ -1708,7 +1710,7 @@ lachesis_hold_blocked() {
 # can comment the note (SEC-25, #493). A default to run it again needs nothing here.
 # A close or dependency that fails launches nothing either; tried next tick.
 settle_defaulted() {
-  local project="$1" issue="$2" repo="alexsiri7/$1" newest by body action blocker
+  local project="$1" issue="$2" repo="$(project_repo "$1")" newest by body action blocker
   local re="<!-- archon-settle-default: ($SETTLE_DEFAULT_ACTION_RE) -->"
   newest=$(gh api --paginate "repos/$repo/issues/$issue/comments" \
     --jq '.[-1] // empty | "\(.user.login // "")\u001f\(.body | @json)"' 2>/dev/null \

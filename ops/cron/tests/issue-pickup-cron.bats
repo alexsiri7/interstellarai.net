@@ -1720,6 +1720,44 @@ handoff_notes() {
     [ "$(grep -c '^next_issue' "$LACHESIS_ARGV")" -eq 1 ]
 }
 
+@test "a project missing from the wrapper's list is neither claimed nor triaged until it is there" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42
+    echo '[{"number":50,"labels":[],"createdAt":"2026-01-01T00:00:00Z"}]' > "$T/fixtures/open.json"
+    load_fn auto_triage
+    export ARCHON_RUN_AS=archon ARCHON_GATE_FILE="$T/gate" ONBOARD_STATE_DIR="$T/onboard"
+    echo 'testproj-other' > "$ARCHON_GATE_FILE"
+
+    lachesis_pick testproj
+    auto_triage testproj
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$SUMMARY_ACTION" = skip ]
+
+    echo 'testproj  # added' >> "$ARCHON_GATE_FILE"
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+}
+
+@test "lachesis: an Alex-Siri-ltd project's issue is launched, and its own #N is a blocker" {
+    lachesis_on
+    export ARCHON_PROJECTS_FILE="$T/projects"
+    echo 'Alex-Siri-ltd/testproj' > "$ARCHON_PROJECTS_FILE"
+    next_offers Alex-Siri-ltd/testproj 42
+    issue_json 42
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "pickup #42" ]
+    grep -q -- "issue edit 42 --repo Alex-Siri-ltd/testproj --add-label archon:in-progress$" "$GH_ARGV"
+
+    gh() { case "$*" in
+        *blocked_by*|*sub_issues*) : ;;
+        "api repos/Alex-Siri-ltd/testproj/issues/7 "*) printf 'issue\topen\n' ;;
+        *) echo "HTTP 404"; return 1 ;;
+    esac; }
+    run launch_blockers testproj 42 "Blocked by #7."
+    [ "$output" = "$(printf 'Alex-Siri-ltd/testproj\t7\tbody')" ]
+}
+
 @test "lachesis: nothing offered for the repo launches nothing and says why" {
     lachesis_on
     echo '{"issue": null, "reason": "budget_spent", "explanation": "The sprint budget is spent.", "blocked": []}' > "$T/fixtures/next.json"
@@ -2645,6 +2683,16 @@ issue_body() {
 
     [ "$status" -eq 0 ]
     [ "$output" = $'alexsiri7/otherrepo\t1479\tdependency\nalexsiri7/testproj\t50\tsub-issue' ]
+}
+
+@test "gate: a transferred repository's own blockers are its own, though GitHub names the new owner" {
+    printf 'Alex-Siri-ltd/testproj\t8\tdependency\n' > "$T/fixtures/blocker-list-42"
+    printf 'issue\topen\n' > "$T/fixtures/ref-alexsiri7-testproj-9"
+
+    run launch_blockers testproj 42 'Waits on https://github.com/Alex-Siri-ltd/testproj/issues/9.'
+
+    [ "$status" -eq 0 ]
+    [ "$output" = $'alexsiri7/testproj\t8\tdependency\nalexsiri7/testproj\t9\tbody' ]
 }
 
 @test "gate: an issue under an hour past its blocked verdict is not relaunched" {
