@@ -13,6 +13,17 @@
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
 # loop stops at the first failure, since a failed audit stays due.
 #
+# With --spare (every 30 minutes) it runs at most one audit, and only while
+# the Claude account the audit would run on (Lachesis route_run's,
+# lib/quota-pause.sh) has fuel to spare: read_fuel shows its use at least
+# SWEEP_SPARE_PERCENT (default 15, about a day's share of the week) of the
+# allowance below the pace for today. It starts nothing unless the factory runs
+# as archon (lib/run-as.sh), where that account is the one used, nor within
+# SWEEP_SPARE_RETRY_HOURS (default 12) of a sweep that failed or left its
+# audit due, so one audit is not run all day. One sweep runs at a time: a
+# spare one gives way at once, the nightly one waits up to an hour, then skips
+# the night.
+#
 # Five kinds have a workflow (audit_spec). The requirements kind's is the
 # override shipped in ops/host/archon-user/workflows/archon-requirements-audit.yaml,
 # which picks its specification itself and ignores the prompt. The security kind's
@@ -39,12 +50,33 @@
 #
 # Crontab:
 #   0 2 * * * <repo>/ops/cron/sweep-audits.sh >> ~/.local/state/archon-cron/logs/sweep-audits.log 2>&1
+#   15,45 * * * * <repo>/ops/cron/sweep-audits.sh --spare >> ~/.local/state/archon-cron/logs/sweep-audits-spare.log 2>&1
 
 set -uo pipefail
 
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="$HOME/.archon/sweep-state"
+
+SPARE=0 sweep_job=sweep-audits lock_wait=3600
+case "${1:-}" in
+  "") ;;
+  --spare) SPARE=1 sweep_job=sweep-audits-spare lock_wait=0 ;;
+  *) echo "usage: sweep-audits.sh [--spare]" >&2; exit 2 ;;
+esac
+
+# One sweep at a time, nightly or spare. Taken before anything is read, so the
+# run-as mode and the quota gate below are current when the wait ends. The
+# descriptor is closed for the archon runs (9>&-), so a process they leave behind
+# cannot keep the lock.
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/sweep.flock"
+if ! flock -w "$lock_wait" 9; then
+  echo "$(date -Is) [sweep-audits] another sweep is still running — nothing started"
+  exit 0
+fi
+
 # shellcheck source=lib/run-as.sh
 source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/lachesis.sh
@@ -53,13 +85,21 @@ source "$SCRIPT_DIR/lib/lachesis.sh"
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 # shellcheck source=lib/throttle.sh
 source "$SCRIPT_DIR/lib/throttle.sh"
-should_tick "sweep-audits" || exit 0
+should_tick "$sweep_job" || exit 0
 runas_may_launch "sweep-audits" || exit 0
+# Only the archon shim launches on the account Lachesis names; as asiri the audit
+# would spend a login whose fuel nobody checked.
+if [ "$SPARE" = 1 ] && ! runas_archon; then
+  echo "$(date -Is) [sweep-audits] spare sweep: only while the factory runs as archon (ARCHON_RUN_AS=$ARCHON_RUN_AS) — nothing started"
+  exit 0
+fi
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
 # shellcheck source=lib/quota-pause.sh
 source "$SCRIPT_DIR/lib/quota-pause.sh"
 # Every sweep is an archon run: none while the Claude account is rate limited.
+# A spare one asks as the audit it is, since spare_fuel judges the account named.
+[ "$SPARE" = 0 ] || export QUOTA_RUN_KIND=audit
 quota_may_launch "sweep-audits" || exit 0
 # shellcheck source=lib/claude-auth.sh
 source "$SCRIPT_DIR/lib/claude-auth.sh"
@@ -68,7 +108,6 @@ source "$SCRIPT_DIR/lib/human-labels.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
 BASE_DIR="/mnt/ext-fast"
-STATE_DIR="$HOME/.archon/sweep-state"
 LOG_DIR="$HOME/.archon/logs/sweep"
 
 # NTFY_TOPIC from Doppler (lib/secrets.sh). Fail loud if unset. CLAUDE_ACCOUNTS
@@ -95,8 +134,11 @@ notify() {
     -d "$msg" 2>/dev/null || true
 }
 
-# Args: outcome (ok|failed), reason (empty when ok), account dir.
+# Args: outcome (ok|failed), reason (empty when ok), account dir. A failure holds
+# spare sweeps back ($STATE_DIR/spare-held), as report_audit does for an audit
+# that ran but stays due.
 record_sweep() {
+  [ "$1" = ok ] || touch "$STATE_DIR/spare-held"
   printf 'last_run=%s\noutcome=%s\nreason=%s\nsweep=%s\nrepo=%s\naccount=%s\n' \
     "$(date +%s)" "$1" "$2" "$sweep_name" "$repo_name" "$3" > "$STATE_DIR/last-sweep"
   log "summary: outcome=$1${2:+ ($2)} sweep=$sweep_name repo=$repo_name account=${3:-none}"
@@ -264,7 +306,7 @@ sweep_once() {
     3) return 3 ;;
     *)
       sweep_name=- repo_name=-
-      notify "Sweep failed" "Lachesis could not be read — no audit run tonight" high x
+      notify "Sweep failed" "Lachesis could not be read — no audit run" high x
       record_sweep failed lachesis ""
       return 1 ;;
   esac
@@ -277,7 +319,7 @@ sweep_once() {
   sweep_name="${workflow#archon-}"
   [ -n "$capability" ] && prompt+=" Focus this audit on the $capability capability (specs/$capability/)."
 
-  log "=== nightly sweep: $sweep_name on $repo_name (Lachesis: $kind${capability:+/$capability}, model $model, $(jq -r .source <<<"$audit")) ==="
+  log "=== sweep: $sweep_name on $repo_name (Lachesis: $kind${capability:+/$capability}, model $model, $(jq -r .source <<<"$audit")) ==="
 
   if [[ "${model,,}" != *claude* ]]; then
     log "Lachesis names ${model:-no model} for audits; no workflow here runs it — not run"
@@ -348,6 +390,7 @@ sweep_once() {
         notify "Sweep unread: $repo_name" "$sweep_name ran, but GitHub would not show what it filed; reported failed so Lachesis keeps it due" default warning
       fi
     fi
+    [ "$outcome" != failed ] || touch "$STATE_DIR/spare-held"
     usage=$(python3 -B "$SCRIPT_DIR/lib/archon_run_tokens.py" "$workflow" "$repo" \
       "$(date -u -d "@$since_epoch" '+%F %T')") || log "the run's tokens could not be read — reporting 0 and the offered model"
     jq -e 'has("tokens_in")' <<<"$usage" >/dev/null 2>&1 || usage='{"tokens_in":0,"tokens_out":0}'
@@ -360,6 +403,7 @@ sweep_once() {
     if lachesis_call report_audit_run "$args" >/dev/null; then
       log "reported: outcome=$outcome issues=${issue_list:-none} $(jq -r '"model=\(.model) tokens=\(.tokens_in) in / \(.tokens_out) out"' <<<"$args")"
     else
+      touch "$STATE_DIR/spare-held"
       log "report_audit_run failed for $sweep_name on $repo_name"
       notify "Sweep not reported: $repo_name" "$sweep_name ($outcome) could not be reported to Lachesis; Lachesis keeps it due and will offer it again" default warning
     fi
@@ -430,7 +474,7 @@ sweep_once() {
   logfile="$LOG_DIR/${repo_name}-${sweep_name}-$(date +%Y%m%d).log"
 
   since_epoch=$(date +%s)
-  if CLAUDECODE=0 archon workflow run "$workflow" "$prompt" > "$logfile" 2>&1; then
+  if CLAUDECODE=0 archon workflow run "$workflow" "$prompt" > "$logfile" 2>&1 9>&-; then
     report_audit ok
     # A run whose findings GitHub would not show neither breaks nor extends a streak.
     [ "$outcome" = failed ] || rm -f "$STREAK_DIR/$(audit_key "$repo" "$kind" "$capability")"
@@ -446,11 +490,41 @@ sweep_once() {
   fi
 
   rm -f "$lock_file"
-  log "=== nightly sweep complete ==="
+  log "=== sweep complete ==="
   # A failed run stays due: stop for the night rather than retry it now.
   [ "${outcome:-failed}" != failed ] || return 4
   return 0
 }
+
+# spare_fuel — 0 when the account the quota gate chose (QUOTA_ACCOUNT, which the
+# archon shim asks for again at launch) may take work (lib/lachesis.sh) and is at
+# least SWEEP_SPARE_PERCENT of the allowance below its pace for today, 1 when it is
+# not, 2 when that could not be read or judged. Spare fuel on another account does
+# not count: the audit would spend this one's.
+spare_fuel() {
+  local fuel rc=0
+  fuel=$(lachesis_call read_fuel '{}') || return 2
+  jq -e --argjson spare "${SWEEP_SPARE_PERCENT:-15}" --arg account "$QUOTA_ACCOUNT" "$LACHESIS_ACCOUNT_USABLE_JQ"'
+    any(.accounts[]?; .name == $account and account_usable and (.pace.limit_percent - .used_percent) >= $spare)' \
+    <<<"$fuel" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || rc=2
+  return "$rc"
+}
+
+if [ "$SPARE" = 1 ]; then
+  SWEEP_MAX_AUDITS=1
+  held_at=$(stat -c %Y "$STATE_DIR/spare-held" 2>/dev/null || echo 0)
+  if [ $(( $(date +%s) - held_at )) -lt $(( ${SWEEP_SPARE_RETRY_HOURS:-12} * 3600 )) ]; then
+    log "spare sweep: a recent sweep failed or left its audit due — left to the nightly one"
+    exit 0
+  fi
+  rc=0; spare_fuel || rc=$?
+  case "$rc" in
+    0) ;;
+    1) log "spare sweep: the $QUOTA_ACCOUNT account has no fuel to spare — nothing started"; exit 0 ;;
+    *) log "spare sweep: the fuel left could not be read — nothing started"; exit 0 ;;
+  esac
+fi
 
 # Up to SWEEP_MAX_AUDITS audits per night (default 3), one after another, while the
 # quota gate allows and before SWEEP_DEADLINE_HOURS (default 5) have passed since the

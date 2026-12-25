@@ -3694,6 +3694,7 @@ check_cron_heartbeats() {
   heartbeat_watch_mtime morning-pass 1440 "$LOG_DIR/morning-pass.log"
   heartbeat_watch_mtime morning-pass-alerts 720 "$LOG_DIR/morning-pass-alerts.log"
   heartbeat_watch_mtime sweep-audits 1440 "$LOG_DIR/sweep-audits.log"
+  heartbeat_watch_mtime sweep-audits-spare 30 "$LOG_DIR/sweep-audits-spare.log"
   heartbeat_watch_mtime daily-release 1440 "$LOG_DIR/daily-release.log"
   heartbeat_watch_mtime musenmingle-digest 1440 "$LOG_DIR/musenmingle-digest.log"
   heartbeat_watch_mtime tool-freshness 10080 "$LOG_DIR/tool-freshness.log"

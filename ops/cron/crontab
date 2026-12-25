@@ -33,6 +33,8 @@
 # On the owner's Claude account: reviews the PRs held by `hold` or needs-owner-review in every repo, and tells the owner what waits for ops-approve.sh (see the script).
 20,50 * * * * /mnt/ext-fast/interstellarai.net/ops/cron/held-pr-review.sh >> /home/asiri/.local/state/archon-cron/logs/held-pr-review.log 2>&1
 0 2 * * * /mnt/ext-fast/interstellarai.net/ops/cron/sweep-audits.sh >> /home/asiri/.local/state/archon-cron/logs/sweep-audits.log 2>&1
+# Between nights: one due audit at a time, only while a Claude account is well behind its pace for the day.
+15,45 * * * * /mnt/ext-fast/interstellarai.net/ops/cron/sweep-audits.sh --spare >> /home/asiri/.local/state/archon-cron/logs/sweep-audits-spare.log 2>&1
 0 4 * * 0 /mnt/ext-fast/interstellarai.net/ops/cron/system-maintenance.sh >> /home/asiri/.local/state/archon-cron/logs/system-maintenance.log 2>&1
 0 3 * * 0 /mnt/ext-fast/interstellarai.net/ops/cron/archon-update.sh >> /home/asiri/.local/state/archon-cron/logs/archon-update.log 2>&1
 # Retries a deferred engine sync every 10 minutes (off the :00/:15 launch minutes); a no-op unless the last run deferred.
