@@ -1577,6 +1577,7 @@ STUB
     load_fn lachesis_issue_for
     load_fn lachesis_why_none
     load_fn lachesis_pick
+    load_fn lachesis_claim_ok
     load_fn lachesis_try
     load_fn lachesis_hold_untrusted
     load_fn lachesis_fall_through
@@ -2041,6 +2042,41 @@ pickup_status() { lachesis_status_get "$LACHESIS_STATE_DIR/pickup-testproj" "$1"
     [ "$(grep -c '^next_issue' "$LACHESIS_ARGV")" -eq 1 ]
     [ "$(grep -c '^get_backlog' "$LACHESIS_ARGV")" -eq 1 ]
     [ "$(pickup_status refused_since)" = 0 ]
+}
+
+@test "lachesis: an unscreened human-intent issue is passed for the next eligible one (#592)" {
+    lachesis_on
+    issue_json 45
+    backlog_of 42 45
+    local label
+    for label in venue-request content-report; do
+        : > "$GH_ARGV"
+        SUMMARY_ACTION="none"
+        next_offers alexsiri7/testproj 42
+        issue_json 42 alexsiri7 "[\"$label\"]"
+        claim_fixture 42 open "[\"$label\"]"
+        listed_labels "42=$label" 45=bug
+
+        lachesis_pick testproj
+
+        [ "$SUMMARY_ACTION" = "pickup #45" ] || { echo "$label: $SUMMARY_ACTION"; return 1; }
+        [ "$(gh_calls -- 'issue edit 42 ')" -eq 0 ]
+    done
+}
+
+@test "lachesis: an issue waiting for screening is not launched and counts toward the pickup stall (#592)" {
+    lachesis_on
+    next_offers alexsiri7/testproj 42
+    issue_json 42 alexsiri7 '["feedback"]'
+    claim_fixture 42 open '["feedback"]'
+
+    lachesis_pick testproj
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    [ "$(pickup_status refusals)" = 2 ]
+    [[ "$(pickup_status reason)" == *"#42"* ]]
 }
 
 @test "lachesis: a backlog reserved for the owner launches nothing and says how many (#428)" {

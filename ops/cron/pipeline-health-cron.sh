@@ -3795,10 +3795,10 @@ check_lachesis_next_issue() {
 # ----------------------------------------------------------------------------
 # Check 9i: a repo whose Lachesis pickup keeps refusing. issue-pickup records
 #   each repo's outcome (lib/lachesis.sh lachesis_pickup_record); a repo whose
-#   ticks have ended on a refused claim for LACHESIS_PICKUP_STALL_H (24) hours
-#   launches nothing while eligible work may remain (#428: interstellarai.net
-#   sat on one refused issue for six days). ntfy once per episode per repo,
-#   log when it launches again or runs out of work. The alert is marked sent
+#   ticks have ended on a refused claim or a wait for screening for
+#   LACHESIS_PICKUP_STALL_H (24) hours launches nothing while eligible
+#   work may remain (#428: interstellarai.net sat on one refused issue for six
+#   days). ntfy once per episode per repo, log when it launches again or runs out of work. The alert is marked sent
 #   only once ntfy took it.
 # ----------------------------------------------------------------------------
 check_lachesis_pickup_stalls() {
