@@ -1068,20 +1068,26 @@ audit)`; it regenerates `coverage.yaml` in a
 draft PR only with the yaml source (#430)), and so is `archon-security-audit`, which on a
 repo that is not private files each unfixed MEDIUM/LOW finding with only its severity and
 weakness class, the detail staying in the run's `security-report.md` on the factory host
-(#487); an offered kind with no workflow (`north-star`)
+(#487), and files them even when its `validate` or PR step failed, then with the CRITICAL
+and HIGH ones too, since no fix PR covers them (#591); so too is `archon-test-audit`, which
+files each production bug it finds as a `bug` + `test-audit` issue, also when a later step
+fails (one with security weight as `security` + `test-audit`, its detail withheld the same
+way, in the run's `bugs/`), and whose `validate`, like the security audit's, may take 30
+minutes, since punland's suite nearly filled the bundled 5 on an idle host and a failing
+suite runs twice (#591); an offered kind with no workflow (`north-star`)
 falls back to the oldest due workflow-backed audit in `read_audit_history`, in a repo
 with no open audit issue. An audit Lachesis names a non-Claude model for is not run
 (the workflows are pinned to Claude). Every run is reported with `report_audit_run`:
 outcome `clean`, `findings` (the run opened a PR on its own
 `archon/task-<workflow>-<launch ms>` branch, or the factory login opened an issue under
 the label its workflow files findings with: `security`, `requirements-gap`,
-`clean-code`, or — for the requirements kind's grouped undocumented-behaviour issue —
-`enhancement` (matched by title, not label)) or `failed` (the workflow failed, or
+`clean-code`, `test-audit`, or — for the requirements kind's grouped
+undocumented-behaviour issue — `enhancement` (matched by title, not label)) or `failed` (the workflow failed, or
 GitHub would not show what it filed, with an ntfy), the issues it filed, its tokens
 and the model that used the most of them from archon.db (`lib/archon_run_tokens.py`; the
 model Lachesis named when none is recorded), and the capability Lachesis named;
-a failed run is reported too, so Lachesis keeps it due, and a report Lachesis refuses
-gets an ntfy. An audit whose workflow fails at the same node (the first
+a failed run is reported too, with the issues it filed, so Lachesis keeps it due,
+and a report Lachesis refuses gets an ntfy. An audit whose workflow fails at the same node (the first
 `[<node>] Failed:` in its log; a
 failure that names no node ends the streak) in two consecutive runs is held: one high
 ntfy (another one when the hold file or the streak file cannot be written, and it is

@@ -1,0 +1,511 @@
+name: archon-test-audit
+description: |
+  Use when: User wants to improve test coverage, fix flaky tests, or audit test quality.
+  Triggers: "test audit", "improve coverage", "fix flaky tests", "test coverage",
+            "add tests", "test quality", "stability audit", "robustness".
+  Does: Measures current coverage -> identifies critical gaps -> fixes flaky tests ->
+        writes new tests for uncovered code -> validates -> creates PR, and files the
+        production bugs it found as issues, even when the run fails.
+  NOT for: Writing tests for a specific feature (use archon-fix-github-issue),
+           PR-scoped test review (that's the test-coverage-agent in review workflows).
+  Run by ops/cron/sweep-audits.sh for Lachesis's tests audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-test-audit by filename (home scope), so pack updates to it do not apply here. It differs in validate's longer limit and in filing the bugs it finds (#591). On a repo that is not private, a bug with security weight is filed without its detail, which stays in the run's bugs/ directory on the factory host (#487).
+
+provider: claude
+model: sonnet
+
+nodes:
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 1: MEASURE CURRENT STATE
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: measure-coverage
+    bash: |
+      echo "=== PROJECT DETECTION ==="
+      # Detect project type
+      HAS_PYTHON=false
+      HAS_NODE=false
+      [ -f "requirements.txt" ] || [ -f "backend/requirements.txt" ] || [ -f "pyproject.toml" ] && HAS_PYTHON=true
+      [ -f "package.json" ] || [ -f "frontend/package.json" ] && HAS_NODE=true
+      echo "Python: $HAS_PYTHON"
+      echo "Node: $HAS_NODE"
+
+      echo ""
+      echo "=== PYTHON COVERAGE ==="
+      if [ "$HAS_PYTHON" = "true" ]; then
+        pip install pytest-cov 2>/dev/null || true
+        # Try common pytest locations
+        if [ -f "backend/requirements.txt" ]; then
+          python -m pytest backend/tests/ --cov=backend --cov-report=term-missing --tb=no -q 2>&1 || echo "pytest failed"
+        elif [ -f "pyproject.toml" ]; then
+          python -m pytest --cov=. --cov-report=term-missing --tb=no -q 2>&1 || echo "pytest failed"
+        else
+          python -m pytest --cov=. --cov-report=term-missing --tb=no -q 2>&1 || echo "pytest failed"
+        fi
+      else
+        echo "No Python project detected"
+      fi
+
+      echo ""
+      echo "=== NODE COVERAGE ==="
+      if [ "$HAS_NODE" = "true" ]; then
+        # Try running coverage from root or frontend
+        if [ -f "package.json" ]; then
+          npx vitest run --coverage --reporter=verbose 2>&1 | tail -60 || \
+          npm test -- --coverage 2>&1 | tail -60 || \
+          echo "Node tests failed at root"
+        fi
+        if [ -f "frontend/package.json" ]; then
+          echo "--- Frontend coverage ---"
+          cd frontend
+          npx vitest run --coverage --reporter=verbose 2>&1 | tail -60 || \
+          npm test -- --coverage 2>&1 | tail -60 || \
+          echo "Frontend tests failed"
+          cd ..
+        fi
+      else
+        echo "No Node project detected"
+      fi
+
+      echo ""
+      echo "=== TEST FILE INVENTORY ==="
+      echo "Python test files:"
+      find . -name 'test_*.py' -o -name '*_test.py' | grep -v node_modules | grep -v .git | sort
+      echo ""
+      echo "JS/TS test files:"
+      find . -name '*.test.*' -o -name '*.spec.*' | grep -v node_modules | grep -v .git | sort
+
+      echo ""
+      echo "=== SOURCE FILES WITHOUT TESTS ==="
+      echo "Python source files without corresponding tests:"
+      for f in $(find . -name '*.py' -not -name 'test_*' -not -name '*_test.py' -not -name '__init__.py' -not -path '*/tests/*' -not -path '*/migrations/*' -not -path '*/.git/*' -not -path '*/node_modules/*' | sort); do
+        base=$(basename "$f" .py)
+        if ! find . -name "test_${base}.py" -o -name "${base}_test.py" 2>/dev/null | grep -q .; then
+          echo "  UNTESTED: $f"
+        fi
+      done
+
+      echo ""
+      echo "JS/TS source files without corresponding tests:"
+      for f in $(find . -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' | grep -v node_modules | grep -v .git | grep -v dist | grep -v '.test.' | grep -v '.spec.' | grep -v '__tests__' | sort); do
+        base=$(basename "$f" | sed 's/\.\(ts\|tsx\|js\|jsx\)$//')
+        if ! find . -name "${base}.test.*" -o -name "${base}.spec.*" 2>/dev/null | grep -v node_modules | grep -q .; then
+          echo "  UNTESTED: $f"
+        fi
+      done
+
+      echo ""
+      echo "=== FLAKY TEST INDICATORS ==="
+      echo "Skipped tests:"
+      grep -rn '@pytest.mark.skip\|pytest.skip\|@skip\|xit(\|xdescribe(\|test.todo\|test.skip\|\.skip(' \
+        --include='*.py' --include='*.ts' --include='*.js' --include='*.tsx' --include='*.jsx' \
+        --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist . 2>/dev/null | head -20
+
+      echo ""
+      echo "Retry/flaky patterns:"
+      grep -rn 'flaky\|retry\|eventually\|wait_for\|sleep.*assert\|xfail' \
+        --include='*.py' --include='*.ts' --include='*.js' --include='*.tsx' --include='*.jsx' \
+        --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist . 2>/dev/null | head -20
+    timeout: 300000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 2: ANALYZE GAPS (parallel agents)
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: coverage-gap-agent
+    prompt: |
+      You are a test coverage specialist. Analyze the coverage report and identify the most critical gaps.
+
+      ## Coverage Data
+      $measure-coverage.output
+
+      ## Focus: $ARGUMENTS
+
+      ## Instructions
+
+      1. Read the coverage report — identify files/functions with lowest coverage
+      2. For each untested source file, read it and assess criticality:
+         - Business logic (payment, auth, core algorithms) = CRITICAL
+         - API endpoints handling user input = HIGH
+         - Data transformations, validators = MEDIUM
+         - Utilities, formatters, config = LOW
+      3. For files with partial coverage, read them and identify which branches/paths are untested
+      4. Prioritize: what would catch the most bugs if tested?
+
+      ## Output
+
+      Write to $ARTIFACTS_DIR/coverage-gaps.md:
+      - Total coverage percentage (if available)
+      - Top 10 most critical untested code paths, ordered by risk
+      - For each: file, function/method, why it's critical, what test to write
+      - Estimated number of tests needed to reach next coverage milestone
+    depends_on: [measure-coverage]
+    context: fresh
+    model: sonnet
+    denied_tools: [Write, Edit, Bash]
+
+  - id: flaky-test-agent
+    prompt: |
+      You are a test stability specialist. Find and diagnose flaky, slow, or unreliable tests.
+
+      ## Test Data
+      $measure-coverage.output
+
+      ## Instructions
+
+      1. Read every skipped/xfail test and determine: is it actually broken, or just neglected?
+      2. Look for common flaky patterns:
+         - Time-dependent tests (sleep, wall clock, timeouts)
+         - Order-dependent tests (shared state, missing teardown)
+         - Network-dependent tests (external APIs without mocking)
+         - Race conditions (async without proper awaiting)
+         - Hardcoded paths or ports
+      3. Read the test files and identify tests that are:
+         - Slow (>5s) — check for unnecessary sleeps, full DB rebuilds
+         - Brittle — testing implementation details instead of behavior
+         - Missing assertions — tests that always pass
+
+      ## Output
+
+      Write to $ARTIFACTS_DIR/flaky-tests.md:
+      - List of skipped tests with recommendation: fix, delete, or keep skipped
+      - List of flaky patterns found with specific file:line references
+      - List of slow tests with optimization suggestions
+      - List of tests with weak/missing assertions
+    depends_on: [measure-coverage]
+    context: fresh
+    model: sonnet
+    denied_tools: [Write, Edit, Bash]
+
+  # The bugs earlier audits filed and nobody has fixed yet, so plan does not
+  # record them again.
+  - id: open-issues
+    bash: |
+      ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+      gh issue list --repo "$ORIGIN_REPO" --label test-audit --state open --limit 100 --json number,title,body \
+        --jq '.[] | "#\(.number) \(.title)", ((.body // "") | split("\n")[] | select(startswith("**Detail:**")) | "   " + .)' \
+        2>/dev/null || echo "(none, or the list could not be read)"
+    timeout: 60000
+
+  # What plan, implement and fix-failures are told about recording a bug;
+  # file-bugs reads the files written to it.
+  - id: bug-format
+    bash: |
+      cat <<EOF
+      Write one file per bug, $ARTIFACTS_DIR/bugs/bug-<n>.md, with the next free number <n>:
+
+      # <what goes wrong for the user, under 80 characters>
+      Security: no
+
+      ## Problem
+      <what happens, when, and the file and function>
+
+      ## Outcome
+      - <checkable behaviour once fixed>
+
+      The first line is the title and the second is the Security line, exactly as above.
+      Only a bug in production code counts, confirmed by reading that code. A weak, missing
+      or flaky test is not a bug.
+
+      For a bug with security weight (it exposes data, or lets someone do what they should
+      not), the second line is "Security: CRITICAL", "Security: HIGH", "Security: MEDIUM" or
+      "Security: LOW", and the third is "Weakness: <class of weakness only>", such as
+      "missing authorization check": never a file, route, parameter or how to trigger it.
+      The repository may be public and the bug is not fixed yet, so never describe such a
+      bug anywhere but in its file: not in a test, a commit message, a PR or your reply.
+      EOF
+    timeout: 10000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 3: PLAN
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: plan
+    prompt: |
+      You are planning test improvements. Synthesize the coverage analysis and flaky test findings.
+
+      ## Coverage Gaps
+      $coverage-gap-agent.output
+
+      ## Flaky Tests
+      $flaky-test-agent.output
+
+      ## Bugs already filed
+      $open-issues.output
+
+      ## Recording a bug
+      $bug-format.output
+
+      ## Principles
+
+      - Fix flaky tests FIRST — unreliable tests are worse than no tests
+      - Delete tests that can never pass or test nothing
+      - Write tests for critical business logic before edge cases
+      - Each new test must test BEHAVIOR, not implementation
+      - Don't mock what you don't own — use fakes/fixtures for external dependencies
+      - Keep tests fast — mock/stub slow dependencies (network, disk)
+      - Max scope: 15 test changes per PR to keep reviews manageable
+
+      ## Instructions
+
+      1. From both reports, select up to 15 highest-impact improvements:
+         - Fix/delete flaky tests (up to 5)
+         - Write new tests for critical gaps (up to 10)
+      2. For each: specify file, what to test, expected assertions, any fixtures needed
+      3. Order by: flaky fixes first, then critical coverage gaps, then medium gaps
+      4. Record each bug you confirmed in production code, as described above. Skip one that
+         an already filed issue covers; where that issue withholds its detail, read the file
+         its Detail line names to tell. Name the filed issues you skipped in the plan, by
+         number and title only
+
+      ## Output
+
+      Numbered plan. Be specific — the implement node will follow this literally.
+    depends_on: [coverage-gap-agent, flaky-test-agent, open-issues, bug-format]
+    context: fresh
+    model: opus
+    allowed_tools: [Read, Write]
+    hooks:
+      PreToolUse:
+        - matcher: "Write"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              additionalContext: >
+                The only files you may write are bug files under $ARTIFACTS_DIR/bugs/. Never
+                write into the repository.
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 4: IMPLEMENT
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: implement
+    prompt: |
+      You are implementing test improvements.
+
+      ## Plan
+      $plan.output
+
+      ## Recording a bug
+      $bug-format.output
+
+      ## Rules
+
+      - Follow the plan exactly — do not add extra tests beyond the plan
+      - Each test must have clear arrange/act/assert structure
+      - Use the project's existing test patterns and fixtures — read existing tests first
+      - Every test must have a descriptive name that explains what behavior it verifies
+      - After writing each test, run it individually to verify it passes
+      - If a test requires new fixtures or mocks, create them in the appropriate conftest/setup file
+      - Commit each logical group of tests separately
+      - If you find another bug in production code, record it as described above, unless the
+        plan names an issue already filed for it
+      - If a bug recorded in $ARTIFACTS_DIR/bugs/ turns out not to be real, delete its file
+      - Never describe or pin in a test, a commit message or a PR a bug whose `Security:`
+        line is not `no`
+
+      ## Instructions
+
+      1. Read existing test files to understand patterns, fixtures, and conventions
+      2. Work through the plan items in order
+      3. For flaky test fixes: read the test, diagnose, fix, verify it's stable
+      4. For new tests: write, run, verify passing
+      5. After all changes, run the full test suite to ensure nothing regressed
+    depends_on: [plan]
+    context: fresh
+    hooks:
+      PostToolUse:
+        - matcher: "Write|Edit"
+          response:
+            systemMessage: >
+              You just modified a test file. Run the specific test NOW to verify it passes.
+              Do not batch — verify each test immediately after writing it.
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 5: VALIDATE
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: validate
+    bash: |
+      echo "=== RUNNING FULL TEST SUITE ==="
+      PASS=true
+
+      if [ -f "backend/requirements.txt" ] || [ -f "pyproject.toml" ]; then
+        echo "--- Python tests ---"
+        if ! python -m pytest -v 2>&1; then
+          PASS=false
+        fi
+      fi
+
+      if [ -f "package.json" ]; then
+        echo "--- Root JS/TS tests ---"
+        if ! npx vitest run 2>&1 && ! npm test 2>&1; then
+          PASS=false
+        fi
+      fi
+
+      if [ -f "frontend/package.json" ]; then
+        echo "--- Frontend tests ---"
+        cd frontend
+        if ! npx vitest run 2>&1 && ! npm test 2>&1; then
+          PASS=false
+        fi
+        cd ..
+      fi
+
+      if [ "$PASS" = "true" ]; then
+        echo "VALIDATION_STATUS: PASS"
+      else
+        echo "VALIDATION_STATUS: FAIL"
+      fi
+    depends_on: [implement]
+    # punland's suite took 235 s of wall time and 834 s of CPU on a nearly idle
+    # host, and a failing suite runs twice (vitest, then npm test). This fits both
+    # runs on a single CPU's worth of time (#591).
+    timeout: 1800000
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 6: FIX FAILURES
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: fix-failures
+    prompt: |
+      Review the validation output below.
+
+      ## Validation Output
+      $validate.output
+
+      ## Recording a bug
+      $bug-format.output
+
+      ## Instructions
+
+      If "VALIDATION_STATUS: PASS", respond with "All tests pass" and stop.
+
+      If there are failures:
+      1. Read the failing test output carefully
+      2. Fix ONLY the failing tests — do not modify passing tests
+      3. If a new test is fundamentally wrong (bad assumption), delete it rather than forcing it to pass
+      4. If a failing test exposes a real bug in production code, record it as described above,
+         unless $ARTIFACTS_DIR/bugs/ already has it. Never describe or pin in a test, a commit
+         message or a PR a bug whose `Security:` line is not `no`
+      5. Run the failing test after each fix to verify
+      6. After all fixes, run the full test suite
+    depends_on: [validate]
+    context: fresh
+    model: haiku
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 7: CREATE PR
+  # ═══════════════════════════════════════════════════════════════
+
+  - id: create-pr
+    prompt: |
+      Create a PR for the test improvements.
+
+      ## Context
+      - Coverage gaps: $coverage-gap-agent.output
+      - Flaky tests: $flaky-test-agent.output
+      - Plan: $plan.output
+      - Validation: $validate.output
+
+      ## Instructions
+
+      1. Check `git diff --stat` — if no changes, skip PR creation
+      2. Stage and commit all changes if uncommitted
+      3. Push: `git push -u origin HEAD`
+      4. Create PR:
+         - Title: "test: improve coverage and fix flaky tests"
+         - Body: summary of what was added/fixed, coverage before/after if available
+         - Never mention a bug whose file in $ARTIFACTS_DIR/bugs/ has a `Security:` line other
+           than `no`: the PR may be public and the bug is not fixed yet
+      5. Save PR number: `echo "$(gh pr view --json number -q '.number')" > $ARTIFACTS_DIR/.pr-number`
+      6. Mark ready and auto-merge:
+         ```bash
+         PR_NUM=$(cat $ARTIFACTS_DIR/.pr-number)
+         # Fork-safe target: without --repo, gh resolves to the upstream parent in fork clones
+         ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+         gh pr ready --repo "$ORIGIN_REPO" "$PR_NUM"
+         gh pr merge --repo "$ORIGIN_REPO" "$PR_NUM" --squash --auto --delete-branch
+         ```
+    depends_on: [fix-failures]
+    context: fresh
+    model: haiku
+    hooks:
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              permissionDecision: deny
+              permissionDecisionReason: "PR creation node — do not modify source files."
+
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 8: FILE THE BUGS FOUND
+  # ═══════════════════════════════════════════════════════════════
+
+  # Runs whatever became of the steps before it, so a failed run's bugs are
+  # filed too (#591). A bash node, so it also works when an agent step failed on
+  # login or usage. A resumed run runs it again; the .filed markers keep it from
+  # filing a bug twice.
+  - id: file-bugs
+    bash: |
+      set -uo pipefail
+      DIR="$ARTIFACTS_DIR/bugs"
+      shopt -s nullglob
+      files=("$DIR"/*.md)
+      [ "${#files[@]}" -gt 0 ] || { echo "BUGS_FILED: 0"; exit 0; }
+
+      ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+      # Any answer but `private` (internal, a gh failure) counts as public.
+      visibility=$(gh api "repos/$ORIGIN_REPO" --jq .visibility 2>/dev/null) || visibility=""
+      gh label create test-audit --repo "$ORIGIN_REPO" --color 0E8A16 --description "Bug found by the test audit" >/dev/null 2>&1 || true
+      gh label create bug --repo "$ORIGIN_REPO" >/dev/null 2>&1 || true
+      gh label create security --repo "$ORIGIN_REPO" >/dev/null 2>&1 || true
+
+      filed=0 failed=0
+      for f in "${files[@]}"; do
+        [ ! -e "$f.filed" ] || continue
+        title=$(sed -n '1s/^# //p' "$f")
+        security=$(sed -n '2s/^Security: //p' "$f")
+        weakness=$(sed -n '3s/^Weakness: //p' "$f")
+        [ -n "$title" ] || security=""
+        case "$security" in
+          no)
+            labels=bug,test-audit
+            body=$(tail -n +3 "$f") ;;
+          CRITICAL|HIGH|MEDIUM|LOW)
+            labels=security,test-audit
+            # settle-ship-outcome.sh reads the severity from this first line.
+            body="**Severity:** $security"
+            if [ "$visibility" = private ]; then
+              title="[Security] $title"
+              body+=$'\n'$(tail -n +3 "$f")
+            else
+              title="[Security] ${weakness:-weakness}"
+              # A copy under a name that says nothing: the bug file's own name may.
+              detail="$DIR/$(sha256sum < "$f" | cut -c1-12).detail"
+              cp "$f" "$detail"
+              body+=$'\n'"**Category:** ${weakness:-weakness}"
+              body+=$'\n'"**Detail:** withheld from this public issue until it is fixed (#487). On the factory host: $detail."
+              body+=$'\n'"**Disclosure:** until the fix merges, do not copy the finding's location, exploit or fix detail into this issue, its comments, or any other issue's text. The fix PR may describe the fix."
+            fi ;;
+          *)
+            echo "unreadable bug file: $f" >&2
+            failed=1
+            continue ;;
+        esac
+        if url=$(gh issue create --repo "$ORIGIN_REPO" --title "$title" --label "$labels" --body "$body"); then
+          echo "$url" > "$f.filed"
+          echo "filed: $url"
+          filed=$((filed + 1))
+        else
+          echo "could not file: $f" >&2
+          failed=1
+        fi
+      done
+      echo "BUGS_FILED: $filed"
+      exit "$failed"
+    depends_on: [plan, implement, fix-failures]
+    trigger_rule: all_done
+    always_run: true
+    timeout: 120000
