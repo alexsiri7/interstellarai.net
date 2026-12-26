@@ -127,7 +127,10 @@ tick() { run "$CRON_DIR/pr-maintenance-cron.sh"; [ "$status" -eq 0 ]; }
     export GH_PR_VIEW='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/10/job/101"}]}'
     export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
     mkdir -p "$HOME/.archon/state/pr-maintenance"
-    echo "aaaaaaa1 UNSTABLE" > "$HOME/.archon/state/pr-maintenance/proj-500.launched"
+    echo "aaaaaaa0 UNSTABLE" > "$HOME/.archon/state/pr-maintenance/proj-500.launched"
+    GH_JOBS="" tick   # cannot be read
+    [ "$(launches)" -eq 0 ]
+    [ -e "$HOME/.archon/state/pr-maintenance/proj-500.launched" ]
     tick
     [ "$(launches)" -eq 0 ]
     [ ! -e "$HOME/.archon/state/pr-maintenance/proj-500.launched" ]

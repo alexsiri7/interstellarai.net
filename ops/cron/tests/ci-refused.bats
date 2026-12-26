@@ -24,9 +24,9 @@ setup() {
     source <(grep -E '^(TRACKED_(HUMAN|ACTIVE)_LABELS=|declare -A CI_REFUSED_)' "$CRON_DIR/pipeline-health-cron.sh" | sed 's/^declare -A/declare -gA/')
     local fn
     for fn in ci_refused_add ci_refused_scan main_ci_refused ci_refused_judge_probe ci_refused_probe \
-              ci_refused_recover check_ci_refused close_refused_main_ci check_main_ci check_pr_ci_retry \
+              ci_refused_recover check_ci_refused check_main_ci check_pr_ci_retry \
               check_stuck_prs check_scheduled_workflows check_prod_deploy sha_attempt_decide \
-              find_tracked_issue open_escalations close_escalation; do
+              check_progress check_deadlines find_tracked_issue open_escalations close_escalation; do
         source <(awk -v fn="^$fn\\(\\)" '$0 ~ fn {p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pipeline-health-cron.sh")
     done
 
@@ -75,9 +75,13 @@ setup() {
                 case "$2" in
                     */commits/main) out='{"sha":"head","commit":{"committer":{"date":"2026-01-01T00:00:00Z"}}}' ;;
                     */actions/runs/*/jobs*)
+                        # Like GitHub, every attempt only when asked for.
                         run="${2#*/actions/runs/}"; run="${run%/jobs*}"
-                        echo "$2" >> "$STATE_DIR/job-reads"
-                        out=$(cat "$G/jobs-${run/\/attempts\//-}" 2>/dev/null) || return 1 ;;
+                        [ -f "$G/jobs-$run" ] || return 1
+                        case "$2" in
+                            *filter=all*) out=$(cat "$G/jobs-$run" "$G/jobs-$run"-* 2>/dev/null || true) ;;
+                            *) out=$(cat "$G/jobs-$run") ;;
+                        esac ;;
                     */check-runs/*/annotations)
                         run="${2#*/check-runs/}"
                         out=$(cat "$G/notes-${run%/annotations}" 2>/dev/null) || return 1 ;;
@@ -96,17 +100,18 @@ job() {
         '{id: $id, status: (if $c == "" then "in_progress" else "completed" end), conclusion: (if $c == "" then null else $c end),
           runner_id: $r, run_attempt: $a, started_at: $s, steps: (if $r > 0 then [{name: "Set up job"}] else [] end)}'
 }
-jobs() { local f="$G/jobs-$1"; shift; jq -sc '{jobs: .}' <<< "$*" > "$f"; }           # jobs <run>[-<attempt>] <job>...
+jobs() { local f="$G/jobs-$1"; shift; jq -sc '{jobs: .}' <<< "$*" > "$f"; }           # jobs <run>[-<earlier attempt>] <job>...
 note() { jq -nc --arg m "$2" '[{message: $m}]' > "$G/notes-$1"; }                       # note <job> <message>
-# refused / failed <run>[-<attempt>]: every job of it was; job ids are the run's digits and 1, 2.
-refused() { jobs "$1" "$(job "${1/-/}1" failure 0)" "$(job "${1/-/}2" skipped 0)"; note "${1/-/}1" "$BILLING"; }
-failed() { jobs "$1" "$(job "${1/-/}1" failure 7)"; }
+# refused / failed / passed <run>[-<earlier attempt>] [attempt]: every job of it was; job ids are the run's digits and 1, 2.
+refused() { jobs "$1" "$(job "${1/-/}1" failure 0 "${2:-1}")" "$(job "${1/-/}2" skipped 0 "${2:-1}")"; note "${1/-/}1" "$BILLING"; }
+failed() { jobs "$1" "$(job "${1/-/}1" failure 7 "${2:-1}")"; }
+passed() { jobs "$1" "$(job "${1/-/}1" success 7 "${2:-1}")"; }
 verdict() { _CI_REFUSED=(); local rc=0; "$@" || rc=$?; echo "$rc"; }
 
-# check <workflow> <run id> [conclusion]: one rollup entry of a PR
+# check <workflow> <run id> [conclusion] [hour]: one rollup entry of a PR
 check() {
-    jq -nc --arg w "$1" --arg u "https://github.com/alexsiri7/proj/actions/runs/$2/job/1" --arg c "${3-FAILURE}" \
-        '{name: "build", workflowName: $w, conclusion: $c, detailsUrl: $u, startedAt: "2026-12-25T10:00:00Z", completedAt: "2026-12-25T10:00:09Z"}'
+    jq -nc --arg w "$1" --arg u "https://github.com/alexsiri7/proj/actions/runs/$2/job/1" --arg c "${3-FAILURE}" --arg h "${4:-10}" \
+        '{name: "build", workflowName: $w, conclusion: $c, detailsUrl: $u, startedAt: "2026-12-25T\($h):00:00Z", completedAt: "2026-12-25T\($h):00:09Z"}'
 }
 # pr <number> <merge state> <check>...: PROJ's one open PR
 pr() {
@@ -164,6 +169,19 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(verdict ci_run_refused alexsiri7/proj 12)" = 1 ]
 }
 
+@test "a real failure stands when its re-run is refused, unless a run since was green" {
+    failed 10-1; refused 10 2
+    [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 1 ]
+    [ "$(verdict ci_run_blocked alexsiri7/proj 10)" = 0 ]
+
+    # Two refusals in a row do not hide it either.
+    failed 11-1; refused 11-2 2; refused 11 3
+    [ "$(verdict ci_run_refused alexsiri7/proj 11)" = 1 ]
+
+    failed 12-1; passed 12-2 2; refused 12 3
+    [ "$(verdict ci_run_refused alexsiri7/proj 12)" = 0 ]
+}
+
 @test "a PR is refused only when no failing check is real" {
     refused 10; failed 11
     view() { jq -sc '{statusCheckRollup: .}' <<< "$*"; }
@@ -204,6 +222,13 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(lines launched)" -eq 1 ]
 }
 
+@test "a PR green in its newest run is not red over an older refused one" {
+    refused 10; pr 7 BLOCKED "$(check CI 10 FAILURE 10)" "$(check CI 11 SUCCESS 12)"
+    check_pr_ci_retry proj || true
+    [ ! -s "$STATE_DIR/launched" ]
+    [ ! -e "$STATE_DIR/prciretry/proj-pr7" ]
+}
+
 @test "a PR whose failure cannot be read launches nothing and keeps its attempts" {
     pr 7 BLOCKED "$(check CI 10)"
     echo sha:2 > "$STATE_DIR/prciretry/proj-pr7"
@@ -225,21 +250,33 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(lines launched)" -eq 1 ]
 }
 
-@test "a refused main files nothing and closes only the issue that cites the refused run" {
-    refused 10
+@test "an UNSTABLE PR whose checks cannot be read launches nothing and keeps its attempts" {
+    pr 7 UNSTABLE "$(check CI 10)"
+    echo sha:2 > "$STATE_DIR/stuck-pr/proj-pr7"
+    check_stuck_prs proj
+    [ ! -s "$STATE_DIR/launched" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/proj-pr7")" = sha:2 ]
+}
+
+@test "a main whose failure is refused, or cannot be read, files nothing" {
     echo '[{"databaseId":10,"conclusion":"failure","headSha":"head","workflowName":"CI"}]' > "$G/push"
-    jq -nc '[[24, 10], [25, 100]] | map({number: .[0], title: "Main CI red: build", labels: [{name: "archon:skipped"}],
-        body: "**Run**: https://github.com/alexsiri7/proj/actions/runs/\(.[1])\nAuto-filed by `pipeline-health-cron.sh`."})' > "$G/issues"
+    echo head:2 > "$STATE_DIR/main-ci/proj"
+    check_main_ci proj
+    [ ! -s "$STATE_DIR/filed" ]
+    [ "$(cat "$STATE_DIR/main-ci/proj")" = head:2 ]
+
+    refused 10; forget
     check_main_ci proj
     [ ! -s "$STATE_DIR/filed" ]
     [ ! -s "$STATE_DIR/launched" ]
-    [ "$(cat "$STATE_DIR/closed")" = 24 ]
+    [ ! -e "$STATE_DIR/main-ci/proj" ]
 }
 
-@test "a real failure on main is filed without the refused workflow beside it" {
+@test "a real failure on main is filed without the refused or unreadable workflow beside it" {
     refused 10; failed 11
     echo '[{"databaseId":10,"conclusion":"failure","headSha":"head","workflowName":"Alpha"},
-           {"databaseId":11,"conclusion":"failure","headSha":"head","workflowName":"Beta"}]' > "$G/push"
+           {"databaseId":11,"conclusion":"failure","headSha":"head","workflowName":"Beta"},
+           {"databaseId":12,"conclusion":"failure","headSha":"head","workflowName":"Aleph"}]' > "$G/push"
     check_main_ci proj
     grep -q 'Failing workflows at this SHA\*\*: Beta$' "$STATE_DIR/filed"
     grep -q 'actions/runs/11$' "$STATE_DIR/filed"
@@ -247,8 +284,11 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
 }
 
 @test "a refused scheduled workflow is no ntfy, and is re-run with the rest" {
-    refused 10
     jq -c '[. + {status: "completed", conclusion: "failure", url: "u"}]' <<< "$(failed_run 10)" > "$G/scheduled"
+    check_scheduled_workflows proj   # its jobs cannot be read
+    [ ! -s "$STATE_DIR/ntfy" ]
+
+    refused 10; forget
     check_scheduled_workflows proj
     [ ! -s "$STATE_DIR/ntfy" ]
     [ -n "${CI_REFUSED_RUNS[proj/10]:-}" ]
@@ -273,6 +313,32 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     grep -q 'Prod deploy lagging main' "$STATE_DIR/filed"
 }
 
+@test "a refused project is not judged stalled, by either check" {
+    stall_check() { echo "$1" >> "$STATE_DIR/stall-checked"; }
+    deadline_escalate() { :; }
+    trust_filter_issues() { cat; }
+    deadline_parked() { return 1; }
+    token_limit_error() { return 1; }
+    runas_archon() { return 1; }
+    REPOS=(proj other) STALL_IGNORE_LABELS="" LOG_DIR="$STATE_DIR"
+    mkdir -p "$BASE_DIR/archon"
+    refused 10; listed proj "$(failed_run 10)"
+    ci_refused_scan proj; ci_refused_scan other
+
+    check_deadlines
+    [ "$(cat "$STATE_DIR/stall-checked")" = other ]
+
+    pr 7 CLEAN "$(check CI 10)"
+    echo $(( $(date +%s) - 1800 )) > "$STATE_DIR/last-progress-ts"
+    check_progress
+    [ ! -s "$STATE_DIR/launched" ]
+
+    # The same PR counts once the project's CI is not refused.
+    CI_REFUSED_PROJECTS=()
+    check_progress
+    [ "$(lines launched)" -eq 1 ]
+}
+
 # ── one alert, a probe, the recovery ────────────────────────────────────────
 
 @test "the owner gets one alert naming every affected repository" {
@@ -283,6 +349,21 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     tick; tick
     [ "$(lines ntfy)" -eq 1 ]
     grep -q 'Affected: other, proj\.' "$STATE_DIR/ntfy"
+}
+
+@test "a day without a refused run re-arms the alert; less does not" {
+    touch -d '23 hours ago' "$STATE_DIR/ci-refused/alerted"
+    tick
+    [ -e "$STATE_DIR/ci-refused/alerted" ]
+    touch -d '25 hours ago' "$STATE_DIR/ci-refused/alerted"
+    tick
+    [ ! -e "$STATE_DIR/ci-refused/alerted" ]
+}
+
+@test "a refused re-run of a real failure is re-run with the rest" {
+    failed 10-1; refused 10 2; listed proj "$(failed_run 10 2)"
+    tick
+    [ "$(cat "$STATE_DIR/reruns")" = "proj 10 --failed" ]
 }
 
 @test "real failures alert nobody and are not re-run" {
@@ -351,4 +432,6 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(grep -c 'need a new commit' "$STATE_DIR/ntfy")" -eq 1 ]
     RERUN_ERROR="run 10 cannot be rerun; created over a month ago" tick
     [ "$(grep -c 'need a new commit' "$STATE_DIR/ntfy")" -eq 1 ]
+    # It no longer mutes the project's stall alerts.
+    [ -z "${CI_REFUSED_PROJECTS[proj]:-}" ]
 }

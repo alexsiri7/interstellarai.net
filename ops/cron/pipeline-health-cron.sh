@@ -795,16 +795,19 @@ check_checkout() {
 # ----------------------------------------------------------------------------
 # "<project>/<run id>" → "<attempt> <created epoch> <updated epoch>"
 declare -A CI_REFUSED_RUNS=()
-# Projects with a refused run, whether or not it can still be re-run.
+# Projects with one of those runs: their work waits for the billing. A run GitHub
+# will not re-run counts for neither, or it would mute the project's stall alerts
+# until its head moves.
 declare -A CI_REFUSED_PROJECTS=()
 
 # ci_refused_add <project> <gh run list row>
 ci_refused_add() {
   local id facts
   id=$(jq -r '.databaseId' <<< "$2")
+  [ ! -f "$STATE_DIR/ci-refused/norerun-$1-$id" ] || return 0
   facts=$(jq -r '"\(.attempt // 1) \(.createdAt | fromdate) \(.updatedAt | fromdate)"' <<< "$2")
   CI_REFUSED_PROJECTS[$1]=1
-  [ -f "$STATE_DIR/ci-refused/norerun-$1-$id" ] || CI_REFUSED_RUNS["$1/$id"]="$facts"
+  CI_REFUSED_RUNS["$1/$id"]="$facts"
 }
 
 ci_refused_scan() {
@@ -822,7 +825,7 @@ ci_refused_scan() {
   fi
   while IFS= read -r run; do
     [ -n "$run" ] || continue
-    ci_run_refused "$repo" "$(jq -r '.databaseId' <<< "$run")" || continue
+    ci_run_blocked "$repo" "$(jq -r '.databaseId' <<< "$run")" || continue
     ci_refused_add "$project" "$run"
   done < <(jq -c --argjson prs "${prs:-[]}" --arg main "$main" '
       ([$prs[].headRefOid] + [$main]) as $heads
@@ -852,7 +855,7 @@ ci_refused_judge_probe() {
   now=$(date +%s)
   { read -r project run_id sent state < "$dir/probe"; } 2>/dev/null || return 0
   [ "$state" = pending ] || return 0
-  if jobs=$(_ci_jobs "alexsiri7/$project" "$run_id"); then
+  if jobs=$(_ci_jobs "alexsiri7/$project" "$run_id" latest); then
     verdict=$(jq -r --argjson sent "$sent" '
       if any(.[]; (.runner_id // 0) > 0 and ((.started_at // "1970-01-01T00:00:00Z") | fromdate) >= $sent) then "started"
       elif length > 0 and all(.[]; .status == "completed") then "refused"
@@ -957,24 +960,6 @@ check_ci_refused() {
 # ----------------------------------------------------------------------------
 # Check 1: Main CI red — file issue + fire archon immediately, dedup by SHA.
 # ----------------------------------------------------------------------------
-# close_refused_main_ci <project> <run id>...: close each open main-CI issue
-# this script filed about one of those runs, before it knew they were refused.
-# Left open it would stand in for a real red (find_tracked_issue).
-close_refused_main_ci() {
-  local project="$1" repo="alexsiri7/$1" issue_num kind body id
-  shift
-  while IFS=$'\t' read -r issue_num kind _; do
-    [ "$kind" = main-ci ] || continue
-    body=$(gh issue view "$issue_num" --repo "$repo" --json body --jq '.body' 2>/dev/null) || continue
-    for id in "$@"; do
-      [[ "$body" =~ /actions/runs/$id([^0-9]|$) ]] || continue
-      close_escalation "$repo" "$issue_num" \
-        "GitHub refused to start the jobs of run $id over the account's billing, so this was not a red build. The run is re-run once jobs start again."
-      break
-    done
-  done < <(open_escalations "$repo")
-}
-
 check_main_ci() {
   local project="$1"
   local repo_dir="$BASE_DIR/$project"
@@ -1008,23 +993,23 @@ check_main_ci() {
 
   local marker="$STATE_DIR/main-ci/$project"
   local failed failed_runs run_id wf_name rc
-  local -a refused=()
+  local -a refused=() unreadable=()
   for run_id in $(echo "$at_head" | jq -r '.[] | select(.conclusion == "failure") | .databaseId'); do
     rc=0
     ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
     case "$rc" in
       0) refused+=("$run_id") ;;
-      2) log "$project: could not read why run $run_id failed at ${sha:0:10} — retrying next tick"
-         return ;;
+      2) unreadable+=("$run_id") ;;
     esac
   done
-  if [ "${#refused[@]}" -gt 0 ]; then
-    close_refused_main_ci "$project" "${refused[@]}"
-  fi
   failed_runs=$(echo "$at_head" | jq -c \
     '[.[] | select(.conclusion == "failure" and (.databaseId | tostring | IN($ARGS.positional[]) | not))]' \
-    --args "${refused[@]}")
+    --args "${refused[@]}" "${unreadable[@]}")
   failed=$(echo "$failed_runs" | jq -r '.[0] // empty')
+  if [ -z "$failed" ] && [ "${#unreadable[@]}" -gt 0 ]; then
+    log "$project: could not read why run ${unreadable[*]} failed at ${sha:0:10} — retrying next tick"
+    return
+  fi
   if [ -z "$failed" ] && [ "${#refused[@]}" -gt 0 ]; then
     log "$project: main CI at ${sha:0:10} was refused over billing, not red"
     rm -f "$marker" "$STATE_DIR/escalated-main/$project-$sha"*
@@ -1375,7 +1360,7 @@ check_scheduled_workflows() {
     '[.[] | select(.status == "completed")] | group_by(.workflowName) | map(.[0]) | .[]' 2>/dev/null)
   [ -n "$latest" ] || return
 
-  local run name conclusion url safe marker rc
+  local run run_id name conclusion url safe marker rc
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     name=$(echo "$run" | jq -r '.workflowName')
@@ -1384,11 +1369,12 @@ check_scheduled_workflows() {
     safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')
     marker="$STATE_DIR/scheduled-health/$project-$safe"
     if [ "$conclusion" = "failure" ]; then
+      run_id=$(echo "$run" | jq -r '.databaseId')
+      if ci_run_blocked "alexsiri7/$project" "$run_id"; then ci_refused_add "$project" "$run"; fi
       rc=0
-      ci_run_refused "alexsiri7/$project" "$(echo "$run" | jq -r '.databaseId')" || rc=$?
+      ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
       if [ "$rc" = 0 ]; then
         log "$project: scheduled workflow '$name' was refused over billing, not red ($url)"
-        ci_refused_add "$project" "$run"
         continue
       elif [ "$rc" = 2 ]; then
         log "$project: could not read why scheduled workflow '$name' failed — retrying next tick"
@@ -2801,7 +2787,7 @@ check_deadlines() {
 # ----------------------------------------------------------------------------
 # Check 5: Retry CI on open archon PRs with failed checks.
 #   Ported from archon/scripts/poll-health.sh (check 1). For each open PR on
-#   an `archon/` branch whose statusCheckRollup contains a FAILURE, fire
+#   an `archon/` branch with a check whose newest run is a FAILURE, fire
 #   archon-assist to diagnose + push a fix. Dedup by PR number; cleared when
 #   the PR is no longer in the failed-CI list (merged, closed, or recovered).
 # ----------------------------------------------------------------------------
@@ -2810,16 +2796,15 @@ check_pr_ci_retry() {
   local repo_dir="$BASE_DIR/$project"
   [ -d "$repo_dir/.git" ] || return
 
-  # Collect current set of archon PRs with FAILURE in rollup.
+  # Collect current set of archon PRs with a check whose newest run is a FAILURE.
   # Includes headRefOid so we can scope attempts to the PR's current head SHA.
   local failed_list failed_prs
   failed_list=$(gh pr list --repo "alexsiri7/$project" --state open \
     --json number,title,headRefName,headRefOid,statusCheckRollup,author,isCrossRepository,labels 2>/dev/null \
     | trust_filter_prs "$project" full \
-    | jq -c --arg held "$TRUST_HELD_LABEL" '.[] | select(.headRefName | startswith("archon/"))
+    | jq -c --arg held "$TRUST_HELD_LABEL" "$_NEWEST_CHECK_RUNS_JQ"'.[] | select(.headRefName | startswith("archon/"))
         | select((.labels // []) | map(.name) | (index("hold") or index($held)) | not)
-        | select(.statusCheckRollup | length > 0)
-        | select(.statusCheckRollup | map(select((.name // .context) | IN("unsafe-change", "safe-change") | not) | .conclusion // "PENDING") | any(. == "FAILURE"))' \
+        | select(any(newest_check_runs[] | select(scope_check | not); .conclusion == "FAILURE"))' \
     2>/dev/null || echo "")
 
   # A PR red only because GitHub refused its jobs leaves the list, so the
@@ -2839,10 +2824,10 @@ check_pr_ci_retry() {
     red_list+="$pr_json"$'\n'
   done <<< "$failed_list"
 
-  failed_prs=$(jq -r '[(.number|tostring), .headRefOid, .headRefName,
-           ([.statusCheckRollup[]
+  failed_prs=$(jq -r "$_NEWEST_CHECK_RUNS_JQ"'[(.number|tostring), .headRefOid, .headRefName,
+           ([newest_check_runs[]
              | select(.conclusion == "FAILURE" and (.workflowName // "") != "" and (.completedAt // "") != "")
-             | select((.name // .context) | IN("unsafe-change", "safe-change") | not)
+             | select(scope_check | not)
              | "\(.workflowName)=\(.completedAt)"] | unique | join(";") | if . == "" then "-" else . end),
            .title] | @tsv' <<< "$red_list" 2>/dev/null || echo "")
 

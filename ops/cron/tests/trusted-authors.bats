@@ -412,6 +412,7 @@ load_trust() {
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -439,6 +440,7 @@ load_trust() {
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -512,6 +514,26 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [[ "$output" == *"PR #700 — waiting for the unsafe-change check before merging"* ]]
     ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+}
+
+@test "scope: only the newest unsafe-change run may be waited on over a refusal, or merged on" {
+    echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    runs() { # runs <conclusion of the 09:31 run> <conclusion of the 10:31 one>
+        scoped_pr FAILURE
+        GH_PR_VIEW=$(jq -c --arg a "$1" --arg b "$2" '.statusCheckRollup[0] as $c
+            | .statusCheckRollup = [($c | .conclusion = $a | .detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/10/job/101"),
+                ($c | .conclusion = $b | .startedAt = "2026-12-01T10:31:00Z" | .detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/11/job/111")]' <<<"$GH_PR_VIEW")
+    }
+    runs SUCCESS FAILURE
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+
+    runs FAILURE SUCCESS
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
     ! gh_called '^pr edit' || false
 }
 
@@ -993,6 +1015,7 @@ STUB
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3

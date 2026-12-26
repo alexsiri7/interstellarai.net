@@ -337,7 +337,7 @@ Since #267 `hold` means "needs a review", not "never merge": `held-pr-review.sh`
 
 `held-pr-review.sh` runs from the owner's crontab (`20,50`) on the owner's Claude account, in every `ARCHON_RUN_AS` mode, over every repo in `archon-projects.txt`. For each PR labelled `hold` or `needs-owner-review` that is held only by that label (fully trusted author, open, up to date with its base, every check green but `unsafe-change`), once per head:
 
-- GitHub reports a PR whose `unsafe-change` check failed as `UNSTABLE` (`BLOCKED` where that check is required), never `CLEAN`, so those states are reviewed. A PR that cannot be reviewed while it stays held — `BEHIND` or `DIRTY` (nothing updates a held PR), a check other than `unsafe-change` failed, or no other check at all — goes back to the factory (the label is dropped) under `needs-owner-review`, and is skipped under `hold`. Pending checks are waited for.
+- GitHub reports a PR whose `unsafe-change` check failed as `UNSTABLE` (`BLOCKED` where that check is required), never `CLEAN`, so those states are reviewed. A PR that cannot be reviewed while it stays held — `BEHIND` or `DIRTY` (nothing updates a held PR), a check other than `unsafe-change` failed, or no other check at all — goes back to the factory (the label is dropped) under `needs-owner-review`, and is skipped under `hold`. Pending checks are waited for, and so are checks GitHub refused to start over billing or whose failure cannot be read (`lib/ci-refused.sh`).
 
 - `held_review_owner_hits` marks a PR as touching access, with no Claude call: the unsafe-change checker and its denylist, `CODEOWNERS`, `.github/settings.yml` and `.github/rulesets/`, a deleted workflow, an added or removed workflow line about `permissions:`, secrets, `GITHUB_TOKEN`, `id-token`, `pull_request_target` or `write-all`, `.env*` and secret, credential or Doppler files, and on interstellarai.net the factory's own gates (the list `ops-pr-review.sh` uses, `lib/owner-paths.sh`). A hit takes the access review below. A hit on a PR from an issue only screening vetted, a diff over `HELD_REVIEW_MAX_DIFF_BYTES` even with recorded test data left out, or a PR whose text or linked issue states a merge precondition (`lib/merge-precondition.sh`, as above), keeps the label, posts one comment and puts the PR in the owner's queue.
 - Otherwise a tool-less `claude -p` reviews the PR text, its linked issues (a restated issue's restatement only; none on record: the PR waits) and the diff, and answers `approve`, `block` or `owner`. `approve` adds `archon:approved`, removes the hold label and records the verdict at that head; `block` posts a review report (`Verdict: not ready`, action `correct`) and removes the label, and Phase 2 corrects it as it does a CLEAN PR's report; `owner`, for a PR that says it must stay unmerged, puts it in the owner's queue.
@@ -384,7 +384,7 @@ Each tick re-marks what is still parked. `first_seen` survives a new head SHA, s
 
 **`review-not-ready`** (ops issue 173's gap; punland PRs 50 and 51 on 2026-10-26): an `archon-ship-block` run can *complete*, not fail, with its last review saying `ready: false`. Its PR stays a draft that nothing corrects, and its issue keeps `archon:in-progress`, so `issue-pickup` reports `in-progress=1` and starts nothing else on that repo. The head's age is `pr-maintenance`'s own record (`~/.archon/state/pr-maintenance/<repo>-<PR>.head-seen`, `<sha> <epoch>`, restarted by any new head), not a commit date: a commit's dates say when it was made, not when it was pushed. So after a deploy the 6h starts from the first tick that sees the PR, and the 12h ntfy and 24h salvage count from the mark, 6h after that. The ntfy line carries the review's action. The salvage prompt tells the agent to read the latest review report and fix its findings; to resolve a `needs_human` item that is really a limit of the factory (for example "attach screenshots to the PR") by committing the artifacts to the branch and linking them, never by weakening tests; to merge only if its own review passes and every check is green, closing the issue the PR refers to (`Refs #N` does not close it); and either way to remove `archon:in-progress` from the issue. `ops/bin/pipeline-status` lists current items on the repo's line (`review-not-ready: #51 (needs_human, 30h)`).
 
-**Stall detector** (`stall_check`, every `pipeline-health` tick): a repo with open trusted PRs older than 24h that carry neither `hold` nor `needs-owner-review`, and **0 PRs merged** in the last 24h (`merged:>=`; merged PRs, not commits, because release and requirement bumps land on `main` directly), gets one ntfy per episode and a marker in `~/.archon/state/stalled/<repo>`. `ops/bin/pipeline-status` shows it in red on the repo's line and in the footer. The marker clears once a PR merges or the open work goes. A GitHub read that fails changes nothing.
+**Stall detector** (`stall_check`, every `pipeline-health` tick): a repo with open trusted PRs older than 24h that carry neither `hold` nor `needs-owner-review`, and **0 PRs merged** in the last 24h (`merged:>=`; merged PRs, not commits, because release and requirement bumps land on `main` directly), gets one ntfy per episode and a marker in `~/.archon/state/stalled/<repo>`. `ops/bin/pipeline-status` shows it in red on the repo's line and in the footer. The marker clears once a PR merges or the open work goes. A GitHub read that fails changes nothing. A repo with a CI run GitHub refused to start over billing (`lib/ci-refused.sh`) is not judged: its marker is neither set nor cleared, and `check_progress` leaves its work out of the no-progress diagnostic. Silence about it then means "blocked", which the billing alert says once, not "moving".
 
 **Unreleased main** (`release_lag_check`, every `pipeline-health` tick, #248): a project whose `main` has commits since its last real release evidence, the oldest committed over 48h ago, and that `daily-release-cron.sh` would release (not opted out). The evidence is whatever `release_classify` says the project's own `release*.yml` wants: the newest tag matching its `push: tags` pattern, or its newest successful run if it is `workflow_dispatch`-only. A project with neither — including one with no `release*.yml` at all, or one whose only trigger is a bare push to main (that alone produces no `release-*` tag or GitHub release) — is tracked by the newest `release-*` tag `daily-release-cron.sh` itself creates instead — but that fallback tag is a changelog marker, not evidence a project with its own tag-pattern or dispatch release channel actually ran it, so it is never read as evidence for those; a repo with no tag at all is tracked by commit age alone (any commit that old). Gets one ntfy per episode and a marker in `~/.archon/state/unreleased/<repo>`. `ops/bin/pipeline-status` shows it in red on the repo's line and in the footer. It catches a project the cron cannot release (no clone, no push rights) and a cron that stopped running. The marker clears once `main` is released again by whichever channel is that project's own. A GitHub read that fails changes nothing immediately, except that a project whose release workflow stays unreadable for over 48h (`RELEASE_LAG_SECONDS`) gets one `Release workflow unreadable` ntfy per episode and a marker in `RELEASE_LAG_STATE_DIR/<project>.unreadable`, cleared on the first good read or on opt-out — and the same for a project whose release workflow reads fine but whose lag *evidence* (a tag listing, a workflow's runs, or a commit comparison/count) keeps failing to read: one `Release lag evidence unreadable` ntfy per episode and a marker in `RELEASE_LAG_STATE_DIR/<project>.evidence-unreadable`, cleared the same way.
 
@@ -510,8 +510,8 @@ everything, one section.
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
-| `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
-| `lib/ci-refused.sh` | sourced by `pipeline-health-cron.sh`, `pr-maintenance-cron.sh` | did a run or a PR's checks fail only because GitHub refused to start the jobs over billing? |
+| `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh`, `lib/ci-refused.sh` | how a PR's checks stand: green or failed, by the newest run of each |
+| `lib/ci-refused.sh` | sourced by `pipeline-health-cron.sh`, `pr-maintenance-cron.sh`, `held-pr-review.sh` | did a run or PR fail only because GitHub refused to start its jobs over billing? |
 | `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
@@ -803,8 +803,9 @@ one a failed run left parked can still be closed for that. `pipeline-health-cron
 an open escalation about the PR on its next tick
 
 A PR whose checks GitHub refused to start over billing (`lib/ci-refused.sh`, #590) is not
-red: it gets no maintenance run, no upgrade issue, no close after a failed run and no
-`needs-owner-review` label, and those clocks start again once its CI has run
+red: its CI alone gets it no maintenance run, no upgrade issue, no close after a failed run
+and no `needs-owner-review` label, and those clocks start again once its CI has run. A
+`BEHIND` or `DIRTY` one is still rebased, and a due review correction still runs
 
 ### `pr-review-cron.sh`
 
@@ -1358,18 +1359,24 @@ is refused when every failed job has no runner and no steps, and carries the che
 annotation "The job was not started because recent account payments have failed or your
 spending limit needs to be increased". A PR is refused when every failing check belongs
 to such a run; one real failure beside it and the PR is red as usual. A re-run still in
-flight is judged by the attempt before it. A run whose jobs or annotations cannot be read
-is neither: the crons wait for the next tick.
+flight is judged by the attempt before it, and a run that really failed stays red when a
+later re-run of it is refused. A run whose jobs or annotations cannot be read is neither:
+the crons wait for the next tick.
 
 A refused run starts no archon run, spends no attempt and files no issue; attempts and
-escalation markers it already cost a PR are cleared, and a "Main CI red" issue that cites
-one is closed. `check_ci_refused` in `pipeline-health-cron.sh` handles the account: one
-ntfy per episode naming the affected repositories, then every `CI_REFUSED_PROBE_SECONDS`
-(4h) one refused run is re-run as a probe. When a job of it gets a runner, every other
-refused run at `main`'s head, at an open PR's head or newest of its schedule is re-run.
-Runs GitHub will not re-run (30 days, 50 attempts) are named in one ntfy: they need a new
-commit. State is in `~/.archon/pipeline-health-state/ci-refused/`; delete `probe` there to
-probe at the next tick, for instance right after fixing the billing
+escalation markers it already cost a PR are cleared. `check_ci_refused` in
+`pipeline-health-cron.sh` handles the account: one ntfy per episode naming the affected
+repositories, then every `CI_REFUSED_PROBE_SECONDS` (4h) one refused run is re-run as a
+probe. When a job of it gets a runner, every other refused run at `main`'s head, at an open
+PR's head or newest of its schedule is re-run. Runs GitHub then will not re-run (30 days,
+50 attempts) are named in one ntfy: they need a new commit. State is in
+`~/.archon/pipeline-health-state/ci-refused/`; delete `probe` there to probe at the next
+tick, for instance right after fixing the billing
+
+A long outage can leave no refused run to probe: each has 45 attempts, is 29 days old, or
+was already turned down for a re-run. Recovery is then not detected. Only the log says so,
+no ntfy names the runs, and each needs a new commit or, while GitHub allows it, a re-run by
+hand
 
 ### `lib/superseded.sh`
 

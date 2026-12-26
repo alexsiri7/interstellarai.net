@@ -726,14 +726,28 @@ pr_screened_issues() {
 # be established. Every step fails closed: this decision is what keeps a PR
 # built from a screened public issue from merging something on the denylist.
 pr_scope_decision() {
-  local pr="$1" view="$2" screened state factory=0 refused_rc=0
+  local pr="$1" view="$2" screened checks entry rc kept="" state factory=0
   screened=$(pr_screened_issues "$@")
   case "$screened" in ok|"hold "*) echo "$screened"; return ;; esac
   screened="${screened#ok}"
-  # Every rollup entry of that name must pass: another workflow can publish a
-  # job called unsafe-change too.
-  if ! state=$(printf '%s' "$view" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '
-        [.statusCheckRollup[]? | select((.name // .context) == $c) | ((.conclusion // .state // "") | ascii_upcase)]
+  if ! checks=$(printf '%s' "$view" | jq -ce --arg c "$UNSAFE_CHANGE_CHECK" \
+        '{statusCheckRollup: [.statusCheckRollup[]? | select((.name // .context) == $c)]}' 2>/dev/null); then
+    echo "hold could not parse the checks of PR #$pr"; return
+  fi
+  rc=0
+  ci_view_refused "alexsiri7/$PROJECT" "$checks" || rc=$?
+  [ "$rc" = 1 ] || { echo wait; return; }
+  # The newest run says something, so an older one that was refused says nothing.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    rc=0
+    ci_view_refused "alexsiri7/$PROJECT" "{\"statusCheckRollup\":[$entry]}" || rc=$?
+    case "$rc" in 0) ;; 1) kept+="$entry"$'\n' ;; *) echo wait; return ;; esac
+  done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
+  # Every other rollup entry of that name must pass: another workflow can publish
+  # a job called unsafe-change too.
+  if ! state=$(printf '%s' "$kept" | jq -ser '
+        map((.conclusion // .state // "") | ascii_upcase)
         | if length == 0 then "MISSING"
           elif all(. == "SUCCESS") then "SUCCESS"
           elif any(IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE","SKIPPED","NEUTRAL")) then "FAILURE"
@@ -744,11 +758,7 @@ pr_scope_decision() {
     SUCCESS)
       ! trust_is_factory_pr "$3" "$4" || factory=1
       unsafe_change_fresh "$pr" "$view" "$screened" "$factory" ;;
-    FAILURE)
-      ci_view_refused "alexsiri7/$PROJECT" "$(printf '%s' "$view" | jq -c --arg c "$UNSAFE_CHANGE_CHECK" \
-        '{statusCheckRollup: [.statusCheckRollup[] | select((.name // .context) == $c)]}')" || refused_rc=$?
-      [ "$refused_rc" = 1 ] || { echo wait; return; }
-      echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
+    FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
       if gh api "repos/alexsiri7/$PROJECT/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
