@@ -174,6 +174,7 @@ keep() {
     trust_filter_issues() { cat; }
     stall_check() { :; }
     deadline_escalate() { :; }
+    declare -A CI_REFUSED_PROJECTS=()
     REPOS=(proj)
     at 0
     echo '[{"number": 3, "title": "Fix it", "labels": [{"name": "needs-author"}]},

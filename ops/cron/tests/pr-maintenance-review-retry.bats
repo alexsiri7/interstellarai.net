@@ -53,6 +53,12 @@ setup() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
+if [ -n "${GH_JOBS:-}" ]; then
+  case "$1 $2" in
+    "api "*/actions/runs/*/jobs*) printf '%s' "$GH_JOBS" ;;
+    "api "*/check-runs/*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
+  esac
+fi
 if [ "$1 $2" = "pr view" ]; then
   case " $* " in *statusCheckRollup*) printf '%s' "$GH_CHECKS" ;; *) printf '{"title":"t","body":"b"}' ;; esac
 fi
@@ -566,4 +572,21 @@ tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # t
     report 361 sha361 "Verdict: ready"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     grep -q '^workflow run archon-pr-maintenance --cwd .* PR #361$' "$STUB_ARCHON_ARGV"
+}
+
+@test "a failed run's PR whose CI GitHub refused over billing is not closed" {
+    export GH_PR_LIST="[$(pr 361 archon/task-a)]"
+    ARCHON_OPEN_RUNS=$(runs "$(run_obj run-361 archon/task-a "Process terminated (SIGTERM)")")
+    export GH_CHECKS='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/10/job/101"}]}'
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    tick 0
+    tick $((7 * 3600))
+    gh_not_called '^pr close'
+
+    # The 6h start once CI really ran.
+    GH_JOBS="${GH_JOBS/\"runner_id\":0/\"runner_id\":7}"
+    tick $((8 * 3600))
+    gh_not_called '^pr close'
+    tick $((14 * 3600))
+    gh_called '^pr close 361 '
 }
