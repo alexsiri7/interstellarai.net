@@ -3817,7 +3817,7 @@ check_lachesis_pickup_stalls() {
     log "lachesis-pickup: $LACHESIS_PICKUP_PROBLEM"
     [ -f "$marker" ] && continue   # alert once per episode
     if notify_checked "Issue pickup stalled: $project" \
-      "$LACHESIS_PICKUP_PROBLEM. Check $LOG_DIR/issue-pickup.log: the issue named holds the repo's pickup until it is closed, unlabelled or released." \
+      "$LACHESIS_PICKUP_PROBLEM. Check $LOG_DIR/issue-pickup.log: the issue named holds the repo's pickup. If it waits for screening, find out why screening has not handled it (the [screen] lines); do not close it for that. Otherwise it holds until it is closed, unlabelled or released." \
       high warning; then
       touch "$marker"
     else
