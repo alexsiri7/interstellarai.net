@@ -181,9 +181,10 @@ nodes:
   - id: open-issues
     bash: |
       ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
-      gh issue list --repo "$ORIGIN_REPO" --label test-audit --state open --limit 100 --json number,title,body \
+      issues=$(gh issue list --repo "$ORIGIN_REPO" --label test-audit --state open --limit 100 --json number,title,body \
         --jq '.[] | "#\(.number) \(.title)", ((.body // "") | split("\n")[] | select(startswith("**Detail:**")) | "   " + .)' \
-        2>/dev/null || echo "(none, or the list could not be read)"
+        2>/dev/null) || issues=""
+      echo "${issues:-(none, or the list could not be read)}"
     timeout: 60000
 
   # What plan, implement and fix-failures are told about recording a bug;
