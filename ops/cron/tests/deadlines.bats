@@ -336,6 +336,7 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     grep -q 'fix every finding that report leaves open' "$ARCHON_ARGV"
     grep -q 'only reflects a limit of the factory itself' "$ARCHON_ARGV"
     grep -q 'commit the artifacts (screenshots, logs, reports) to the branch and link them' "$ARCHON_ARGV"
+    grep -q 'if this host has a headless browser' "$ARCHON_ARGV"
     grep -q 'Never resolve a finding by weakening, skipping or deleting tests or assertions' "$ARCHON_ARGV"
     grep -q 'If your own review passes and every check is green, mark the PR ready, squash-merge it' "$ARCHON_ARGV"
     grep -q 'remove the archon:in-progress label from that issue' "$ARCHON_ARGV"

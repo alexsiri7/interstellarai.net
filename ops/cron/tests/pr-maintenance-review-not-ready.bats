@@ -4,7 +4,9 @@
 # branch), whose latest trusted review report says not ready, and whose head
 # has not moved for 6h, is marked review-not-ready for lib/deadlines.sh, with
 # the review's action in the reason (2026-10-26: punland #50 replan, #51
-# needs_human). And for archon_branch_active_run in lib/archon-active-runs.sh.
+# needs_human). For Phase 0, which leaves a green draft its latest review calls
+# not ready a draft (#597). And for archon_branch_active_run in
+# lib/archon-active-runs.sh.
 #
 # Same harness as pr-maintenance-review-retry.bats: the real script end to
 # end, with `gh` and `archon` stubbed in $HOME/.local/bin under a temp HOME.
@@ -86,6 +88,7 @@ draft() { # draft <number> <branch> [sha] [labels-json] — an owner draft, BLOC
 report() { # report <login> <updated_at> <verdict line> <ready/action line> — one review-report comment
     jq -nc --arg u "$1" --arg at "$2" --arg v "$3" --arg a "$4" \
       '{user: {login: $u, type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: $at,
+        html_url: "https://github.com/alexsiri7/proj/pull/1#issuecomment-1",
         body: ("<!-- archon-review-report -->\nReviewed commit: `x`\n" + $v + "\n\n# Review report\n\n## 1. Verdict\n\n" + $a + "\n")}'
 }
 comments() { # comments <number> <comment-json>... — the PR's issue comments
@@ -168,13 +171,17 @@ NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**re
     marked review-not-ready 51
 }
 
-@test "no review report, or an action it does not know: not marked" {
-    export GH_PR_LIST="[$(draft 51 archon/task-a), $(draft 52 archon/task-b)]"
+@test "no review report: not marked; ask, an unknown action or none: marked" {
+    export GH_PR_LIST="[$(draft 51 archon/task-a), $(draft 52 archon/task-b), $(draft 53 archon/task-c), $(draft 54 archon/task-d)]"
     comments 51 '{"user": {"login": "alexsiri7", "type": "User"}, "updated_at": "2026-10-26T00:00:00Z", "body": "Verdict: not ready"}'
     comments 52 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "action: shrug")"
+    comments 53 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" '**Not ready. Action: `ask`.**')"
+    comments 54 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "no next step named")"
     tick 0; tick $((7 * H))
-    ! marked review-not-ready 51
-    ! marked review-not-ready 52
+    run ! marked review-not-ready 51
+    [[ "$(reason review-not-ready 52)" == *"(action: shrug)"* ]]
+    [[ "$(reason review-not-ready 53)" == *"(action: ask)"* ]]
+    [[ "$(reason review-not-ready 54)" == *"(action: unknown)"* ]]
 }
 
 @test "a recent push: the 6h restart from the new head" {
@@ -227,6 +234,44 @@ NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**re
     tick 0
     ARCHON_PAUSED_RUNS='{"ok": false, "error": "db locked"}' tick $((7 * H))
     ! marked review-not-ready 51
+}
+
+# ── Phase 0: promotion ───────────────────────────────────────────────────────
+
+green() { draft "$@" | sed 's/"BLOCKED"/"CLEAN"/'; } # green <draft args> — a CLEAN draft
+readied() { grep -qx "pr ready $1" "$STUB_GH_ARGV"; }
+at_head() { jq -c --arg s "$1" '.body |= sub("`x`"; "`" + $s + "`")'; } # a report's reviewed commit
+
+@test "green draft: not ready with any action is marked, not promoted; ready or unreviewed is promoted" {
+    export GH_PR_LIST="[$(green 61 archon/task-a), $(green 62 archon/task-b), $(green 63 archon/task-c), $(green 64 archon/task-d)]"
+    comments 61 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" 'Action: `ask`' | at_head sha61)"
+    comments 62 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "action: shrug" | at_head sha62)"
+    comments 63 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: ready" "action: none" | at_head sha63)"
+    tick 0; tick $((6 * H))
+    run ! readied 61
+    run ! readied 62
+    readied 63
+    readied 64
+    [[ "$(reason review-not-ready 61)" == *"(action: ask)"* ]]
+    [[ "$(reason review-not-ready 62)" == *"(action: shrug)"* ]]
+}
+
+@test "green draft: not ready on an earlier head still holds it; a newer ready report releases it" {
+    export GH_PR_LIST="[$(green 61 archon/task-a sha-new)]"
+    comments 61 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "action: correct" | at_head sha-old)"
+    tick 0
+    run ! readied 61
+    comments 61 "$(report alexsiri7 2026-10-26T01:00:00Z "Verdict: ready" "action: none" | at_head sha-new)"
+    tick $H
+    readied 61
+}
+
+@test "green draft: unreadable comments hold it for that tick only" {
+    export GH_PR_LIST="[$(green 61 archon/task-a)]"
+    GH_COMMENTS_FAIL=1 tick 0
+    run ! readied 61
+    tick $H
+    readied 61
 }
 
 # ── archon_branch_active_run (lib/archon-active-runs.sh) ─────────────────────

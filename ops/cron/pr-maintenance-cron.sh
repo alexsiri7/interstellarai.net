@@ -459,11 +459,11 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
-# review_not_ready_action <number> [<headRefOid>] — print the action (correct,
-# replan or needs_human) of the PR's latest review report, the newest trusted
-# comment (by updated_at: the run rewrites one comment each round) carrying
-# $REVIEW_REPORT_MARKER, when that report says not ready. Exit 1, printing
-# nothing, when it says ready, there is none, it names no such action, or the
+# review_not_ready_action <number> [<headRefOid>] — print the action word
+# (correct, replan, ask, ...; unknown when it names none) of the PR's latest
+# review report, the newest trusted comment (by updated_at: the run rewrites one
+# comment each round) carrying $REVIEW_REPORT_MARKER, when that report says not
+# ready. Exit 1, printing nothing, when it does not, there is none, or the
 # comments cannot be read. Given a head, also exit 1 unless the report's
 # "Reviewed commit:" is that head: a report on an earlier head is stale.
 review_not_ready_action() {
@@ -484,10 +484,8 @@ review_not_ready_action() {
     [ "$(report_verdict "$body")" = not-ready ] || return 1
     action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
       | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-    case "$action" in
-      correct|replan|needs_human) echo "$action"; return 0 ;;
-    esac
-    return 1
+    echo "${action:-unknown}"
+    return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
 }
@@ -528,6 +526,25 @@ latest_review_report() {
     return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
+}
+
+# draft_review_blocks <number> <headRefOid> — true, with a log line, when the
+# draft may not be promoted: its latest trusted review report says not ready, or
+# its comments cannot be read this tick. The report counts whichever head it
+# reviewed (#597): a new head may be only a rebase, and nothing reviews a draft
+# again. A newer ready report releases the draft, or someone marking it ready.
+draft_review_blocks() {
+  local report reviewed verdict rc=0
+  report=$(latest_review_report "$1") || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 1 ;;
+    *) log "$PROJECT: draft PR #$1 — could not read its comments for a review verdict, not promoting it this tick"
+       return 0 ;;
+  esac
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ "$verdict" = not-ready ] || return 1
+  log "$PROJECT: draft PR #$1 — its latest review (of ${reviewed:0:7}, head ${2:0:7}) says not ready, not promoting it"
 }
 
 # close_failed_run_pr <number> <run_id> <reason> <sha> <body> <report url> —
@@ -1162,12 +1179,12 @@ for PROJECT in "${PROJECTS[@]}"; do
 
   # --- Mark finished drafts their review left not ready ---
   # An archon-ship-block run can complete (not fail) with its last review
-  # saying ready: false (action correct, replan or needs_human). The PR stays
-  # a draft nothing will correct, and its issue keeps archon:in-progress, so
-  # issue pickup starts nothing else on the repo (2026-10-26: punland #50,
-  # #51). Mark it review-not-ready for lib/deadlines.sh: ntfy after 12h, an
-  # archon-assist salvage after 24h. Marking only, so it runs under QUOTA_HELD
-  # too. Every check fails closed: no snapshot, no mark.
+  # saying ready: false, whatever the action. The PR stays a draft nothing will
+  # correct, and its issue keeps archon:in-progress, so issue pickup starts
+  # nothing else on the repo (2026-10-26: punland #50, #51). Mark it
+  # review-not-ready for lib/deadlines.sh: ntfy after 12h, an archon-assist
+  # salvage after 24h. Marking only, so it runs under QUOTA_HELD too. Every
+  # check fails closed: no snapshot, no mark.
   if archon_runs_known && archon_failed_runs_known; then
     DRAFT_PRS=$(list_prs full '.isDraft == true and (.headRefName | startswith("archon/task-"))')
     while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
@@ -1196,10 +1213,11 @@ for PROJECT in "${PROJECTS[@]}"; do
   # Archon workflows create PRs as drafts by default. When CI is green the
   # draft has nothing left to gate on, but the Phase 1 merge filter skips
   # drafts — so left alone a green draft sits forever. Flip it to ready so
-  # Phase 1 can merge it on this same tick.
+  # Phase 1 can merge it on this same tick. One its review left not ready stays
+  # a draft.
   GREEN_DRAFTS=$(list_prs merge '.isDraft == true and .mergeStateStatus == "CLEAN"')
 
-  while IFS=$'\t' read -r PR HEAD HOLD _ _ AUTHOR BODY; do
+  while IFS=$'\t' read -r PR HEAD HOLD SHA _ AUTHOR BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
     if pr_owned_by_live_run "$PR" "$HEAD" "$BODY"; then
@@ -1209,6 +1227,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     pr_left_by_failed_run "$PR" "$HEAD" && continue
     # Before the flip: a draft that names a merge precondition stays a draft.
     merge_precondition_clear "$PR" "$AUTHOR" || continue
+    draft_review_blocks "$PR" "$SHA" && continue
     log "$PROJECT: promoting draft PR #$PR to ready (CI CLEAN)"
     if ! gh pr ready "$PR" 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
       log "$PROJECT: PR #$PR — could not mark ready (see $LOG_DIR/pr-maintenance-errors.log)"
