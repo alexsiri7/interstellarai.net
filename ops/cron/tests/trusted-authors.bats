@@ -506,6 +506,17 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
     [ "$(ntfys)" -eq 0 ]
 }
 
+@test "scope: an unsafe-change check that was skipped or neutral is no pass" {
+    local state
+    echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    for state in SKIPPED NEUTRAL; do
+        scoped_pr "$state"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        [[ "$output" == *"PR #700 — not merging: unsafe-change check failed"* ]]
+        ! gh_called '^pr merge' || false
+    done
+}
+
 @test "scope: an unsafe-change check GitHub refused over billing neither merges nor labels the PR" {
     scoped_pr FAILURE
     echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
