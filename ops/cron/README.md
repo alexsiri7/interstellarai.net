@@ -1066,10 +1066,11 @@ requirement describes to the project's one open `enhancement` issue titled `Writ
 the existing behaviour no requirement describes (<n> items from the requirements
 audit)`; it regenerates `coverage.yaml` in a
 draft PR only with the yaml source (#430)), and so is `archon-security-audit`, which on a
-repo that is not private files each unfixed MEDIUM/LOW finding with only its severity and
-weakness class, the detail staying in the run's `security-report.md` on the factory host
-(#487), and files them even when its `validate` or PR step failed, then with the CRITICAL
-and HIGH ones too, since no fix PR covers them (#591); so too is `archon-test-audit`, which
+repo that is not private files each unfixed finding with only its severity and weakness
+class, the detail staying in the run's `security-report.md` on the factory host (#487),
+and files them even when its `validate` or PR step failed; a CRITICAL or HIGH finding
+counts as fixed only when the diff of a PR that was made ready and set to merge fixes it
+(#591); so too is `archon-test-audit`, which
 files each production bug it finds as a `bug` + `test-audit` issue, also when a later step
 fails (one with security weight as `security` + `test-audit`, its detail withheld the same
 way, in the run's `bugs/`), and whose `validate`, like the security audit's, may take 30

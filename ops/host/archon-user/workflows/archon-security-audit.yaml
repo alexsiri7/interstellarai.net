@@ -380,14 +380,16 @@ nodes:
          - Title: "security: fix [N] critical/high vulnerabilities"
          - Body: list each fix with the finding ID, what was vulnerable, what was changed
          - Include the executive summary from the security report
-      5. Save PR number: `echo "$(gh pr view --json number -q '.number')" > $ARTIFACTS_DIR/.pr-number`
-      6. Mark ready and enable auto-merge:
+      5. Mark ready, enable auto-merge, and only when both succeed save the PR number.
+         file-issues takes that file to mean the fixes are delivered, so never write it
+         any other way:
          ```bash
-         PR_NUM=$(cat $ARTIFACTS_DIR/.pr-number)
+         PR_NUM=$(gh pr view --json number -q '.number')
          # Fork-safe target: without --repo, gh resolves to the upstream parent in fork clones
          ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
-         gh pr ready --repo "$ORIGIN_REPO" "$PR_NUM"
-         gh pr merge --repo "$ORIGIN_REPO" "$PR_NUM" --squash --auto --delete-branch
+         gh pr ready --repo "$ORIGIN_REPO" "$PR_NUM" &&
+           gh pr merge --repo "$ORIGIN_REPO" "$PR_NUM" --squash --auto --delete-branch &&
+           echo "$PR_NUM" > "$ARTIFACTS_DIR/.pr-number"
          ```
     depends_on: [validate]
     context: fresh
@@ -419,9 +421,14 @@ nodes:
 
       1. Read $ARTIFACTS_DIR/security-report.md. If it does not exist, say so and stop: there is
          nothing to file.
-      2. Choose the findings to file: each MEDIUM or LOW finding that was NOT fixed. If
-         $ARTIFACTS_DIR/.pr-number does not exist or is empty, no fix was delivered, so file the
-         CRITICAL and HIGH findings too.
+      2. Choose the findings to file, one by one: every finding, of any severity, that no
+         delivered fix covers.
+         - If $ARTIFACTS_DIR/.pr-number does not exist or is empty, no fix was delivered,
+           even if a PR or fix commits exist: file them all.
+         - Otherwise it names the fix PR. A finding is covered only when that PR's diff
+           (`gh pr diff --repo "$ORIGIN_REPO" <number>`, ORIGIN_REPO as in step 3) fixes it.
+           File each one the fix step skipped or left for discussion, CRITICAL and HIGH
+           included, and each one you are unsure about.
       3. Skip a finding an open issue already covers; a failed audit is retried, so an earlier
          run may have filed it. List the open ones:
          ```bash

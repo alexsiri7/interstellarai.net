@@ -73,6 +73,29 @@ withheld_body() {
     ! node_block repo-visibility | grep -qE 'depends_on:.*(fix-security|validate)' || false
 }
 
+# file-issues takes .pr-number to mean the fixes are delivered; without it every
+# CRITICAL and HIGH finding is filed too.
+@test "create-pr saves the PR number only once the PR is ready and set to merge" {
+    local script bin="$BATS_TEST_TMPDIR/bin"
+    export ARTIFACTS_DIR="$BATS_TEST_TMPDIR" FAILS
+    script=$(node_block create-pr | awk '/^ *```bash$/ { b = 1; next } /^ *```$/ { b = 0 } b')
+    [ "$(node_block create-pr | grep -c '> .*\.pr-number')" -eq 1 ]
+    mkdir -p "$bin"
+    cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$2" != "$FAILS" ] || exit 1
+[ "$2" != view ] || echo 7
+EOF
+    chmod +x "$bin/gh"
+    for FAILS in ready merge; do
+        (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script") || true
+        [ ! -e "$ARTIFACTS_DIR/.pr-number" ]
+    done
+    FAILS=""
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(cat "$ARTIFACTS_DIR/.pr-number")" = 7 ]
+}
+
 @test "only the private branch files a finding's file:line; the withheld body has none" {
     local body
     body=$(withheld_body)

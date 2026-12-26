@@ -192,7 +192,8 @@ nodes:
   - id: bug-format
     bash: |
       cat <<EOF
-      Write one file per bug, $ARTIFACTS_DIR/bugs/bug-<n>.md, with the next free number <n>:
+      Write one file per bug, $ARTIFACTS_DIR/bugs/bug-<n>.md, with the next free number <n>
+      and nothing else in the name, which may appear in a public issue:
 
       # <what goes wrong for the user, under 80 characters>
       Security: no
@@ -483,11 +484,8 @@ nodes:
               body+=$'\n'$(tail -n +3 "$f")
             else
               title="[Security] ${weakness:-weakness}"
-              # A copy under a name that says nothing: the bug file's own name may.
-              detail="$DIR/$(sha256sum < "$f" | cut -c1-12).detail"
-              cp "$f" "$detail"
               body+=$'\n'"**Category:** ${weakness:-weakness}"
-              body+=$'\n'"**Detail:** withheld from this public issue until it is fixed (#487). On the factory host: $detail."
+              body+=$'\n'"**Detail:** withheld from this public issue until it is fixed (#487). On the factory host: $f."
               body+=$'\n'"**Disclosure:** until the fix merges, do not copy the finding's location, exploit or fix detail into this issue, its comments, or any other issue's text. The fix PR may describe the fix."
             fi ;;
           *)
