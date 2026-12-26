@@ -28,6 +28,7 @@ setup() {
     log() { echo "$*" >> "$STATE_DIR/log"; }
     add_to_project() { :; }
     fire_ship_and_settle() { echo "$*" >> "$STATE_DIR/fired"; }
+    ci_run_refused() { return "${REFUSED_RC:-1}"; }
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
     # shellcheck disable=SC1090
@@ -607,4 +608,16 @@ early_recheck_setup() { mkdir -p "$STATE_DIR/build-drift/pending" "$STATE_DIR/bu
 
     ! grep -q "run rerun" "$GH_LOG"
     ! grep -q "workflow run" "$GH_LOG"
+}
+
+@test "a drift run GitHub refused over billing files nothing" {
+    mkdir -p "$STATE_DIR/build-drift/pending"
+    build_drift_record_pending proj 11 dispatch CI 501 "" "$HEAD_SHA"
+    single_run 501 "$(run_json 501 "$HEAD_SHA" completed failure 600 300 1 workflow_dispatch)"
+
+    REFUSED_RC=2 build_drift_judge proj
+    [ -f "$STATE_DIR/build-drift/pending/proj-11" ]
+    REFUSED_RC=0 build_drift_judge proj
+    [ ! -f "$STATE_DIR/build-drift/pending/proj-11" ]
+    [ ! -f "$STATE_DIR/issue-title" ]
 }

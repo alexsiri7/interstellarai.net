@@ -29,6 +29,7 @@ setup() {
     log() { echo "$*" >> "$STATE_DIR/log"; }
     notify() { :; }
     file_stuck_issue() { :; }
+    ci_view_refused() { return 1; }
     trust_filter_prs() { cat; }
     trust_comments_ok() { :; }
     archon_runs_known() { :; }

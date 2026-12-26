@@ -55,7 +55,7 @@
 # real failure is filed and archon is fired on it.
 #
 # Needs from the sourcing script: STATE_DIR, BASE_DIR, log, find_tracked_issue,
-# fire_ship_and_settle, add_to_project.
+# fire_ship_and_settle, add_to_project, ci_run_refused (lib/ci-refused.sh).
 
 # Re-run when the newest run finished longer ago than this. Below 24h on purpose:
 # the daily pass lands at about the same time each day, and yesterday's drift run
@@ -194,7 +194,10 @@ build_drift_epoch() {
 
 # A gh write that will fail the same way tomorrow: a run past the 30-day rerun
 # window, a dispatch missing a required input, a token without the permission.
+# gh words every 403 "cannot be rerun", so a rate limit and a run already in
+# flight are told apart first: both pass.
 build_drift_permanent_error() {
+  ! printf '%s' "$1" | grep -qiE 'rate limit|already running' || return 1
   printf '%s' "$1" | grep -qiE 'HTTP 4(03|22)|over a month|cannot be re-?run|older than'
 }
 
@@ -210,10 +213,10 @@ build_drift_field() {
   sed -n "s/^$1=//p" "$2" | head -1
 }
 
-# build_drift_rerun <project> <run id>: 0 done, 2 permanently refused, 1 retry.
+# build_drift_rerun <project> <run id> [--failed]: 0 done, 2 permanently refused, 1 retry.
 build_drift_rerun() {
   local out
-  if out=$(gh run rerun "$2" --repo "alexsiri7/$1" 2>&1); then
+  if out=$(gh run rerun "$2" --repo "alexsiri7/$1" "${@:3}" 2>&1); then
     return 0
   fi
   log "$1: gh run rerun $2 failed: $(printf '%s' "$out" | tail -1)"
@@ -507,7 +510,14 @@ build_drift_judge() {
         rm -f "$f"
         ;;
       failure)
-        build_drift_file_issue "$project" "$wf" "$run" "$mode" && rm -f "$f"
+        local refused_rc=0
+        ci_run_refused "alexsiri7/$project" "$run_id" || refused_rc=$?
+        case "$refused_rc" in
+          0) log "$project: drift: \"$wf\" run $run_id was refused over billing — no verdict, the next daily pass retries"
+             rm -f "$f" ;;
+          2) log "$project: drift: could not read why run $run_id of \"$wf\" failed — retrying next tick" ;;
+          *) build_drift_file_issue "$project" "$wf" "$run" "$mode" && rm -f "$f" ;;
+        esac
         ;;
       *)
         log "$project: drift: \"$wf\" run $run_id ended $(echo "$run" | jq -r '.conclusion') — no verdict, dropped"

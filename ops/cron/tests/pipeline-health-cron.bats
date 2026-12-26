@@ -18,6 +18,13 @@ setup() {
     sleep() { :; }
     export -f sleep
 
+    # No run here was refused over billing; ci-refused.bats covers those.
+    ci_run_refused() { return 1; }
+    ci_view_refused() { return 1; }
+    ci_pr_refused() { return 1; }
+    main_ci_refused() { return 1; }
+    declare -gA CI_REFUSED_PROJECTS=()
+
     # Declare global arrays expected by the functions under test.
     declare -gA DEPLOY_URLS=(
         ["test-project"]="https://test.example.com/healthz"
@@ -1873,6 +1880,7 @@ load_trust() {
 # the grep green while this test catches the call never happening (#248 R2).
 @test "the per-project tick loop actually invokes check_checkout and release_lag_check" {
     check_checkout() { echo "called:$1" >> "$STATE_DIR/checkout-calls"; }
+    ci_refused_scan() { :; }
     check_main_ci() { :; }
     check_main_push_ci() { :; }
     check_build_drift() { :; }

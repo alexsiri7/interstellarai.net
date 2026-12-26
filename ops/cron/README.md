@@ -511,6 +511,7 @@ everything, one section.
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh` | how a PR's checks stand: green or failed, by the newest run of each |
+| `lib/ci-refused.sh` | sourced by `pipeline-health-cron.sh`, `pr-maintenance-cron.sh` | did a run or a PR's checks fail only because GitHub refused to start the jobs over billing? |
 | `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
 | `lib/secrets.sh` | sourced by every script that needs a secret | named secrets from Doppler |
 | `doppler-push.sh` | manual (agents, when a secret changes) | pushes one Doppler config onto one Railway service Doppler's sync does not cover; names only, never deletes (see "Secrets") |
@@ -801,6 +802,10 @@ not close it again at that head. Label it `hold` as well to keep the other phase
 one a failed run left parked can still be closed for that. `pipeline-health-cron.sh` closes
 an open escalation about the PR on its next tick
 
+A PR whose checks GitHub refused to start over billing (`lib/ci-refused.sh`, #590) is not
+red: it gets no maintenance run, no upgrade issue, no close after a failed run and no
+`needs-owner-review` label, and those clocks start again once its CI has run
+
 ### `pr-review-cron.sh`
 
 fire `archon-review` on open non-draft PRs, once per (repo, pr, sha), with `--base <PR
@@ -837,10 +842,13 @@ report (`artifacts/runs/<run>/review/published/`): `archon-review` gets it as
 
 ### `pipeline-health-cron.sh`
 
-main-CI-red detection (only `push`-triggered workflows count as CI, judged on the newest
-run of each workflow at the current main HEAD, so a red scheduled workflow no longer
-reads as CI red, and a red `CI` is not masked by a `Release` that finished after it — a
-push-triggered deploy workflow, like `un-reminder`'s `Deploy CF Worker`, still counts as
+CI GitHub refused to start over billing is no failure to any check here
+(`lib/ci-refused.sh`, #590): one alert for the account, and the runs are re-run once
+jobs start again. Then: main-CI-red detection (only `push`-triggered workflows count as
+CI, judged on the newest run of each workflow at the current main HEAD, so a red
+scheduled workflow no longer reads as CI red, and a red `CI` is not masked by a
+`Release` that finished after it — a push-triggered deploy workflow, like
+`un-reminder`'s `Deploy CF Worker`, still counts as
 CI). Also detects a `main` HEAD older than 10 minutes that produced zero `push` workflow
 runs: ntfy only when the cause is ambiguous, and when the HEAD commit message carries a
 CI-skip token, auto-opens an empty-commit `ci/retrigger-<sha8>` PR (one marker per SHA
@@ -1340,6 +1348,28 @@ stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one 
 not CLEAN, only when they are green. `main_checks_green` reads whether the checks a
 repo's `main` requires are all present and green at its head (every check, where it
 requires none), and prints that head
+
+### `lib/ci-refused.sh`
+
+`ci_run_refused`, `ci_view_refused` and `ci_pr_refused` tell a build that failed from one
+that never ran (#590). When a payment fails or the spending limit is reached, GitHub
+concludes every Actions job of a private repository `failure` without starting it. A run
+is refused when every failed job has no runner and no steps, and carries the check-run
+annotation "The job was not started because recent account payments have failed or your
+spending limit needs to be increased". A PR is refused when every failing check belongs
+to such a run; one real failure beside it and the PR is red as usual. A re-run still in
+flight is judged by the attempt before it. A run whose jobs or annotations cannot be read
+is neither: the crons wait for the next tick.
+
+A refused run starts no archon run, spends no attempt and files no issue; attempts and
+escalation markers it already cost a PR are cleared, and a "Main CI red" issue that cites
+one is closed. `check_ci_refused` in `pipeline-health-cron.sh` handles the account: one
+ntfy per episode naming the affected repositories, then every `CI_REFUSED_PROBE_SECONDS`
+(4h) one refused run is re-run as a probe. When a job of it gets a runner, every other
+refused run at `main`'s head, at an open PR's head or newest of its schedule is re-run.
+Runs GitHub will not re-run (30 days, 50 attempts) are named in one ntfy: they need a new
+commit. State is in `~/.archon/pipeline-health-state/ci-refused/`; delete `probe` there to
+probe at the next tick, for instance right after fixing the billing
 
 ### `lib/superseded.sh`
 
