@@ -3795,10 +3795,10 @@ check_lachesis_next_issue() {
 # ----------------------------------------------------------------------------
 # Check 9i: a repo whose Lachesis pickup keeps refusing. issue-pickup records
 #   each repo's outcome (lib/lachesis.sh lachesis_pickup_record); a repo whose
-#   ticks have ended on a refused claim for LACHESIS_PICKUP_STALL_H (24) hours
-#   launches nothing while eligible work may remain (#428: interstellarai.net
-#   sat on one refused issue for six days). ntfy once per episode per repo,
-#   log when it launches again or runs out of work. The alert is marked sent
+#   ticks have ended on a refused claim or a wait for screening for
+#   LACHESIS_PICKUP_STALL_H (24) hours launches nothing while eligible
+#   work may remain (#428: interstellarai.net sat on one refused issue for six
+#   days). ntfy once per episode per repo, log when it launches again or runs out of work. The alert is marked sent
 #   only once ntfy took it.
 # ----------------------------------------------------------------------------
 check_lachesis_pickup_stalls() {
@@ -3817,7 +3817,7 @@ check_lachesis_pickup_stalls() {
     log "lachesis-pickup: $LACHESIS_PICKUP_PROBLEM"
     [ -f "$marker" ] && continue   # alert once per episode
     if notify_checked "Issue pickup stalled: $project" \
-      "$LACHESIS_PICKUP_PROBLEM. Check $LOG_DIR/issue-pickup.log: the issue named holds the repo's pickup until it is closed, unlabelled or released." \
+      "$LACHESIS_PICKUP_PROBLEM. Check $LOG_DIR/issue-pickup.log: the issue named holds the repo's pickup. If it waits for screening, find out why screening has not handled it (the [screen] lines); do not close it for that. Otherwise it holds until it is closed, unlabelled or released." \
       high warning; then
       touch "$marker"
     else

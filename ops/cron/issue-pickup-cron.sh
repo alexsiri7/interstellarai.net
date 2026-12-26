@@ -1470,17 +1470,30 @@ lachesis_hold_untrusted() {
   fi
 }
 
+# lachesis_claim_ok <project> <issue> — claim_ok with lachesis_try's codes: 2
+# when <issue> is reserved for the owner (CLAIM_RESERVED_LABEL), 3 when it is
+# refused otherwise.
+lachesis_claim_ok() {
+  claim_ok "$1" "$2" && return
+  SUMMARY_NOTE="#$2 not claimed: $CLAIM_REFUSED"
+  [ -n "$CLAIM_RESERVED_LABEL" ] && return 2
+  return 3
+}
+
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
 # when it launched or a check held it, 2 when claim_ok refused it as reserved
 # for the owner (CLAIM_RESERVED_LABEL) or its triage archon:skipped could not
-# be removed (read again next tick), 3 when it was refused otherwise.
+# be removed (read again next tick), 3 when it was refused otherwise or waits
+# for screening.
 lachesis_try() {
   local project="$1" issue="$2" view rc
 
   # The issue itself: a stranger's, or a bridge's with a legacy
   # needs-owner-review hold, waits for the owner to vet it (archon:approved
   # releases it); a bridge issue not yet screened waits for lib/screen.sh,
-  # which runs every tick and never holds for the owner.
+  # which runs every tick and never holds for the owner. Screening leaves
+  # human-intent labels alone, so an unscreened issue reserved for the owner is
+  # passed over here: it would wait forever (#592).
   if ! view=$(gh issue view "$issue" --repo "alexsiri7/$project" \
       --json number,author,labels,title,body 2>/dev/null); then
     log "$project: #$issue — could not read the issue; not starting archon this tick"
@@ -1492,10 +1505,12 @@ lachesis_try() {
       lachesis_hold_untrusted "$project" "$issue" untrusted-issue "untrusted or held issue" \
         "The factory will not start archon on #$issue: it was filed by an author outside the trusted list, or carries a needs-owner-review hold from before screening stopped holding issues. Vet it, label it archon:approved if it is safe to work, or close it; then answer this question." \
         "Untrusted text is never handed to archon (prompt injection), whatever Lachesis's order says."
-    else
-      log "$project: #$issue — waiting for screening before archon may start on it"
+      return
     fi
-    return
+    lachesis_claim_ok "$project" "$issue" || return
+    log "$project: #$issue — waiting for screening before archon may start on it"
+    SUMMARY_NOTE="#$issue waits for screening"
+    return 3
   fi
 
   rc=0; trust_comments_ok "$project" issue "$issue" || rc=$?
@@ -1546,11 +1561,7 @@ lachesis_try() {
   # human-intent label sends pickup on down the backlog
   # (lachesis_fall_through); the factory triage's archon:skipped is removed
   # and the issue claimed (#451).
-  if ! claim_ok "$project" "$issue"; then
-    SUMMARY_NOTE="#$issue not claimed: $CLAIM_REFUSED"
-    [ -n "$CLAIM_RESERVED_LABEL" ] && return 2
-    return 3
-  fi
+  lachesis_claim_ok "$project" "$issue" || return
   if [ -n "$CLAIM_TRIAGE_SKIP" ] && ! claim_release_triage_skip "$project" "$issue"; then
     log "$project: #$issue — not claimed: its archon:skipped from the factory's triage could not be removed"
     SUMMARY_NOTE="#$issue not claimed: its triage archon:skipped could not be removed"

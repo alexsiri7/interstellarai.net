@@ -314,7 +314,7 @@ backdate_pickup() {
     run ! lachesis_pickup_stalled "$(pickup_file)"
     backdate_pickup 26 10
     lachesis_pickup_stalled "$(pickup_file)"
-    [ "$LACHESIS_PICKUP_PROBLEM" = "testproj: no issue picked up for 26h: 96 ticks in a row ended on a refused claim (last: #313 not claimed: it is labelled archon:skipped)" ]
+    [ "$LACHESIS_PICKUP_PROBLEM" = "testproj: no issue picked up for 26h: 96 ticks in a row ended on an issue it could not start (last: #313 not claimed: it is labelled archon:skipped)" ]
     backdate_pickup 26 180       # nothing has refused for 3 hours: left behind
     run ! lachesis_pickup_stalled "$(pickup_file)"
 }
