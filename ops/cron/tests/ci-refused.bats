@@ -157,7 +157,7 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 2 ]
 }
 
-@test "an unfinished re-run is judged by the attempt before it" {
+@test "an unfinished re-run with no failed job yet is judged by the attempt before it" {
     refused 10-1
     jobs 10 "$(job 105 "" 7 2)"
     [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 0 ]
@@ -176,6 +176,30 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
 
     jobs 11 "$(job 111 failure 0)" "$(job 112 "" 0)" "$(job 113 failure 7)"; note 111 "$BILLING"
     [ "$(verdict ci_run_refused alexsiri7/proj 11)" = 1 ]
+}
+
+@test "a refused job is no real failure while its re-run is still running" {
+    local before
+    for before in failed passed cancelled; do
+        case "$before" in
+            cancelled) jobs 10-1 "$(job 1011 cancelled 7)" ;;
+            *) "$before" 10-1 ;;
+        esac
+        jobs 10 "$(job 101 success 7 2)" "$(job 102 failure 0 2)" "$(job 103 "" 7 2)"; note 102 "$BILLING"
+        echo "before: $before"
+        [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 0 ]
+    done
+
+    # Refused beside a real failure that the re-run has since passed.
+    jobs 11-1 "$(job 1111 failure 7)" "$(job 1112 failure 0)"; note 1112 "$BILLING"
+    jobs 11 "$(job 111 success 7 2)" "$(job 112 "" 0 2)"
+    [ "$(verdict ci_run_refused alexsiri7/proj 11)" = 0 ]
+
+    # The real failure has not passed yet, or is the re-run's own.
+    jobs 11 "$(job 111 "" 7 2)" "$(job 112 failure 0 2)"; note 112 "$BILLING"
+    [ "$(verdict ci_run_refused alexsiri7/proj 11)" = 1 ]
+    refused 12-1; jobs 12 "$(job 121 failure 7 2)" "$(job 122 "" 7 2)"
+    [ "$(verdict ci_run_refused alexsiri7/proj 12)" = 1 ]
 }
 
 @test "a real failure stands when its re-run is refused, until that job has passed" {

@@ -1359,9 +1359,10 @@ is refused when every failed job has no runner and no steps, and carries the che
 annotation "The job was not started because recent account payments have failed or your
 spending limit needs to be increased". A PR is refused when every failing check belongs
 to such a run; one real failure beside it and the PR is red as usual. A re-run still in
-flight is judged by the attempt before it. A job that really failed keeps its run red
-when a later re-run is refused, until that same job has passed. A run whose jobs or
-annotations cannot be read is neither: the crons wait for the next tick.
+flight is judged by the attempt before it until one of its own jobs has failed or been
+refused. A job that really failed keeps its run red when a later re-run is refused, until
+that same job has passed. A run whose jobs or annotations cannot be read is neither: the
+crons wait for the next tick.
 
 A refused run starts no archon run, spends no attempt and files no issue; attempts and
 escalation markers it already cost a PR are cleared. `check_ci_refused` in
