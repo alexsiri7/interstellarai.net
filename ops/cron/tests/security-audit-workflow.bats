@@ -39,9 +39,9 @@ EOF
     (cd "$REPO" && PATH="$bin:$PATH" bash -c "$(node_bash repo-visibility)")
 }
 
-# withheld_body — the body template create-pr files on a repo that is not private.
+# withheld_body — the body template file-issues files on a repo that is not private.
 withheld_body() {
-    node_block create-pr | awk '/withhold the detail/ { w = 1 } w && /^        ```$/ { if (b) exit; b = 1; next } b { sub(/^        /, ""); print }'
+    node_block file-issues | awk '/withhold the detail/ { w = 1 } w && /^        ```$/ { if (b) exit; b = 1; next } b { sub(/^        /, ""); print }'
 }
 
 @test "repo-visibility reports the visibility gh gives for the origin repo" {
@@ -61,9 +61,39 @@ withheld_body() {
     [ "$output" = unknown ]
 }
 
-@test "create-pr runs after repo-visibility and is given its output" {
-    node_block create-pr | grep -q 'depends_on:.*repo-visibility'
-    node_block create-pr | grep -qF 'Repository visibility: $repo-visibility.output'
+@test "file-issues runs after repo-visibility and is given its output" {
+    node_block file-issues | grep -q 'depends_on:.*repo-visibility'
+    node_block file-issues | grep -qF 'Repository visibility: $repo-visibility.output'
+}
+
+# A run that dies in validate or the PR step still files what it found (#591).
+@test "file-issues runs whatever became of the steps before it" {
+    node_block file-issues | grep -qx '    trigger_rule: all_done'
+    node_block file-issues | grep -q 'depends_on:.*create-pr'
+    ! node_block repo-visibility | grep -qE 'depends_on:.*(fix-security|validate)' || false
+}
+
+# file-issues takes .pr-number to mean the fixes are delivered; without it every
+# CRITICAL and HIGH finding is filed too.
+@test "create-pr saves the PR number only once the PR is ready and set to merge" {
+    local script bin="$BATS_TEST_TMPDIR/bin"
+    export ARTIFACTS_DIR="$BATS_TEST_TMPDIR" FAILS
+    script=$(node_block create-pr | awk '/^ *```bash$/ { b = 1; next } /^ *```$/ { b = 0 } b')
+    [ "$(node_block create-pr | grep -c '> .*\.pr-number')" -eq 1 ]
+    mkdir -p "$bin"
+    cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$2" != "$FAILS" ] || exit 1
+[ "$2" != view ] || echo 7
+EOF
+    chmod +x "$bin/gh"
+    for FAILS in ready merge; do
+        (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script") || true
+        [ ! -e "$ARTIFACTS_DIR/.pr-number" ]
+    done
+    FAILS=""
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(cat "$ARTIFACTS_DIR/.pr-number")" = 7 ]
 }
 
 @test "only the private branch files a finding's file:line; the withheld body has none" {
@@ -72,8 +102,8 @@ withheld_body() {
     [ -n "$body" ]
     [[ "$body" != *"file:line"* ]]
     [[ "$body" != *"suggested fix"* ]]
-    [ "$(node_block create-pr | grep -c 'file:line')" -eq 1 ]
-    node_block create-pr | grep -F 'file:line' | grep -qF '**Severity:** <LEVEL>'
+    [ "$(node_block file-issues | grep -c 'file:line')" -eq 1 ]
+    node_block file-issues | grep -F 'file:line' | grep -qF '**Severity:** <LEVEL>'
 }
 
 # settle-ship-outcome.sh's accept-and-document path (#377) reads the severity
@@ -84,9 +114,9 @@ withheld_body() {
     regex=$(sed -n "s/.*accept_severity=\$(grep -m1 -oiE '\([^']*\)'.*/\1/p" "$BATS_TEST_DIRNAME/../lib/settle-ship-outcome.sh")
     [ -n "$regex" ]
     first=$(withheld_body | head -1)
-    [[ "$first" == '**Severity:** <MEDIUM|LOW>' ]]
-    grep -qiE "$regex" <<<"${first/<MEDIUM|LOW>/MEDIUM}"
-    grep -qiE "$regex" <<<"${first/<MEDIUM|LOW>/LOW}"
+    [[ "$first" == '**Severity:** <CRITICAL|HIGH|MEDIUM|LOW>' ]]
+    grep -qiE "$regex" <<<"${first/<*>/MEDIUM}"
+    grep -qiE "$regex" <<<"${first/<*>/LOW}"
 }
 
 @test "issues are filed with the label and title prefix security_finding recognises" {
@@ -95,7 +125,7 @@ withheld_body() {
     # shellcheck source=../lib/severity.sh
     source "$BATS_TEST_DIRNAME/../lib/severity.sh"
     local block
-    block=$(node_block create-pr)
+    block=$(node_block file-issues)
     [ "$(grep -c "issue with label \"$SECURITY_FINDING_LABEL\"" <<<"$block")" -eq 2 ]
     [ "$(grep -c 'Title: "\[Security\] FINDING_ID: ' <<<"$block")" -eq 2 ]
     security_finding "" "[Security] SEC-01: missing authorization check"
