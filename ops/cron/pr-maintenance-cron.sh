@@ -746,12 +746,11 @@ pr_scope_decision() {
   done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
   # Every other rollup entry of that name must pass: another workflow can publish
   # a job called unsafe-change too.
-  if ! state=$(printf '%s' "$kept" | jq -ser '
-        map((.conclusion // .state // "") | ascii_upcase)
-        | if length == 0 then "MISSING"
-          elif all(. == "SUCCESS") then "SUCCESS"
-          elif any(IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE","SKIPPED","NEUTRAL")) then "FAILURE"
-          else "PENDING" end' 2>/dev/null); then
+  if ! state=$(printf '%s' "$kept" | jq -ser "$_NEWEST_CHECK_RUNS_JQ"'
+        if length == 0 then "MISSING"
+        elif all(outcome == "SUCCESS") then "SUCCESS"
+        elif any(failed_outcome or (outcome | IN("SKIPPED", "NEUTRAL"))) then "FAILURE"
+        else "PENDING" end' 2>/dev/null); then
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in

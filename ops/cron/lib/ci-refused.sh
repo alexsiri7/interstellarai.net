@@ -53,19 +53,20 @@ _ci_jobs_refused() {
   done
 }
 
-# _ci_run_judge <owner/repo> <run id>: fill _CI_REFUSED. Judges the newest
-# finished attempt: until a re-run finishes, the refusal before it stands.
-# "real" is what the newest attempt before it that did run came to: a failure
-# there is the code's, whatever a refused re-run of it says later.
+# _ci_run_judge <owner/repo> <run id>: fill _CI_REFUSED.
+# "latest" is the newest finished attempt: until a re-run finishes, the refusal
+# before it stands. A first attempt is judged by what it has finished so far.
+# "real" is judged per job, over every attempt: a job whose newest execution
+# failed is the code's failure, whatever a refused re-run of it says later. A
+# job name can repeat within an attempt; there a failure speaks for it.
 _ci_run_judge() {
   local key="$1/$2" jobs facts blocked=0 refused
   [ -z "${_CI_REFUSED[$key]:-}" ] || return 0
   if jobs=$(_ci_jobs "$1" "$2" all) && facts=$(jq -c "$_CI_JOBS_JQ"'
-      [group_by(attempt)[] | select(all(.[]; .status == "completed"))]
-      | {latest: (last // []),
-         real: ([.[:-1][] | select(any(.[]; failed and ran)
-                                   or all(.[]; .conclusion | IN("success", "skipped", "neutral")))]
-                | last // [] | any(.[]; failed))}' <<<"$jobs" 2>/dev/null); then
+      {latest: (group_by(attempt)
+                | (map(select(all(.[]; .status == "completed"))) | last) // last // []),
+       real: ([.[] | select(.conclusion == "success" or (failed and ran))]
+              | group_by(.name) | any(.[]; max_by([attempt, failed]) | failed))}' <<<"$jobs" 2>/dev/null); then
     _ci_jobs_refused "$1" "$(jq -c .latest <<<"$facts")" || blocked=$?
     refused=$blocked
     if [ "$(jq .real <<<"$facts")" = true ]; then refused=1; fi

@@ -94,10 +94,11 @@ setup() {
 
 teardown() { rm -rf "$STATE_DIR"; }
 
-# job <id> <conclusion> <runner id> [attempt] [started_at]
+# job <id> <conclusion> <runner id> [attempt] [started_at]. Its name is the id's
+# last digit, so 1011 and 101 are the same job in two attempts.
 job() {
     jq -nc --argjson id "$1" --arg c "$2" --argjson r "$3" --argjson a "${4:-1}" --arg s "${5:-2026-12-25T10:00:00Z}" \
-        '{id: $id, status: (if $c == "" then "in_progress" else "completed" end), conclusion: (if $c == "" then null else $c end),
+        '{id: $id, name: "job \($id % 10)", status: (if $c == "" then "in_progress" else "completed" end), conclusion: (if $c == "" then null else $c end),
           runner_id: $r, run_attempt: $a, started_at: $s, steps: (if $r > 0 then [{name: "Set up job"}] else [] end)}'
 }
 jobs() { local f="$G/jobs-$1"; shift; jq -sc '{jobs: .}' <<< "$*" > "$f"; }           # jobs <run>[-<earlier attempt>] <job>...
@@ -169,7 +170,15 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ "$(verdict ci_run_refused alexsiri7/proj 12)" = 1 ]
 }
 
-@test "a real failure stands when its re-run is refused, unless a run since was green" {
+@test "a first attempt still running is refused once a job of it is, unless another really failed" {
+    jobs 10 "$(job 101 failure 0)" "$(job 102 "" 0)"; note 101 "$BILLING"
+    [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 0 ]
+
+    jobs 11 "$(job 111 failure 0)" "$(job 112 "" 0)" "$(job 113 failure 7)"; note 111 "$BILLING"
+    [ "$(verdict ci_run_refused alexsiri7/proj 11)" = 1 ]
+}
+
+@test "a real failure stands when its re-run is refused, until that job has passed" {
     failed 10-1; refused 10 2
     [ "$(verdict ci_run_refused alexsiri7/proj 10)" = 1 ]
     [ "$(verdict ci_run_blocked alexsiri7/proj 10)" = 0 ]
@@ -180,6 +189,14 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
 
     failed 12-1; passed 12-2 2; refused 12 3
     [ "$(verdict ci_run_refused alexsiri7/proj 12)" = 0 ]
+
+    # It passed in the very attempt whose next job was refused.
+    failed 13-1; jobs 13 "$(job 131 success 7 2)" "$(job 132 failure 0 2)"; note 132 "$BILLING"
+    [ "$(verdict ci_run_refused alexsiri7/proj 13)" = 0 ]
+
+    # Another job passing, or its own re-run being cancelled, clears nothing.
+    failed 14-1; jobs 14-2 "$(job 1421 cancelled 7 2)" "$(job 1422 success 7 2)"; refused 14 3
+    [ "$(verdict ci_run_refused alexsiri7/proj 14)" = 1 ]
 }
 
 @test "a PR is refused only when no failing check is real" {
@@ -294,9 +311,11 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     [ -n "${CI_REFUSED_RUNS[proj/10]:-}" ]
 }
 
-@test "prod is neither failed nor lagging when its deploy or main's CI was refused" {
-    refused 10
+@test "prod is neither failed nor lagging when its deploy or main's CI was refused or cannot be read" {
     echo '[{"name":"Production","headSha":"head","conclusion":"failure","createdAt":"2026-12-25T10:00:00Z","updatedAt":"2026-12-25T10:00:09Z","url":"https://github.com/alexsiri7/proj/actions/runs/10"}]' > "$G/deploys"
+    check_prod_deploy proj   # its jobs cannot be read
+    [ ! -s "$STATE_DIR/filed" ]
+    refused 10; forget
     check_prod_deploy proj
     [ ! -s "$STATE_DIR/filed" ]
 
@@ -305,6 +324,10 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     eval "$(declare -f gh | sed '1s/^gh /gh_stub /')"
     gh() { case "$*" in "run list"*"--event push"*) gh_stub "$@" ;; "run list"*"--commit"*) echo '[]' ;; *) gh_stub "$@" ;; esac; }
     echo '[{"databaseId":10,"conclusion":"","headSha":"head"}]' > "$G/push"
+    check_prod_deploy proj
+    [ ! -s "$STATE_DIR/filed" ]
+
+    rm "$G/jobs-10"; forget
     check_prod_deploy proj
     [ ! -s "$STATE_DIR/filed" ]
 

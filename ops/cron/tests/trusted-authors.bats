@@ -531,6 +531,12 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
     ! gh_called '^pr merge' || false
     ! gh_called '^pr edit' || false
 
+    # An older failure nobody can explain is waited on: no merge, no label.
+    runs FAILURE SUCCESS
+    GH_JOBS=unreadable run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+
     runs FAILURE SUCCESS
     run "$CRON_DIR/pr-maintenance-cron.sh"
     gh_called '^pr merge 700 '
