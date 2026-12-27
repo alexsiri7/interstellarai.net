@@ -31,6 +31,8 @@
 #     created before the restore (see supabase_shim), except the stub of the
 #     schema the archive itself contains (an `auth` archive brings the real
 #     auth.users/auth.uid(), so stubbing it would collide);
+#   - the Supabase role `authenticated`, which gut-tracker's RLS policies name
+#     (`TO authenticated`) — created once, since roles belong to the cluster;
 #   - pgvector (`extensions.vector`, hnsw indexes) — the real extension, built
 #     into ~/.local/opt/postgresql-17 (see ops/cron/README.md), is created
 #     only when the archive uses it.
@@ -155,6 +157,10 @@ start_cluster() {
             -o "-k $CLUSTER_DIR -c listen_addresses='' -p $CLUSTER_PORT -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
             start > "$CLUSTER_DIR/pg_ctl.log" 2>&1 9<&-; then
         log "ERROR: pg_ctl start failed: $(tail -3 "$CLUSTER_DIR/postgres.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+    fi
+    if ! q -c 'CREATE ROLE authenticated' 2>"$CLUSTER_DIR/role.err"; then
+        log "ERROR: cannot create role authenticated: $(head -1 "$CLUSTER_DIR/role.err")"
         return 1
     fi
     log "Throwaway cluster up: $CLUSTER_DIR (port $CLUSTER_PORT, $(postgres --version 2>/dev/null || echo 'postgres ?'))"

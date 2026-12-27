@@ -66,6 +66,9 @@ PG_KEEPALIVES="keepalives=1 keepalives_idle=60 keepalives_interval=15 keepalives
 # (the line SKIPs); switch the sanity table to the save table if #10 uses no Alembic.
 # `kindred-auth` backs up the Supabase Auth users of that project (schema
 # `auth`), which a `--schema=public` dump never contains.
+# `gut-tracker` has no role of its own: its tables belong to `postgres`, the
+# user KINDRED_DB_URL connects as. Its sanity table is `migrations` because the
+# log tables may be empty.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts
 PG_BACKUP_PROJECTS=(
     'annie|ANNIE_DB_URL|annie|"Project"'
@@ -77,6 +80,7 @@ PG_BACKUP_PROJECTS=(
     'kith|KITH_DB_URL|kith|users'
     'punland|PUNLAND_DB_URL|punland|alembic_version'
     'kindred-auth|KINDRED_DB_URL|auth|users'
+    'gut-tracker|KINDRED_DB_URL|gut_tracker|migrations'
 )
 
 # Egress budget. Supabase's free plan allows 5.5 GB of egress a month and every
