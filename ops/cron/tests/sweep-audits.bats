@@ -579,12 +579,33 @@ pulls_fixture() {
 }
 
 @test "a kind whose workflow files no issues never counts the factory's other issues" {
-    offer '{"repo":"alexsiri7/reli","kind":"tests","capability":null,"model":"claude"}'
+    offer '{"repo":"alexsiri7/reli","kind":"architecture","capability":null,"model":"claude"}'
     issues_fixture
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     ! grep -q '/issues' "$GH_CALLS" || false
     [ "$(report | jq -c '[.outcome, .issues]')" = '["clean",[]]' ]
+}
+
+@test "a tests audit counts the test-audit issues it filed" {
+    offer '{"repo":"alexsiri7/reli","kind":"tests","capability":null,"model":"claude"}'
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q 'labels=test-audit' "$GH_CALLS"
+    [ "$(report | jq -c '[.outcome, .issues]')" = '["findings",[41]]' ]
+}
+
+@test "a failed run is reported failed with the issues it filed, or none when GitHub is unreadable" {
+    archon_outcome fail validate
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    run "$SCRIPT"
+    [ "$(report | jq -c '[.outcome, .issues]')" = '["failed",[41]]' ]
+
+    rm -f "$HOME/lachesis-calls"
+    GH_FAIL=1 run "$SCRIPT"
+    [ "$(report | jq -c '[.outcome, .issues]')" = '["failed",[]]' ]
+    ! grep -q '^Sweep unread' "$HOME/ntfy" || false
 }
 
 # Review #447 round-1-this-cycle R2: audit_spec resets group_title_prefix="" at

@@ -4,10 +4,10 @@ description: |
   Triggers: "security audit", "privacy audit", "security review", "vulnerability scan",
             "check for security issues", "owasp review", "pentest the code".
   Does: Scans attack surface -> 5 parallel specialized security agents -> synthesize findings ->
-        auto-fix critical/high issues -> create PR for fixes, redacted issues for the rest
-        on non-private repos.
+        auto-fix critical/high issues -> create PR for fixes -> file issues for the rest, even
+        when the run fails, redacted on non-private repos.
   NOT for: Single-file fixes, feature development, architecture review.
-  Run by ops/cron/sweep-audits.sh for Lachesis's security audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-security-audit by filename (home scope), so pack updates to it do not apply here. On a repo that is not private, it files findings without their location or exploit detail, which stay in the run's security-report.md on the factory host (#487).
+  Run by ops/cron/sweep-audits.sh for Lachesis's security audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-security-audit by filename (home scope), so pack updates to it do not apply here. It files the findings no fix PR covers in file-issues, which runs even when validate or another step failed (#591). On a repo that is not private, it files findings without their location or exploit detail, which stay in the run's security-report.md on the factory host (#487).
 
 provider: claude
 model: sonnet
@@ -345,9 +345,10 @@ nodes:
       fi
       echo "VALIDATION_COMPLETE"
     depends_on: [fix-security]
-    timeout: 300000
+    # As archon-test-audit's validate: punland's suite twice on a busy host (#591).
+    timeout: 1800000
 
-  # create-pr files a public repo's findings without their location or
+  # file-issues files a public repo's findings without their location or
   # exploit detail (#487). Any answer but `private` (internal, a gh
   # failure) counts as public.
   - id: repo-visibility
@@ -355,25 +356,23 @@ nodes:
       ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
       v=$(gh api "repos/$ORIGIN_REPO" --jq .visibility 2>/dev/null) || v=""
       case "$v" in public|private|internal) echo "$v" ;; *) echo unknown ;; esac
-    depends_on: [validate]
+    depends_on: [scan-surface]
     timeout: 30000
 
   # ═══════════════════════════════════════════════════════════════
-  # PHASE 6: CREATE PR + ISSUES
+  # PHASE 6: CREATE PR
   # ═══════════════════════════════════════════════════════════════
 
   - id: create-pr
     prompt: |
-      Create a PR for the security fixes and GitHub issues for remaining findings.
+      Create a PR for the security fixes.
 
       ## Context
       - Security report: $synthesize.output
       - Validation: $validate.output
-      - Repository visibility: $repo-visibility.output
 
       ## Instructions
 
-      ### Step 1: Create PR for fixes (if any changes were made)
       1. Check `git diff --stat` — if no changes, skip PR creation
       2. Stage and commit all changes if uncommitted
       3. Push: `git push -u origin HEAD`
@@ -381,18 +380,65 @@ nodes:
          - Title: "security: fix [N] critical/high vulnerabilities"
          - Body: list each fix with the finding ID, what was vulnerable, what was changed
          - Include the executive summary from the security report
-      5. Save PR number: `echo "$(gh pr view --json number -q '.number')" > $ARTIFACTS_DIR/.pr-number`
-      6. Mark ready and enable auto-merge:
+      5. Mark ready, enable auto-merge, and only when both succeed save the PR number.
+         file-issues takes that file to mean the fixes are delivered, so never write it
+         any other way:
          ```bash
-         PR_NUM=$(cat $ARTIFACTS_DIR/.pr-number)
+         PR_NUM=$(gh pr view --json number -q '.number')
          # Fork-safe target: without --repo, gh resolves to the upstream parent in fork clones
          ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
-         gh pr ready --repo "$ORIGIN_REPO" "$PR_NUM"
-         gh pr merge --repo "$ORIGIN_REPO" "$PR_NUM" --squash --auto --delete-branch
+         gh pr ready --repo "$ORIGIN_REPO" "$PR_NUM" &&
+           gh pr merge --repo "$ORIGIN_REPO" "$PR_NUM" --squash --auto --delete-branch &&
+           echo "$PR_NUM" > "$ARTIFACTS_DIR/.pr-number"
          ```
+    depends_on: [validate]
+    context: fresh
+    model: sonnet
+    hooks:
+      PreToolUse:
+        - matcher: "Write|Edit"
+          response:
+            hookSpecificOutput:
+              hookEventName: PreToolUse
+              permissionDecision: deny
+              permissionDecisionReason: "PR creation node — do not modify source files."
 
-      ### Step 2: Create issues for MEDIUM/LOW findings
-      Read $ARTIFACTS_DIR/security-report.md. For each MEDIUM or LOW finding that was NOT fixed:
+  # ═══════════════════════════════════════════════════════════════
+  # PHASE 7: FILE THE REMAINING FINDINGS
+  # ═══════════════════════════════════════════════════════════════
+
+  # Runs whatever became of the fix, validate and create-pr, so a failed run's
+  # findings are filed too (#591).
+  - id: file-issues
+    prompt: |
+      Create GitHub issues for the security findings this audit did not fix. Earlier steps may
+      have failed; file the findings all the same.
+
+      ## Context
+      - Repository visibility: $repo-visibility.output
+
+      ## Instructions
+
+      1. Read $ARTIFACTS_DIR/security-report.md. If it does not exist, say so and stop: there is
+         nothing to file.
+      2. Choose the findings to file, one by one: every finding, of any severity, that no
+         delivered fix covers.
+         - If $ARTIFACTS_DIR/.pr-number does not exist or is empty, no fix was delivered,
+           even if a PR or fix commits exist: file them all.
+         - Otherwise it names the fix PR. A finding is covered only when that PR's diff
+           (`gh pr diff --repo "$ORIGIN_REPO" <number>`, ORIGIN_REPO as in step 3) fixes it.
+           File each one the fix step skipped or left for discussion, CRITICAL and HIGH
+           included, and each one you are unsure about.
+      3. Skip a finding an open issue already covers; a failed audit is retried, so an earlier
+         run may have filed it. List the open ones:
+         ```bash
+         ORIGIN_REPO=$(git remote get-url origin | sed -E 's#^.*[:/]([^/]+/[^/]+)$#\1#; s#\.git$##')
+         gh issue list --repo "$ORIGIN_REPO" --label security --state open --limit 100 --json number,title,body
+         ```
+         Finding IDs differ between runs, so compare the weakness and its location. Where an
+         issue withholds its detail, read the report or bug file its Detail line names. If the
+         list cannot be read, file the findings anyway.
+      4. File the rest, each as follows.
 
       **If the repository visibility is exactly `private`:**
       - Create a GitHub issue with label "security"
@@ -407,7 +453,7 @@ nodes:
         function, route, parameter, secret name or how to trigger it
       - Body: exactly these four lines, with $ARTIFACTS_DIR written out as its absolute path:
         ```
-        **Severity:** <MEDIUM|LOW>
+        **Severity:** <CRITICAL|HIGH|MEDIUM|LOW>
         **Category:** <weakness class, same rule as the title>
         **Detail:** withheld from this public issue until it is fixed (#487). On the factory host: finding <FINDING_ID> in $ARTIFACTS_DIR/security-report.md, its fix in $ARTIFACTS_DIR/fix-plan.md where it has one.
         **Disclosure:** until the fix merges, do not copy the finding's location, exploit or fix detail into this issue, its comments, or any other issue's text. The fix PR may describe the fix.
@@ -420,7 +466,8 @@ nodes:
       ops/cron/lib/settle-ship-outcome.sh reads the severity from it.
 
       Do NOT create issues for findings marked as FALSE_POSITIVE.
-    depends_on: [validate, repo-visibility]
+    depends_on: [synthesize, repo-visibility, create-pr]
+    trigger_rule: all_done
     context: fresh
     model: sonnet
     hooks:
@@ -430,4 +477,4 @@ nodes:
             hookSpecificOutput:
               hookEventName: PreToolUse
               permissionDecision: deny
-              permissionDecisionReason: "PR creation node — do not modify source files."
+              permissionDecisionReason: "Issue filing node — do not modify source files."

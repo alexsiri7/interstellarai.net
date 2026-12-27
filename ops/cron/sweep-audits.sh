@@ -6,8 +6,8 @@
 # archon workflow for that kind in the repo's clone, and reports the run with
 # report_audit_run: outcome (clean, findings when it filed an issue or opened
 # a PR, failed), the issues it filed, its tokens and the model that ran it. A
-# failed run is reported too, so Lachesis keeps it due. Nothing offered: nothing
-# runs.
+# failed run is reported too, with the issues it filed, so Lachesis keeps it due.
+# Nothing offered: nothing runs.
 #
 # Up to SWEEP_MAX_AUDITS (default 3) audits run per night, one after another,
 # while the quota gate allows and within SWEEP_DEADLINE_HOURS (default 5); the
@@ -29,6 +29,8 @@
 # which picks its specification itself and ignores the prompt. The security kind's
 # is the shipped override archon-security-audit.yaml, so a repo that is not private
 # never gets an unfixed finding's location or exploit detail in a public issue (#487).
+# The tests kind's is the shipped override archon-test-audit.yaml. Both file what they
+# found even when a later step fails (#591).
 # When the offer is another kind, the sweep runs the oldest due workflow-backed
 # audit from read_audit_history instead, in a repo with no open audit issue, so an
 # unrunnable kind never stalls it. An audit Lachesis names a non-Claude model
@@ -159,7 +161,7 @@ audit_spec() {
       workflow=archon-security-audit issue_label=$SECURITY_FINDING_LABEL
       prompt="Perform a deep security and privacy audit of the entire codebase — check OWASP top 10, auth, data privacy, dependencies, and business logic" ;;
     tests)
-      workflow=archon-test-audit issue_label=""
+      workflow=archon-test-audit issue_label=test-audit
       prompt="Audit test coverage and stability — fix flaky tests, add tests for critical uncovered code paths, improve test quality" ;;
     clean-code)
       workflow=archon-clean-code-audit issue_label=clean-code
@@ -374,21 +376,22 @@ sweep_once() {
 
   # report_audit ok|failed — report the run that just finished with
   # report_audit_run. Sets outcome and issue_list ("#12 #13") for the ntfy. A
-  # run whose findings GitHub would not show is reported failed, so Lachesis
-  # keeps it due instead of recording it clean.
+  # failed run may have filed issues too. A run whose findings GitHub would not
+  # show is reported failed, so Lachesis keeps it due instead of recording it
+  # clean.
   report_audit() {
     local issues="[]" prs=0 usage args
     outcome=failed issue_list=""
-    if [ "$1" = ok ]; then
-      if read_findings "$(date -u -d "@$since_epoch" +%FT%TZ)"; then
+    if read_findings "$(date -u -d "@$since_epoch" +%FT%TZ)"; then
+      issue_list=$(jq -r 'map("#\(.)") | join(" ")' <<<"$issues")
+      if [ "$1" = ok ]; then
         outcome=clean
         [ "$issues" != "[]" ] || [ "$prs" -gt 0 ] && outcome=findings
-        issue_list=$(jq -r 'map("#\(.)") | join(" ")' <<<"$issues")
-      else
-        issues="[]"
-        log "could not read the issues and PRs $sweep_name filed in $repo — reporting it failed"
-        notify "Sweep unread: $repo_name" "$sweep_name ran, but GitHub would not show what it filed; reported failed so Lachesis keeps it due" default warning
       fi
+    else
+      issues="[]"
+      log "could not read the issues and PRs $sweep_name filed in $repo — reporting it failed"
+      [ "$1" != ok ] || notify "Sweep unread: $repo_name" "$sweep_name ran, but GitHub would not show what it filed; reported failed so Lachesis keeps it due" default warning
     fi
     [ "$outcome" != failed ] || touch "$STATE_DIR/spare-held"
     usage=$(python3 -B "$SCRIPT_DIR/lib/archon_run_tokens.py" "$workflow" "$repo" \
@@ -485,7 +488,7 @@ sweep_once() {
     report_audit failed
     record_failure
     log "$repo_name: $sweep_name sweep failed (see $logfile)"
-    notify "Sweep failed: $repo_name" "$sweep_name failed — check $logfile" high x
+    notify "Sweep failed: $repo_name" "$sweep_name failed — check $logfile${issue_list:+, issues $issue_list}" high x
     record_sweep failed workflow "$account_dir"
   fi
 
