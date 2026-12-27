@@ -3,30 +3,46 @@
 # Called by smartd (as root) through `-M exec` in /etc/smartd.conf whenever a
 # monitored disk trips a health, attribute, error-log or self-test check.
 # smartd passes the event in SMARTD_* environment variables; this posts them
-# to the private ntfy topic the archon cron scripts use.
+# to the private ntfy topic the archon cron scripts use. An alert that cannot be
+# posted is left in safe-reboot's queue, which its gate resends every 15 minutes.
 #
 # The secrets file is user-owned and 0600, so it is grepped, never sourced:
 # root must not execute a file asiri can edit.
 set -u
 
 SECRETS="${SMARTD_NTFY_SECRETS:-/home/asiri/.config/archon-cron/secrets.env}"
+QUEUE="${SMARTD_NTFY_QUEUE:-/var/lib/safe-reboot/ntfy-queue}"
+PRIORITY=urgent TAGS=rotating_light,floppy_disk
+
+title="SMART ${SMARTD_FAILTYPE:-alert}: ${SMARTD_DEVICESTRING:-${SMARTD_DEVICE:-unknown device}} on $(hostname)"
+body="${SMARTD_FULLMESSAGE:-${SMARTD_MESSAGE:-${SMARTD_SUBJECT:-smartd raised an alert with no message}}}"
+
+# The format of ops/cron/lib/ntfy.sh: epoch, priority, tags, click URL, title, message.
+enqueue() {
+    local tmp
+    if ! { install -d -m 0700 "$QUEUE" && tmp=$(mktemp "$QUEUE/.new.XXXXXX") \
+        && printf '%s\n' "$(date +%s)" "$PRIORITY" "$TAGS" "" "$title" "$body" > "$tmp" \
+        && mv "$tmp" "$QUEUE/$(printf '%s' "$title" | sha256sum | cut -d' ' -f1)"; }; then
+        logger -t smartd-ntfy "could not queue in $QUEUE: $title"
+    fi
+}
+
 NTFY_TOPIC=""
 if [ -r "$SECRETS" ]; then
     NTFY_TOPIC=$(grep -E '^NTFY_TOPIC=' "$SECRETS" | head -n1 | cut -d= -f2- | tr -d '"'"'")
 fi
 if [ -z "$NTFY_TOPIC" ]; then
-    logger -t smartd-ntfy "NTFY_TOPIC not found in $SECRETS — SMART alert NOT delivered: ${SMARTD_SUBJECT:-?}"
+    logger -t smartd-ntfy "NTFY_TOPIC not found in $SECRETS — SMART alert NOT delivered: $title — $body"
+    enqueue
     exit 1
 fi
 
-title="SMART ${SMARTD_FAILTYPE:-alert}: ${SMARTD_DEVICESTRING:-${SMARTD_DEVICE:-unknown device}} on $(hostname)"
-body="${SMARTD_FULLMESSAGE:-${SMARTD_MESSAGE:-${SMARTD_SUBJECT:-smartd raised an alert with no message}}}"
-
 if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
-    -H "Title: $title" -H "Priority: urgent" -H "Tags: rotating_light,floppy_disk" \
-    -d "$body"; then
+    -H "Title: $title" -H "Priority: $PRIORITY" -H "Tags: $TAGS" \
+    --data-raw "$body"; then
     logger -t smartd-ntfy "ntfy sent: $title"
 else
     logger -t smartd-ntfy "ntfy FAILED (curl exit $?): $title — $body"
+    enqueue
     exit 1
 fi

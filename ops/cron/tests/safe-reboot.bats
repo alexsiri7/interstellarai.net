@@ -75,10 +75,11 @@ STUB
 title=""; body=""; prio=""
 while [ \$# -gt 0 ]; do
     case "\$1" in -H) case "\$2" in Title:*) title=\${2#Title: } ;; Priority:*) prio=\${2#Priority: } ;; esac; shift ;;
-                  -d) body=\$2; shift ;; -w) printf 200 ;; esac
+                  --data-raw) body=\$2; shift ;; -w) printf 200 ;; esac
     shift
 done
 [ -n "\$title" ] && printf '%s|%s|%s\n' "\$prio" "\$title" "\$body" >> "$T/ntfy.log"
+[ -n "\$title" ] && [ -e "$T/ntfy.refuse" ] && exit 22
 exit 0
 STUB
     # systemctl --user: running units from $T/units.running, properties from $T/unit.<name>.<prop>.
@@ -661,4 +662,38 @@ PROCS
     STUB_POWEROFF_RC=1 run "$SCRIPT" gate
     [ "$(cat "$T/wakealarm")" = 0 ]
     grep -q 'Reboot FAILED' "$T/ntfy.log"
+}
+
+@test "an undelivered high ntfy is queued; status leaves it alone and the next gate sends it (#599)" {
+    pending; set_flag drain
+    # A reboot recorded on this boot 20+ minutes ago: the gate ntfys high.
+    mkdir -p "$T/state/restore"
+    printf 'boot_id=boot-1\nflag_prev=asiri\nflag_written=0\n' > "$T/state/restore/meta"
+    at 'today 09:00'
+    touch -d '2 days ago' "$T/state/restore/meta"
+    touch "$T/ntfy.refuse"
+    run "$SCRIPT" gate
+    [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 1 ]
+
+    rm -f "$T/ntfy.refuse" "$T/ntfy.log" "$T/reboot-required"
+    run "$SCRIPT" status
+    [ ! -e "$T/ntfy.log" ]
+    [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 1 ]
+
+    run "$SCRIPT" gate
+    grep -q '^high|Reboot did not happen on .*|(delayed, first sent ' "$T/ntfy.log"
+    [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 0 ]
+}
+
+@test "a SMART alert smartd-ntfy cannot post is sent by the next gate (#599)" {
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/logger"; chmod +x "$T/bin/logger"
+    touch "$T/ntfy.refuse"
+    SMARTD_NTFY_SECRETS="$T/home/.config/archon-cron/secrets.env" SMARTD_NTFY_QUEUE="$T/state/ntfy-queue" \
+        SMARTD_FAILTYPE=Health SMARTD_DEVICE=/dev/sda SMARTD_FULLMESSAGE=$'disk failing\nsave data' \
+        run "${SCRIPT%/safe-reboot/*}/smartd-ntfy"
+    [ "$status" -eq 1 ]
+    rm -f "$T/ntfy.refuse" "$T/ntfy.log"
+    run "$SCRIPT" gate
+    grep -q '^urgent|SMART Health: /dev/sda on .*|(delayed, first sent .*) disk failing$' "$T/ntfy.log"
+    grep -qx 'save data' "$T/ntfy.log"
 }

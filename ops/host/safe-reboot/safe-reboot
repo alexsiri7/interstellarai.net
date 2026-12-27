@@ -119,6 +119,7 @@ JOB_MAX_H="${SAFE_REBOOT_JOB_MAX_H:-12}"
 LAMEDUCK="${SAFE_REBOOT_LAMEDUCK:-1}"
 PREDRAIN_MIN="${SAFE_REBOOT_PREDRAIN_MIN:-60}"
 LD_FILE="$STATE/lameduck"
+NTFY_QUEUE="$STATE/ntfy-queue"
 # Reboot mode. The units read $CONF as an EnvironmentFile; for a run by hand
 # (`status`) the two mode settings are grepped out of it, never sourced.
 CONF="${SAFE_REBOOT_CONF:-/etc/default/safe-reboot}"
@@ -172,13 +173,45 @@ owner_tmux() {
 # The topic is grepped, never sourced: root must not execute a file the owner
 # can edit (same rule as ops/host/smartd-ntfy).
 DRY=0
-notify() {  # title body [priority] [tags]
-    local title="$1" body="$2" prio="${3:-default}" tags="${4:-arrows_counterclockwise}" topic=""
-    if [ "$DRY" -eq 1 ]; then line "would ntfy ($prio): $title — $body"; return 0; fi
+# ntfy_post <title> <body> <priority> <tags> — 0 only when ntfy.sh took it.
+ntfy_post() {
+    local topic=""
     [ -r "$SECRETS" ] && topic=$(grep -E '^NTFY_TOPIC=' "$SECRETS" | head -n1 | cut -d= -f2- | tr -d '"'"'")
-    if [ -z "$topic" ]; then log "WARNING: NTFY_TOPIC not found in $SECRETS — not delivered: $title"; return 0; fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$topic") -s --fail -o /dev/null --max-time 20 -H "Title: $title" -H "Priority: $prio" -H "Tags: $tags" \
-        -d "$body" || log "WARNING: ntfy failed: $title"
+    if [ -z "$topic" ]; then log "WARNING: NTFY_TOPIC not found in $SECRETS — not delivered: $1"; return 1; fi
+    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$topic") -s --fail -o /dev/null --max-time 20 \
+        -H "Title: $1" -H "Priority: $3" -H "Tags: $4" --data-raw "$2" \
+        || { log "WARNING: ntfy failed (curl exit $?): $1"; return 1; }
+}
+notify() {  # title body [priority] [tags]
+    local title="$1" body="$2" prio="${3:-default}" tags="${4:-arrows_counterclockwise}"
+    if [ "$DRY" -eq 1 ]; then line "would ntfy ($prio): $title — $body"; return 0; fi
+    ntfy_post "$title" "$body" "$prio" "$tags" && return 0
+    case "$prio" in high|urgent) ntfy_enqueue "$title" "$body" "$prio" "$tags" ;; esac
+    return 0
+}
+# The queue of undelivered urgent alerts: this script's and smartd-ntfy's, in
+# the format of ops/cron/lib/ntfy.sh, which root must not source.
+ntfy_enqueue() {  # title body priority tags
+    local tmp
+    if install -d -m 0700 "$NTFY_QUEUE" && tmp=$(mktemp "$NTFY_QUEUE/.new.XXXXXX") \
+        && printf '%s\n' "$NOW" "$3" "$4" "" "$1" "$2" > "$tmp" \
+        && mv "$tmp" "$NTFY_QUEUE/$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; then log "queued: $1"
+    else log "WARNING: could not queue in $NTFY_QUEUE: $1"; fi
+}
+# ntfy_flush — oldest first, until one fails; an entry is dropped after 3 days.
+ntfy_flush() {
+    [ -d "$NTFY_QUEUE" ] || return 0
+    ( flock -n 9 || exit 0
+      for f in "$NTFY_QUEUE"/*; do
+          [ -f "$f" ] && printf '%s\t%s\n' "$(head -n 1 "$f")" "$f"
+      done | sort -n | while IFS=$'\t' read -r epoch f; do
+          { read -r _; read -r prio; read -r tags; read -r _; read -r title; body=$(cat); } < "$f"
+          if [ $(( NOW - epoch )) -gt 259200 ]; then
+              log "WARNING: dropped, undelivered since $(fmt_ts "$epoch"): $title"; rm -f "$f"; continue
+          fi
+          ntfy_post "$title" "(delayed, first sent $(fmt_ts "$epoch")) $body" "$prio" "$tags" || break
+          log "delivered late: $title"; rm -f "$f"
+      done ) 9>"$NTFY_QUEUE/.lock"
     return 0
 }
 
@@ -507,7 +540,7 @@ restore_flag_on_abort() {
 
 cmd_gate() {
     [ "$DRY" -eq 1 ] || [ "$IS_ROOT" -eq 1 ] || [ -n "${SAFE_REBOOT_TEST:-}" ] || { echo "gate needs root (or: $TOOL status)" >&2; exit 1; }
-    [ "$DRY" -eq 1 ] || mkdir -p "$STATE"
+    [ "$DRY" -eq 1 ] || { mkdir -p "$STATE"; ntfy_flush; }
     local b; b=$(boot_id)
 
     # A recorded reboot that never happened (reboot command failed, or the
