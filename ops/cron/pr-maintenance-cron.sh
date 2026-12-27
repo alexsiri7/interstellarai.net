@@ -51,6 +51,8 @@ archon_failed_runs_snapshot
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/prior-review.sh
+source "$SCRIPT_DIR/lib/prior-review.sh"
 # Parked items get a clock; pipeline-health escalates them (lib/deadlines.sh).
 # shellcheck source=lib/deadlines.sh
 source "$SCRIPT_DIR/lib/deadlines.sh"
@@ -115,7 +117,6 @@ FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
 # is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
 # commit's dates say when it was made, not when it was pushed.
 REVIEW_NOT_READY_SECONDS="${REVIEW_NOT_READY_SECONDS:-21600}"
-REVIEW_REPORT_MARKER='<!-- archon-review-report -->'
 # A dependabot PR whose checks have failed on one head this long gets an
 # upgrade issue (Phase 1c).
 DEPENDABOT_RED_SECONDS=86400
@@ -230,7 +231,7 @@ under_live_review() {
 # correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
-Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+Read that report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
 
@@ -477,37 +478,22 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
-# review_not_ready_action <number> [<headRefOid>] — print the action (correct,
-# replan or needs_human) of the PR's latest review report, the newest trusted
-# comment (by updated_at: the run rewrites one comment each round) carrying
-# $REVIEW_REPORT_MARKER, when that report says not ready. Exit 1, printing
-# nothing, when it says ready, there is none, it names no such action, or the
-# comments cannot be read. Given a head, also exit 1 unless the report's
-# "Reviewed commit:" is that head: a report on an earlier head is stale.
+# review_not_ready_action <number> [<headRefOid>] — print the action word
+# (correct, replan, ask, ...; unknown when it names none) of the PR's
+# latest_review_report when that report says not ready. Exit 1, printing
+# nothing, when it does not, there is none, or the comments cannot be read.
+# Given a head, also exit 1 unless the report reviewed that head: a report on an
+# earlier head is stale.
 review_not_ready_action() {
-  local rows login type b64 body action reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 1
-  [ -n "$rows" ] || return 1
-  while IFS=$'\t' read -r _ login type b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
-    if [ -n "${2:-}" ]; then
-      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-      [ "$reviewed" = "$2" ] || return 1
-    fi
-    [ "$(report_verdict "$body")" = not-ready ] || return 1
-    action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
-      | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-    case "$action" in
-      correct|replan|needs_human) echo "$action"; return 0 ;;
-    esac
-    return 1
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report reviewed verdict action
+  report=$(latest_review_report "$1") || return 1
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
+  [ "$verdict" = not-ready ] || return 1
+  action=$(printf '%s' "${report##*$'\t'}" | base64 -d | tr -d '*`' \
+    | grep -oiE 'action: *[a-z_]+' | head -1 \
+    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
+  echo "${action:-unknown}"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -527,25 +513,37 @@ report_verdict() {
 }
 
 # latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>\t
-# <updated_at>\t<base64 body>" for the PR's newest trusted review report, chosen
-# as review_not_ready_action chooses it; the verdict is report_verdict's. Exit 1
-# when there is none, 2 when the comments cannot be read.
+# <updated_at>\t<base64 body>" for the PR's newest_review_report
+# (lib/prior-review.sh); the verdict is report_verdict's. Exit 1 when there is
+# none, 2 when the comments cannot be read.
 latest_review_report() {
-  local rows updated login type url b64 body reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 2
-  while IFS=$'\t' read -r updated login type url b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
-    reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-      | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-    # "-" for a report naming no commit: read's tab IFS would drop an empty field.
-    printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
-    return 0
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report updated url b64 body reviewed
+  report=$(newest_review_report "$PROJECT" "$1") || return
+  IFS=$'\t' read -r updated b64 url <<<"$report"
+  body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
+  reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
+    | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+  # "-" for a report naming no commit: read's tab IFS would drop an empty field.
+  printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
+}
+
+# draft_review_blocks <number> <headRefOid> — true, with a log line, when the
+# draft may not be promoted: its latest trusted review report says not ready, or
+# its comments cannot be read this tick. The report counts whichever head it
+# reviewed (#597): a new head may be only a rebase, and nothing reviews a draft
+# again. A newer ready report releases the draft, or someone marking it ready.
+draft_review_blocks() {
+  local report reviewed verdict rc=0
+  report=$(latest_review_report "$1") || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 1 ;;
+    *) log "$PROJECT: draft PR #$1 — could not read its comments for a review verdict, not promoting it this tick"
+       return 0 ;;
+  esac
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ "$verdict" = not-ready ] || return 1
+  log "$PROJECT: draft PR #$1 — its latest review (of ${reviewed:0:7}, head ${2:0:7}) says not ready, not promoting it"
 }
 
 # close_failed_run_pr <number> <run_id> <reason> <sha> <body> <report url> —
@@ -1195,12 +1193,12 @@ for PROJECT in "${PROJECTS[@]}"; do
 
   # --- Mark finished drafts their review left not ready ---
   # An archon-ship-block run can complete (not fail) with its last review
-  # saying ready: false (action correct, replan or needs_human). The PR stays
-  # a draft nothing will correct, and its issue keeps archon:in-progress, so
-  # issue pickup starts nothing else on the repo (2026-10-26: punland #50,
-  # #51). Mark it review-not-ready for lib/deadlines.sh: ntfy after 12h, an
-  # archon-assist salvage after 24h. Marking only, so it runs under QUOTA_HELD
-  # too. Every check fails closed: no snapshot, no mark.
+  # saying ready: false, whatever the action. The PR stays a draft nothing will
+  # correct, and its issue keeps archon:in-progress, so issue pickup starts
+  # nothing else on the repo (2026-10-26: punland #50, #51). Mark it
+  # review-not-ready for lib/deadlines.sh: ntfy after 12h, an archon-assist
+  # salvage after 24h. Marking only, so it runs under QUOTA_HELD too. Every
+  # check fails closed: no snapshot, no mark.
   if archon_runs_known && archon_failed_runs_known; then
     DRAFT_PRS=$(list_prs full '.isDraft == true and (.headRefName | startswith("archon/task-"))')
     while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
@@ -1229,10 +1227,11 @@ for PROJECT in "${PROJECTS[@]}"; do
   # Archon workflows create PRs as drafts by default. When CI is green the
   # draft has nothing left to gate on, but the Phase 1 merge filter skips
   # drafts — so left alone a green draft sits forever. Flip it to ready so
-  # Phase 1 can merge it on this same tick.
+  # Phase 1 can merge it on this same tick. One its review left not ready stays
+  # a draft.
   GREEN_DRAFTS=$(list_prs merge '.isDraft == true and .mergeStateStatus == "CLEAN"')
 
-  while IFS=$'\t' read -r PR HEAD HOLD _ _ AUTHOR BODY; do
+  while IFS=$'\t' read -r PR HEAD HOLD SHA _ AUTHOR BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
     if pr_owned_by_live_run "$PR" "$HEAD" "$BODY"; then
@@ -1242,6 +1241,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     pr_left_by_failed_run "$PR" "$HEAD" && continue
     # Before the flip: a draft that names a merge precondition stays a draft.
     merge_precondition_clear "$PR" "$AUTHOR" || continue
+    draft_review_blocks "$PR" "$SHA" && continue
     log "$PROJECT: promoting draft PR #$PR to ready (CI CLEAN)"
     if ! gh pr ready "$PR" 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
       log "$PROJECT: PR #$PR — could not mark ready (see $LOG_DIR/pr-maintenance-errors.log)"
