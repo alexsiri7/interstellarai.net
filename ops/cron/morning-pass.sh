@@ -29,7 +29,7 @@
 #                a detached tmux on its own socket (-L morning-pass), so the
 #                owner can open it from the Claude app. Its URL goes in the
 #                ntfy's Click. A session that needs him is kept open for
-#                MORNING_PASS_KEEP_SECONDS (6h); a quiet one is closed.
+#                MORNING_PASS_KEEP_SECONDS (23.5h); a quiet one is closed.
 #        print   `claude -p` (no Remote Control). Used when tmux is missing,
 #                when the remote session shows no URL within
 #                MORNING_PASS_URL_WAIT seconds, or with --print.
@@ -112,7 +112,7 @@ PROMPT_FILE="${MORNING_PASS_PROMPT:-$SCRIPT_DIR/prompts/morning-pass.md}"
 MORNING_PASS_CWD="${MORNING_PASS_CWD:-$REPO}"
 MORNING_PASS_MODEL="${MORNING_PASS_MODEL:-opus}"
 MORNING_PASS_TIMEOUT="${MORNING_PASS_TIMEOUT:-2700}"
-MORNING_PASS_KEEP_SECONDS="${MORNING_PASS_KEEP_SECONDS:-21600}"
+MORNING_PASS_KEEP_SECONDS="${MORNING_PASS_KEEP_SECONDS:-84600}"
 MORNING_PASS_URL_WAIT="${MORNING_PASS_URL_WAIT:-90}"
 MORNING_PASS_MODE="${MORNING_PASS_MODE:-remote}"
 MORNING_PASS_POLL="${MORNING_PASS_POLL:-10}"
