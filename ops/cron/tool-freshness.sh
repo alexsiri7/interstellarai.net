@@ -74,6 +74,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # NTFY_TOPIC from Doppler (lib/secrets.sh). Fail loud if unset.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 secrets_load NTFY_TOPIC
 : "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 LOG_PREFIX="[tool-freshness]"
@@ -104,15 +106,9 @@ TODAY="${TOOL_FRESHNESS_TODAY:-$(date +%F)}"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
-# Same ntfy convention as pipeline-health-cron.sh: --fail so a 5xx counts as
-# undelivered and shows up in the log.
-notify_checked() {
-  local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null \
-    -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" 2>/dev/null
-}
-notify() { notify_checked "$@" || true; }
+# notify_checked is for a caller that keeps its own record of what went out.
+notify_checked() { ntfy_send "$@"; }
+notify() { ntfy_alert "$@" || true; }
 
 # One run at a time: an --apply run swaps binaries and restarts the server,
 # and a second one overlapping it (a hand run during the cron one) must not.

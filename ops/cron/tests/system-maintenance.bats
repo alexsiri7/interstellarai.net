@@ -144,7 +144,7 @@ title=""; body=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -H) case "$2" in Title:*) title="${2#Title: }" ;; esac; shift ;;
-        -d) body="$2"; shift ;;
+        --data-raw) body="$2"; shift ;;
     esac
     shift
 done

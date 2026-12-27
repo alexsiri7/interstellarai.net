@@ -47,6 +47,8 @@ CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # archives are encrypted to (+ optional NTFY_TOPIC), from Doppler factory/prd.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+. "$CRON_DIR/lib/ntfy.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
 secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 
@@ -112,16 +114,7 @@ backup_due() {
     [ "$age_min" -ge $(( every * 60 - 30 )) ]
 }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if [ -z "${NTFY_TOPIC:-}" ]; then
-        log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
-        return 0
-    fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null --max-time 20 \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null || true
-}
+notify() { ntfy_alert "$@" || true; }
 
 # report_stuck_runs — log and ntfy the earlier runs of this script that are
 # still going past BACKUP_RUN_LIMIT_S. This run then backs up as usual. The

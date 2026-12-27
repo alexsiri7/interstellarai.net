@@ -57,6 +57,8 @@ CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # presence of each <PROJECT>_DB_URL are used.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+. "$CRON_DIR/lib/ntfy.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
 secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 # Never let a stray libpq variable point the throwaway psql anywhere else.
@@ -77,16 +79,7 @@ PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if [ -z "${NTFY_TOPIC:-}" ]; then
-        log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
-        return 0
-    fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null || true
-}
+notify() { ntfy_alert "$@" || true; }
 
 # ---------------------------------------------------------------------------
 # Throwaway cluster

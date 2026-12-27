@@ -52,14 +52,14 @@ shift 3
 exec "$@"
 STUB
     # curl -s -o /dev/null --max-time 15 -w %{http_code} <url> → $STUB_PROFILE_CODE;
-    # an ntfy.sh post (its -d body) goes to $T/ntfy-curl, and fails (--fail,
+    # an ntfy.sh post (its --data-raw body) goes to $T/ntfy-curl, and fails (--fail,
     # exit 22) when STUB_NTFY_FAIL is set, to simulate an undelivered ntfy.
     cat > "$T/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf 'curl %s\n' "$*" >> "$ARGV"
 if [[ "$*" == *ntfy.sh/* ]]; then
-  while [ $# -gt 0 ]; do [ "$1" = -d ] && printf '%s\n' "$2" >> "$T/ntfy-curl"; shift; done
+  while [ $# -gt 0 ]; do [ "$1" = --data-raw ] && printf '%s\n' "$2" >> "$T/ntfy-curl"; shift; done
   [ -n "${STUB_NTFY_FAIL:-}" ] && exit 22
   exit 0
 fi
@@ -350,7 +350,7 @@ STUB
     run gh_factory_may_launch issue-pickup
     [ "$status" -eq 0 ]
     [ "$(cat "$T/active")" = alexsiri7 ]
-    [[ "$output" == *"ntfy not delivered"* ]]
+    [[ "$output" == *"not delivered"* ]]
     [[ "$output" == *"will retry the switch ntfy next gate check"* ]]
     [ -f "$T/state/gh-factory-switch-announce" ]
 
@@ -481,7 +481,7 @@ load_check() {
     [ ! -e "$NTFY_SENT" ]
     run check_gh_factory                      # second tick: attempts, fails
     [ ! -f "$T/state/gh-factory-alerted" ]
-    [[ "$output" == *"ntfy not delivered"* ]]
+    [[ "$output" == *"not delivered"* ]]
 }
 
 @test "check_gh_factory: a failed probe is logged, never alerted, and keeps an open episode open" {

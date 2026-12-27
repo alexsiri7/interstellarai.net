@@ -308,12 +308,12 @@ title=""; body=""; health=0
 while [ $# -gt 0 ]; do
     case "$1" in
         -H) case "$2" in Title:*) title="${2#Title: }" ;; esac; shift ;;
-        -d) body="$2"; shift ;;
+        --data-raw) body="$2"; shift ;;
         -w) health=1; shift ;;
     esac
     shift
 done
-if [ "$health" = 1 ]; then
+if [ "$health" = 1 ] && [ -z "$title" ]; then
     v=$(cat "$ARCHON_LIVE_DIR/VERSION" 2>/dev/null)
     if [ -n "$STUB_HEALTH_FAIL_VERSION" ] && [ "$v" = "$STUB_HEALTH_FAIL_VERSION" ]; then printf 500; else printf 200; fi
     exit 0

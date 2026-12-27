@@ -56,6 +56,8 @@ _GH_FACTORY_SH=1
 
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
+# shellcheck source=ntfy.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ntfy.sh"
 # shellcheck source=../../host/factory-gh-app/app-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../../host/factory-gh-app/app-env.sh"
 
@@ -241,12 +243,7 @@ _gh_factory_notify() {
     echo "$(date -Is) [gh-factory] NTFY_TOPIC not set — logged only"
     return 1
   fi
-  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: $1" -H "Priority: high" -H "Tags: arrows_counterclockwise" \
-      -d "$2" 2>/dev/null; then
-    return 0
-  fi
-  echo "$(date -Is) [gh-factory] ntfy not delivered"
-  return 1
+  ntfy_send "$1" "$2" high arrows_counterclockwise
 }
 
 # gh_factory_retry_pending_notify <script> — resend an owner-switch ntfy an

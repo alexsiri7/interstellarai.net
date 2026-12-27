@@ -510,6 +510,7 @@ everything, one section.
 | `lib/merged-reviews.sh` | sourced by `pr-maintenance-cron.sh`, `pr-review-cron.sh`, `pipeline-health-cron.sh` | closes reviews of merged PRs |
 | `lib/ci-skip.sh` | sourced by `pr-maintenance-cron.sh`, `pipeline-health-cron.sh` | the CI-skip tokens GitHub honours: detect one, strip them from a subject or a body |
 | `lib/markdown.sh` | sourced by `pipeline-health-cron.sh`, `story-sync.sh` | renders outside text in an issue body inert: no fence breakout, no @mention |
+| `lib/ntfy.sh` | sourced by every shell script here that sends an ntfy | sends one ntfy, logs a failure, keeps an urgent one until it goes out |
 | `lib/check-runs.sh` | sourced by `pr-maintenance-cron.sh`, `ops-pr-review.sh`, `held-pr-review.sh`, `lib/ci-refused.sh` | how a PR's checks stand: green or failed, by the newest run of each |
 | `lib/ci-refused.sh` | sourced by `pipeline-health-cron.sh`, `pr-maintenance-cron.sh`, `held-pr-review.sh` | did a run or PR fail only because GitHub refused to start its jobs over billing? |
 | `lib/superseded.sh` | sourced by `pr-maintenance-cron.sh` | does a PR's review say main already carries its fix, and does main? |
@@ -950,8 +951,11 @@ that close succeeds, so a failed close is retried next tick and never refiled). 
 three closes carry the `factory-closed` label (`lib/factory-close.sh`). This re-checks
 live GitHub state every tick, unlike the verdict-based close
 `lib/settle-ship-outcome.sh` refuses for these issues. Also sweeps stale
-`archon:in-progress` labels off closed issues (→ `archon:done`), fires shipped-PR ntfys
-for merged PRs that closed issues, ntfys once per episode when a PR a factory ship run
+`archon:in-progress` labels off closed issues (→ `archon:done`), collects merged PRs into
+`~/.archon/pipeline-health-state/shipped-digest` and sends them as one "Shipped" ntfy a
+day, on the first tick from 18:00 local time (`SHIPPED_DIGEST_HOUR`; an undelivered
+digest is retried every tick), resends the urgent alerts earlier sends could not deliver
+(`lib/ntfy.sh`), ntfys once per episode when a PR a factory ship run
 published (read from the `delivered:true` lines of the last `PUBLISHED_PR_WINDOW_DAYS`
 (14) of `.archon-logs` ship logs, at most `PUBLISHED_PR_MAX` (40) per project per tick)
 answers 404 (`check_published_prs`, #211), and ntfys when `backup-dbs.sh` has not
@@ -1300,6 +1304,21 @@ minutes>` prints `heartbeat_watch`'s limit; the morning pass's snapshot gives it
 each work-loop cron's last tick, so its "factory healthy" line agrees with the alert.
 Markers in `~/.archon/pipeline-health-state/heartbeat/` (`HEARTBEAT_STATE_DIR`)
 
+### `lib/ntfy.sh`
+
+ntfy.sh allows an anonymous sender 250 messages a day per IP address and refuses the rest
+with HTTP 429; `https://ntfy.sh/v1/account`, read from the host, shows what is left. A
+free ntfy.sh account shares that allowance; only a paid tier raises it (#599).
+`ntfy_send` logs every failure with its status and title, for callers that retry by
+themselves. `ntfy_alert`, behind the scripts' `notify`, also queues a failed `high` or
+`urgent` alert, and the morning pass's message whatever its priority, in
+`~/.local/state/archon-cron/ntfy-queue` (`NTFY_QUEUE_DIR`), one file per title.
+`pipeline-health-cron.sh` resends the queue every tick (`ntfy_queue_flush`), oldest first
+until one fails; a late alert starts with "(delayed, first sent …)", and one older than 3
+days is dropped with a log line. Under bats it never runs the system `curl` and has no
+default queue, so a test that forgets its stub cannot spend the allowance. The root
+scripts in `ops/host/` keep their own queue (`ops/host/README.md`)
+
 ### `lib/human-labels.sh`
 
 `HUMAN_LABELS`, the human-intent labels issue-pickup never triages or ingests, and
@@ -1563,7 +1582,7 @@ A project that needs Google Cloud says so in `.archon/google.json` on its defaul
 
 **Remote Control.** `claude remote-control` takes no initial prompt and `-p` sessions have no Remote Control, but an interactive `claude --remote-control <name> <prompt>` does both, and it only needs a terminal. So the script starts it in a detached tmux on its own socket (`tmux -L morning-pass`, session `morning-pass`), with `CLAUDECODE=0`, `--permission-mode bypassPermissions`, in `MORNING_PASS_CWD` (default the live checkout, because the session needs a directory Claude Code already trusts; the prompt forbids editing it), and reads the `https://claude.ai/code/session_…` URL off the screen. The session writes `message.md`, `status` (`needs_owner=yes|no`) and, last, `done` in its run directory; the script waits up to `MORNING_PASS_TIMEOUT` (2700s). A quiet session is then closed; one that needs the owner, or did not finish, stays open until its `timeout` (`MORNING_PASS_KEEP_SECONDS`, 6h from its start) so he can open it from the Claude app or `tmux -L morning-pass attach`. No URL within `MORNING_PASS_URL_WAIT` (90s; a trust or permission dialog, say), no tmux, or `--print`: the pass runs as `claude -p` instead, with the same prompt and timeout and no Remote Control.
 
-**The message.** Every morning exactly one ntfy (the curl the other scripts use): title `Morning pass` (`Morning pass: needs you`, high, when `needs_owner=yes`), body the session's `message.md` capped at 3800 bytes, Click the session URL; `Morning pass did not finish` (high) when it wrote no `done` or no message, and the script exits 1. In remote mode a session past its 45 minutes keeps running and stays joinable through the link in that ntfy, but a message it writes later is not sent. The briefing's "one message through whatever messaging tool you have" is this ntfy; the session is told not to email or message anyone itself.
+**The message.** Every morning exactly one ntfy (`lib/ntfy.sh`; one that fails is queued and resent): title `Morning pass` (`Morning pass: needs you`, high, when `needs_owner=yes`), body the session's `message.md` capped at 3800 bytes, Click the session URL; `Morning pass did not finish` (high) when it wrote no `done` or no message, and the script exits 1. In remote mode a session past its 45 minutes keeps running and stays joinable through the link in that ntfy, but a message it writes later is not sent. The briefing's "one message through whatever messaging tool you have" is this ntfy; the session is told not to email or message anyone itself.
 
 **Trying it.** `ops/cron/morning-pass.sh --dry-run` prints the full prompt (briefing and snapshot) and the launch command: it only reads (Lachesis, gh, logs), with no Claude call, no ntfy and no state. `--report-only` runs a real session told to fix, file and post nothing, and logs its message instead of sending it.
 

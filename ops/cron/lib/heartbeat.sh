@@ -29,6 +29,8 @@ _ARCHON_HEARTBEAT_SH=1
 
 # shellcheck source=lib/throttle.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/throttle.sh"
+# shellcheck source=lib/ntfy.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ntfy.sh"
 
 HEARTBEAT_STAMP_DIR="${HEARTBEAT_STAMP_DIR:-$(throttle_state_dir)}"
 HEARTBEAT_STATE_DIR="${HEARTBEAT_STATE_DIR:-$HOME/.archon/pipeline-health-state/heartbeat}"
@@ -103,9 +105,8 @@ _heartbeat_judge() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: Factory cron silent: $name" \
-       -H "Priority: high" -H "Tags: skull" \
-       -d "$problem. Check ~/.local/state/archon-cron/logs/$name.log and \`crontab -l\`." 2>/dev/null; then
+  if ntfy_send "Factory cron silent: $name" \
+       "$problem. Check ~/.local/state/archon-cron/logs/$name.log and \`crontab -l\`." high skull; then
     touch "$marker" 2>/dev/null || true
   else
     _heartbeat_log "$name: ntfy failed, retrying next tick"

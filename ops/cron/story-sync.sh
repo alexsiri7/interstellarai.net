@@ -67,6 +67,8 @@ source "$SCRIPT_DIR/lib/quota-pause.sh"
 # LLM, so a factory rate limit must not stop a game's content reaching its repo.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 # shellcheck source=lib/pg-backup.sh
 source "$SCRIPT_DIR/lib/pg-backup.sh"
 # shellcheck source=lib/markdown.sh
@@ -86,10 +88,7 @@ export ARCHON_SUPPRESS_NESTED_CLAUDE_WARNING=1
 mkdir -p "$STATE_DIR" "$LOG_DIR"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
-notify() {
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: ${4:-books}" \
-    -d "$2" 2>/dev/null || true
-}
+notify() { ntfy_alert "$1" "$2" "${3:-default}" "${4:-books}" || true; }
 
 # export_json <project-id> — the project's story bible as one JSON document.
 # The session is read-only (default_transaction_read_only), so nothing here can
