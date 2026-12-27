@@ -1311,10 +1311,9 @@ with HTTP 429; `https://ntfy.sh/v1/account`, read from the host, shows what is l
 free ntfy.sh account shares that allowance; only a paid tier raises it (#599).
 `ntfy_send` logs every failure with its status and title, for callers that retry by
 themselves. `ntfy_alert`, behind the scripts' `notify`, also queues a failed `high` or
-`urgent` alert, and the morning pass's message whatever its priority, in
-`~/.local/state/archon-cron/ntfy-queue` (`NTFY_QUEUE_DIR`), one file per title and
-message: an exact repeat is kept once, two events that share a title are both kept.
-`trust_notify_once -q` queues too, for a notice its caller sends only once.
+`urgent` alert, and with `-u` one of any priority (the morning pass, and notices sent only
+once), in `~/.local/state/archon-cron/ntfy-queue` (`NTFY_QUEUE_DIR`), one file per title
+and message: an exact repeat is kept once, two events that share a title are both kept.
 `pipeline-health-cron.sh` resends the queue every tick (`ntfy_queue_flush`), during a
 run-as drain as well, oldest first until one fails; a late alert starts with "(delayed,
 first sent …)", and one older than 3 days is dropped with a log line. Under bats it

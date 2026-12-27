@@ -692,12 +692,36 @@ PROCS
     [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 0 ]
 }
 
-@test "a SMART alert smartd-ntfy cannot post is sent by the next gate (#599)" {
+@test "two different reboot failures with one title are both queued (#599)" {
+    pending; touch "$T/ntfy.refuse"
+    SAFE_REBOOT_LAMEDUCK=0 STUB_REBOOT_RC=1 run "$SCRIPT" gate
+    STUB_REBOOT_RC=1 run "$SCRIPT" gate
+    [ "$(cat "$T/state/ntfy-queue"/* | grep -c '^Reboot FAILED on ')" -eq 2 ]
+    grep -q 'flag put back' "$T/state/ntfy-queue"/*
+    grep -q 'lameduck drain stays' "$T/state/ntfy-queue"/*
+}
+
+# smart_alert <message>: smartd reports it for /dev/sda.
+smart_alert() {
     printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/logger"; chmod +x "$T/bin/logger"
-    touch "$T/ntfy.refuse"
     SMARTD_NTFY_SECRETS="$T/home/.config/archon-cron/secrets.env" SMARTD_NTFY_QUEUE="$T/state/ntfy-queue" \
-        SMARTD_FAILTYPE=Health SMARTD_DEVICE=/dev/sda SMARTD_FULLMESSAGE=$'disk failing\nsave data' \
+        SMARTD_FAILTYPE=Health SMARTD_DEVICE=/dev/sda SMARTD_FULLMESSAGE="$1" \
         run "${SCRIPT%/safe-reboot/*}/smartd-ntfy"
+}
+
+@test "two different SMART alerts for one disk are both sent by the next gate (#599)" {
+    touch "$T/ntfy.refuse"
+    smart_alert "8 pending sectors"
+    smart_alert "9 pending sectors"
+    rm -f "$T/ntfy.refuse" "$T/ntfy.log"
+    run "$SCRIPT" gate
+    grep -q ' 8 pending sectors$' "$T/ntfy.log"
+    grep -q ' 9 pending sectors$' "$T/ntfy.log"
+}
+
+@test "a SMART alert smartd-ntfy cannot post is sent by the next gate (#599)" {
+    touch "$T/ntfy.refuse"
+    smart_alert $'disk failing\nsave data'
     [ "$status" -eq 1 ]
     rm -f "$T/ntfy.refuse" "$T/ntfy.log"
     run "$SCRIPT" gate

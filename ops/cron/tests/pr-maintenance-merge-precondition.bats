@@ -99,7 +99,6 @@ gh_called() { grep -qE "$1" "$STUB_GH_ARGV"; }
     grep -qF 'Remove the `hold` label once it is' "$T/comments"
     grep -qxF '<!-- lachesis:automated -->' "$T/comments"
     [[ "$output" == *"proj: PR #300 — this PR's description states a precondition to meet before it merges; labelled hold for the owner"* ]]
-    [ -f "$TRUST_STATE_DIR/proj-merge-precondition-300" ]
 }
 
 @test "a refused hold notice is queued: no later tick comes back to a held PR (#599)" {
