@@ -954,7 +954,7 @@ live GitHub state every tick, unlike the verdict-based close
 `archon:in-progress` labels off closed issues (→ `archon:done`), collects merged PRs into
 `~/.archon/pipeline-health-state/shipped-digest` and sends them as one "Shipped" ntfy a
 day, on the first tick from 18:00 local time (`SHIPPED_DIGEST_HOUR`; an undelivered
-digest is retried every tick), resends the urgent alerts earlier sends could not deliver
+digest is retried every tick until midnight and again from 18:00), resends the urgent alerts earlier sends could not deliver
 (`lib/ntfy.sh`), ntfys once per episode when a PR a factory ship run
 published (read from the `delivered:true` lines of the last `PUBLISHED_PR_WINDOW_DAYS`
 (14) of `.archon-logs` ship logs, at most `PUBLISHED_PR_MAX` (40) per project per tick)
@@ -1312,9 +1312,11 @@ free ntfy.sh account shares that allowance; only a paid tier raises it (#599).
 `ntfy_send` logs every failure with its status and title, for callers that retry by
 themselves. `ntfy_alert`, behind the scripts' `notify`, also queues a failed `high` or
 `urgent` alert, and the morning pass's message whatever its priority, in
-`~/.local/state/archon-cron/ntfy-queue` (`NTFY_QUEUE_DIR`), one file per title.
-`pipeline-health-cron.sh` resends the queue every tick (`ntfy_queue_flush`), oldest first
-until one fails; a late alert starts with "(delayed, first sent …)", and one older than 3
+`~/.local/state/archon-cron/ntfy-queue` (`NTFY_QUEUE_DIR`), one file per title and
+message: an exact repeat is kept once, two events that share a title are both kept.
+`trust_notify_once -q` queues too, for a notice its caller sends only once.
+`pipeline-health-cron.sh` resends the queue every tick (`ntfy_queue_flush`), during a
+run-as drain as well, oldest first until one fails; a late alert starts with "(delayed, first sent …)", and one older than 3
 days is dropped with a log line. Under bats it never runs the system `curl` and has no
 default queue, so a test that forgets its stub cannot spend the allowance. The root
 scripts in `ops/host/` keep their own queue (`ops/host/README.md`)

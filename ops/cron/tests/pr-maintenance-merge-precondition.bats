@@ -102,6 +102,16 @@ gh_called() { grep -qE "$1" "$STUB_GH_ARGV"; }
     [ -f "$TRUST_STATE_DIR/proj-merge-precondition-300" ]
 }
 
+@test "a refused hold notice is queued: no later tick comes back to a held PR (#599)" {
+    export GH_PR_LIST="[$(pr 300 false)]" NTFY_TOPIC=test-topic NTFY_QUEUE_DIR="$T/queue"
+    printf '#!/usr/bin/env bash\nexit 22\n' > "$STUB_BIN/curl"
+    chmod +x "$STUB_BIN/curl"
+    view 300 "$PRECONDITION_BODY"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    grep -qx "PR held for an owner precondition" "$T/queue"/*
+}
+
 @test "once the owner removes hold from a PR the gate held, it merges" {
     mkdir -p "$(MARKER_DIR)"
     touch "$(MARKER_DIR)/proj-300.precondition-held"

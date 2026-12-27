@@ -151,6 +151,20 @@ source "$SCRIPT_DIR/lib/throttle.sh"
 source "$SCRIPT_DIR/lib/ship-workflow.sh"
 if [ "$MODE" = tick ]; then
   should_tick "pipeline-health" || exit 0
+fi
+# NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
+# ask again. Fail loud if unset. CLAUDE_ACCOUNTS there overrides claude-auth's
+# default.
+# shellcheck source=lib/secrets.sh
+source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
+secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
+: "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
+if [ "$MODE" = tick ]; then
+  # Before the drain check: the backup, morning pass and others run, and queue
+  # alerts, during a drain too.
+  ntfy_queue_flush
   runas_may_launch "pipeline-health" || exit 0
 fi
 # shellcheck source=lib/archon-active-runs.sh
@@ -169,15 +183,6 @@ source "$SCRIPT_DIR/lib/claude-auth.sh"
 source "$SCRIPT_DIR/lib/main-account.sh"
 # shellcheck source=lib/antigravity.sh
 source "$SCRIPT_DIR/lib/antigravity.sh"
-# NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
-# ask again. Fail loud if unset. CLAUDE_ACCOUNTS there overrides claude-auth's
-# default.
-# shellcheck source=lib/secrets.sh
-source "$SCRIPT_DIR/lib/secrets.sh"
-# shellcheck source=lib/ntfy.sh
-source "$SCRIPT_DIR/lib/ntfy.sh"
-secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
-: "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 # The PR checks that start archon (check_pr_ci_retry, check_stuck_prs) only see
 # PRs lib/trust.sh rates `full`; a fork can name its branch `archon/…` too.
 # shellcheck source=lib/trust.sh
@@ -3263,7 +3268,7 @@ check_shipped_prs() {
 
 # send_shipped_digest — what check_shipped_prs collected, as one ntfy a day, on
 # the first tick from SHIPPED_DIGEST_HOUR local time. An undelivered digest is
-# kept and tried again next tick.
+# kept and tried again every tick until midnight, then from that hour on.
 send_shipped_digest() {
   local digest="$STATE_DIR/shipped-digest" sent="$STATE_DIR/shipped-digest-sent" today count body
   [ -s "$digest" ] && [ "$(date +%-H)" -ge "$SHIPPED_DIGEST_HOUR" ] || return 0
@@ -3281,7 +3286,7 @@ send_shipped_digest() {
     rm -f "$digest"
     log "shipped digest sent: $count change(s)"
   else
-    log "shipped digest: ntfy not delivered — retrying next tick"
+    log "shipped digest: ntfy not delivered — kept, retried on ticks from $SHIPPED_DIGEST_HOUR:00 to midnight"
   fi
 }
 
@@ -4308,7 +4313,6 @@ if [ "$MODE" = list-worktrees ]; then
 fi
 
 log "=== pipeline health check ==="
-ntfy_queue_flush
 for project in "${REPOS[@]}"; do
   check_checkout "$project"
   ci_refused_scan "$project"

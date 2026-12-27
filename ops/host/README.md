@@ -305,7 +305,8 @@ and ntfys.
 
 A `high` or `urgent` ntfy that cannot be sent (ntfy.sh refuses this address after 250
 messages a day, #599) is kept in `/var/lib/safe-reboot/ntfy-queue` (root, 0700; the
-format of `ops/cron/lib/ntfy.sh`, which root must not source). Every gate tick, 15
+format of `ops/cron/lib/ntfy.sh`, which root must not source). The path is fixed, whatever
+`SAFE_REBOOT_STATE_DIR` says, because `smartd-ntfy` writes there too. Every gate tick, 15
 minutes apart, resends the queue, reboot pending or not, until one fails; an entry is
 dropped after 3 days. `status` neither sends nor queues.
 

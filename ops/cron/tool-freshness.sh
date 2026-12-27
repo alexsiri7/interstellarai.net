@@ -106,8 +106,7 @@ TODAY="${TOOL_FRESHNESS_TODAY:-$(date +%F)}"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
-# notify_checked is for a caller that keeps its own record of what went out.
-notify_checked() { ntfy_send "$@"; }
+# Used by lib/tool-update.sh.
 notify() { ntfy_alert "$@" || true; }
 
 # One run at a time: an --apply run swaps binaries and restarts the server,
@@ -425,10 +424,10 @@ if [ "$APPLY" = 1 ]; then
       title="Tools behind: $(join ', ' "${behind_names[@]}")"; priority=default; tags=package
     fi
     log "${#upgraded[@]} upgraded, ${#failed[@]} failed, ${#skipped[@]} skipped, ${#BEHIND[@]} still behind — ntfying"
-    if notify_checked "$title" "$body" "$priority" "$tags"; then
+    if ntfy_alert "$title" "$body" "$priority" "$tags"; then
       log "ntfy delivered"
     else
-      log "ntfy FAILED (curl exit $?) — see $STATUS_FILE"
+      log "ntfy FAILED — see $STATUS_FILE"
     fi
   fi
 elif [ "${#BEHIND[@]}" -gt 0 ]; then
@@ -437,10 +436,10 @@ elif [ "${#BEHIND[@]}" -gt 0 ]; then
   body=$(printf '%s\n' "${BEHIND[@]}")
   [ -n "$could_not_check" ] && body="$body"$'\n'"$could_not_check"
   log "${#BEHIND[@]} tool(s) behind — ntfying: $names"
-  if notify_checked "Tools behind: $names" "$body" default package; then
+  if ntfy_alert "Tools behind: $names" "$body" default package; then
     log "ntfy delivered"
   else
-    log "ntfy FAILED (curl exit $?) — see $STATUS_FILE"
+    log "ntfy FAILED — see $STATUS_FILE"
   fi
 else
   log "everything current (${#CURRENT[@]} checked, ${#UNKNOWN[@]} unknown) — no ntfy"

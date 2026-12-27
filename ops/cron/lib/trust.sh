@@ -131,11 +131,14 @@ trust_pr_level() {
   else echo none; fi
 }
 
-# trust_notify_once <project> <kind> <number> <message> [title] — log + ntfy
+# trust_notify_once [-q] <project> <kind> <number> <message> [title] — log + ntfy
 # the owner once per (project, kind, number). The marker is written only once
 # the ntfy went out (or there is no topic to send to), so a failed push is
-# retried.
+# retried by the caller's next tick. -q is for a caller that does not come back
+# to the item: a failed push goes to lib/ntfy.sh's queue instead.
 trust_notify_once() {
+  local queue=0
+  if [ "$1" = -q ]; then queue=1; shift; fi
   local project="$1" kind="$2" num="$3" msg="$4" title="${5:-Untrusted $2 on $1}"
   local marker="$TRUST_STATE_DIR/$project-$kind-$num"
   [ -f "$marker" ] && return 0
@@ -153,7 +156,10 @@ trust_notify_once() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if ntfy_send "$title" "$msg" default shield; then
+  if [ "$queue" = 1 ]; then
+    ntfy_alert -u "$title" "$msg" default shield || true
+    touch "$marker" 2>/dev/null || true
+  elif ntfy_send "$title" "$msg" default shield; then
     touch "$marker" 2>/dev/null || true
   else
     _trust_log "$project: ntfy failed, retrying next tick"

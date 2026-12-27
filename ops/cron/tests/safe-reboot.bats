@@ -21,6 +21,7 @@ setup() {
     export SAFE_REBOOT_HOMES="$T/home"
     export SAFE_REBOOT_REQUIRED="$T/reboot-required"
     export SAFE_REBOOT_STATE_DIR="$T/state"
+    export SAFE_REBOOT_NTFY_QUEUE="$T/state/ntfy-queue"
     export SAFE_REBOOT_BOOT_ID_FILE="$T/boot_id"
     export SAFE_REBOOT_BUN="$T/bin/bun"
     export SAFE_REBOOT_REBOOT_CMD="$T/bin/reboot-stub"
@@ -675,7 +676,13 @@ PROCS
     run "$SCRIPT" gate
     [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 1 ]
 
-    rm -f "$T/ntfy.refuse" "$T/ntfy.log" "$T/reboot-required"
+    # Still refused: the next gate tries again and keeps it.
+    rm -f "$T/ntfy.log" "$T/reboot-required"
+    run "$SCRIPT" gate
+    grep -q '(delayed, first sent ' "$T/ntfy.log"
+    [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 1 ]
+
+    rm -f "$T/ntfy.refuse" "$T/ntfy.log"
     run "$SCRIPT" status
     [ ! -e "$T/ntfy.log" ]
     [ "$(ls "$T/state/ntfy-queue" | wc -l)" -eq 1 ]
@@ -696,4 +703,11 @@ PROCS
     run "$SCRIPT" gate
     grep -q '^urgent|SMART Health: /dev/sda on .*|(delayed, first sent .*) disk failing$' "$T/ntfy.log"
     grep -qx 'save data' "$T/ntfy.log"
+}
+
+@test "smartd-ntfy queues where the gate reads by default, wherever the state directory is (#599)" {
+    default() { sed -nE "s/^$2=\"\\$\{$3:-([^}]*)\}\"\$/\1/p" "$1"; }
+    queue=$(default "$SCRIPT" NTFY_QUEUE SAFE_REBOOT_NTFY_QUEUE)
+    [[ "$queue" == /* ]]
+    [ "$queue" = "$(default "${SCRIPT%/safe-reboot/*}/smartd-ntfy" QUEUE SMARTD_NTFY_QUEUE)" ]
 }

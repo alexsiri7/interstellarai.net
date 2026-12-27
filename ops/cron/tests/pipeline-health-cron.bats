@@ -1878,7 +1878,7 @@ load_trust() {
 # Unlike the grep checks above, this actually runs the tick loop: a future
 # comment-out or flag-gate of release_lag_check or check_checkout would keep
 # the grep green while this test catches the call never happening (#248 R2).
-@test "the per-project tick loop actually invokes check_checkout and release_lag_check" {
+@test "the tick actually invokes check_checkout, release_lag_check and send_shipped_digest" {
     check_checkout() { echo "called:$1" >> "$STATE_DIR/checkout-calls"; }
     ci_refused_scan() { :; }
     check_main_ci() { :; }
@@ -1892,7 +1892,7 @@ load_trust() {
     check_deploy_http() { :; }
     check_staging_deploy_http() { :; }
     check_shipped_prs() { :; }
-    ntfy_queue_flush() { :; }
+    send_shipped_digest() { echo called >> "$STATE_DIR/digest-calls"; }
     check_published_prs() { :; }
     sweep_stale_labels() { :; }
     release_lag_check() { echo "called:$1" >> "$STATE_DIR/lag-calls"; }
@@ -1900,10 +1900,24 @@ load_trust() {
     REPOS=(test-project)
 
     # shellcheck disable=SC1090
-    source <(awk '/pipeline health check/{p=1} p{print} p && /^done$/{exit}' "$SCRIPT_FILE")
+    source <(awk '/pipeline health check/{p=1} p && /^check_ci_refused$/{exit} p{print}' "$SCRIPT_FILE")
 
     [ "$(cat "$STATE_DIR/lag-calls")" = "called:test-project" ]
     [ "$(cat "$STATE_DIR/checkout-calls")" = "called:test-project" ]
+    [ "$(cat "$STATE_DIR/digest-calls")" = called ]
+}
+
+@test "a tick resends the queued alerts, during a run-as drain too (#599)" {
+    export HOME="$STATE_DIR/home" NTFY_QUEUE_DIR="$STATE_DIR/queue" NTFY_TOPIC=test-topic
+    mkdir -p "$HOME/.local/bin" "$NTFY_QUEUE_DIR"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >> "%s/curl"\n' "$STATE_DIR" > "$HOME/.local/bin/curl"
+    chmod +x "$HOME/.local/bin/curl"
+    printf '%s\n' "$(date +%s)" urgent robot "" "DB backup FAILED" "no dump" > "$NTFY_QUEUE_DIR/entry"
+    ARCHON_RUN_AS=drain ARCHON_CRON_FORCE_TICK=1 run "$SCRIPT_FILE"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"pipeline health check"* ]]
+    grep -qx 'Title: DB backup FAILED' "$STATE_DIR/curl"
+    [ ! -e "$NTFY_QUEUE_DIR/entry" ]
 }
 
 # ── shipped digest (#599) ────────────────────────────────────────────────────

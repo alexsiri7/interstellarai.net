@@ -623,7 +623,7 @@ for row in "${ROWS[@]}"; do
   N_MERGED=$((N_MERGED + 1))
   rm -f "$STATE/reviewed-$NUM" "$STATE/attempts-$NUM"
   if ! [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    trust_notify_once "$PROJECT" ops-review-approve "$NUM" \
+    trust_notify_once -q "$PROJECT" ops-review-approve "$NUM" \
       "ops-pr-review merged PR #$NUM but could not read its merge commit. Release it with ops/cron/ops-approve.sh" \
       "Ops merge not live"
     decide "$NUM" "$NOTE_ON" approve-failed "merged, merge commit unreadable"

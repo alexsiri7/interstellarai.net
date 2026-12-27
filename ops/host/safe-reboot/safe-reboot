@@ -119,7 +119,8 @@ JOB_MAX_H="${SAFE_REBOOT_JOB_MAX_H:-12}"
 LAMEDUCK="${SAFE_REBOOT_LAMEDUCK:-1}"
 PREDRAIN_MIN="${SAFE_REBOOT_PREDRAIN_MIN:-60}"
 LD_FILE="$STATE/lameduck"
-NTFY_QUEUE="$STATE/ntfy-queue"
+# Not under $STATE: smartd-ntfy writes to this path and does not know $STATE.
+NTFY_QUEUE="${SAFE_REBOOT_NTFY_QUEUE:-/var/lib/safe-reboot/ntfy-queue}"
 # Reboot mode. The units read $CONF as an EnvironmentFile; for a run by hand
 # (`status`) the two mode settings are grepped out of it, never sourced.
 CONF="${SAFE_REBOOT_CONF:-/etc/default/safe-reboot}"
@@ -195,7 +196,7 @@ ntfy_enqueue() {  # title body priority tags
     local tmp
     if install -d -m 0700 "$NTFY_QUEUE" && tmp=$(mktemp "$NTFY_QUEUE/.new.XXXXXX") \
         && printf '%s\n' "$NOW" "$3" "$4" "" "$1" "$2" > "$tmp" \
-        && mv "$tmp" "$NTFY_QUEUE/$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; then log "queued: $1"
+        && mv "$tmp" "$NTFY_QUEUE/$(printf '%s\n%s' "$1" "$2" | sha256sum | cut -d' ' -f1)"; then log "queued: $1"
     else log "WARNING: could not queue in $NTFY_QUEUE: $1"; fi
 }
 # ntfy_flush — oldest first, until one fails; an entry is dropped after 3 days.

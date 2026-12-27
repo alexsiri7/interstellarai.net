@@ -22,7 +22,7 @@ enqueue() {
     local tmp
     if ! { install -d -m 0700 "$QUEUE" && tmp=$(mktemp "$QUEUE/.new.XXXXXX") \
         && printf '%s\n' "$(date +%s)" "$PRIORITY" "$TAGS" "" "$title" "$body" > "$tmp" \
-        && mv "$tmp" "$QUEUE/$(printf '%s' "$title" | sha256sum | cut -d' ' -f1)"; }; then
+        && mv "$tmp" "$QUEUE/$(printf '%s\n%s' "$title" "$body" | sha256sum | cut -d' ' -f1)"; }; then
         logger -t smartd-ntfy "could not queue in $QUEUE: $title"
     fi
 }

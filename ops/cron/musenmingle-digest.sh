@@ -288,5 +288,5 @@ if notify_checked "$title" "$body" "$click"; then
     echo "$NOW" > "$WINDOW_FILE"
     log "ntfy delivered ($n item(s), $(bytes "$body") bytes); window advanced"
 else
-    fail "digest ntfy undelivered (curl exit $?)"
+    fail "digest ntfy undelivered"
 fi

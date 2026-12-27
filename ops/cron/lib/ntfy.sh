@@ -17,8 +17,9 @@
 # never reaches curl's argv (#481) or a log line.
 #
 # Queue: NTFY_QUEUE_DIR (default ~/.local/state/archon-cron/ntfy-queue), one
-# file per title, so a repeated alert replaces the older one. Lines: epoch,
-# priority, tags, click URL, title; the rest is the message.
+# file per title and message, so an exact repeat is kept once and two events that
+# share a title are both kept. Lines: epoch, priority, tags, click URL, title; the
+# rest is the message.
 # ops/host/safe-reboot and smartd-ntfy, which run as root and may not source
 # this file, keep a queue of their own in the same format.
 
@@ -93,7 +94,7 @@ _ntfy_enqueue() {
   dir=$(_ntfy_queue_dir) || return 0
   if (umask 077 && mkdir -p "$dir") 2>/dev/null && tmp=$(mktemp "$dir/.new.XXXXXX" 2>/dev/null) \
     && printf '%s\n' "$(date +%s)" "${4:-default}" "${5:-robot}" "$1" "$title" "$3" 2>/dev/null > "$tmp" \
-    && mv "$tmp" "$dir/$(printf '%s' "$title" | sha256sum | cut -d' ' -f1)" 2>/dev/null; then
+    && mv "$tmp" "$dir/$(printf '%s\n%s' "$title" "$3" | sha256sum | cut -d' ' -f1)" 2>/dev/null; then
     _ntfy_log "queued: $title"
   else
     _ntfy_log "could not queue in $dir: $title"
