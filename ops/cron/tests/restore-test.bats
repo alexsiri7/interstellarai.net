@@ -65,7 +65,7 @@ if [ -z "$q" ]; then                     # the restore stream on stdin
     exit "${STUB_RESTORE_RC:-0}"
 fi
 case "$q" in
-    "CREATE DATABASE"*) exit 0 ;;
+    "CREATE DATABASE"*|"CREATE ROLE"*) exit 0 ;;
     *information_schema.schemata*) printf '%s\n' "${STUB_SCHEMA_FOUND-1}" ;;
     *to_regclass*) printf '%s\n' "${STUB_TABLE_FOUND-t}" ;;
     *"FROM pg_tables"*) echo 9 ;;
@@ -170,12 +170,13 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     [[ "$output" == *"Throwaway cluster up: $T/restore-test."* ]]
     [[ "$output" == *"OK: reli restored: $T/backups/reli/reli-20260919-091701.sql.gz.age (224 rows in reli.things = backup count, 9 tables in reli,"* ]]
     [[ "$output" == *"SKIP: annie"* ]]
-    [[ "$output" == *"Restore test complete (ok: reli; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
+    [[ "$output" == *"Restore test complete (ok: reli; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth gut-tracker)"* ]]
     grep -q -- '-A trust' "$T/initdb.argv"
     grep -q -- "-k $T/restore-test\." "$T/pg_ctl.argv"
     grep -q -- "listen_addresses=''" "$T/pg_ctl.argv"
     grep -q -- '-w ' "$T/pg_ctl.argv"
     grep -q -- "-v ON_ERROR_STOP=1 -h $T/restore-test\..* -d restore_reli" "$T/psql.argv"
+    grep -q -- '-c CREATE ROLE authenticated' "$T/psql.argv"
     ! grep -q 'DROP SCHEMA public' "$T/restored-restore_reli.sql"
     grep -q '^CREATE FUNCTION auth.uid()' "$T/restored-restore_reli.sql"
     grep -q '^CREATE TABLE reli.things ($' "$T/restored-restore_reli.sql"
@@ -206,7 +207,7 @@ cluster_dirs() { find "$T" -maxdepth 1 -name 'restore-test.*' 2>/dev/null; }
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"ERROR: reli restore FAILED — reli.things has 200 rows after restore, backup recorded 224"* ]]
-    [[ "$output" == *"ERROR: restore test FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
+    [[ "$output" == *"ERROR: restore test FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth gut-tracker)"* ]]
     grep -q '^last_run_status=failed$' "$T/state/restore-test-status"
     grep -q '^last_run_failed=reli$' "$T/state/restore-test-status"
     grep -q '^last_ok=0$' "$T/state/restore-test-status"
@@ -395,7 +396,7 @@ SQL
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK: musenmingle restored: $T/backups/musenmingle/musenmingle-20260919-091701.sql.gz.age (2 rows in events.sources = backup count, 9 tables in events,"* ]]
-    [[ "$output" == *"Restore test complete (ok: musenmingle; skipped: annie reli filmduel kindred lachesis kith punland kindred-auth)"* ]]
+    [[ "$output" == *"Restore test complete (ok: musenmingle; skipped: annie reli filmduel kindred lachesis kith punland kindred-auth gut-tracker)"* ]]
     f="$T/restored-restore_musenmingle.sql"
     ! grep -q 'DROP SCHEMA public' "$f"
     grep -q '^CREATE FUNCTION auth.uid()' "$f"
@@ -407,7 +408,7 @@ SQL
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"ERROR: $T/bin/initdb missing"* ]]
-    [[ "$output" == *"ERROR: restore test FAILED for: annie,reli,filmduel,kindred,lachesis,musenmingle,kith,punland,kindred-auth"* ]]
+    [[ "$output" == *"ERROR: restore test FAILED for: annie,reli,filmduel,kindred,lachesis,musenmingle,kith,punland,kindred-auth,gut-tracker"* ]]
     grep -q '^reli=failed cluster-not-started$' "$T/state/restore-test-status"
     grep -q '^last_run_status=failed$' "$T/state/restore-test-status"
 }
@@ -545,7 +546,7 @@ INSERT INTO reli.things VALUES (1), (2), (3);
 ALTER TABLE ONLY reli.owners
     ADD CONSTRAINT owners_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE;
 ALTER TABLE reli.owners ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "owners select" ON reli.owners FOR SELECT USING ((auth.uid() = id));
+CREATE POLICY "owners select" ON reli.owners FOR SELECT TO authenticated USING ((auth.uid() = id));
 SQL
     make_archive reli reli-20260919-091701 3 "$T/real.sql" > /dev/null
 }
@@ -578,9 +579,9 @@ SQL
     make_schema_archive kindred-auth kindred-auth-20260919-091701 2 auth.users "$T/auth.sql" > /dev/null
     run "$SCRIPT"
     echo "$output"
-    # KINDRED_DB_URL also configures `kindred` (public), which has no archive
-    # here and fails; only kindred-auth is under test.
-    [[ "$output" == *"ERROR: restore test FAILED for: kindred (ok: kindred-auth;"* ]]
+    # KINDRED_DB_URL also configures `kindred` (public) and `gut-tracker`, which have
+    # no archive here and fail; only kindred-auth is under test.
+    [[ "$output" == *"ERROR: restore test FAILED for: kindred,gut-tracker (ok: kindred-auth;"* ]]
     [[ "$output" == *"OK: kindred-auth restored: "*"(2 rows in auth.users = backup count, 2 tables in auth, "*"ms)"* ]]
     [ -z "$(cluster_dirs)" ]
 }

@@ -278,7 +278,7 @@ STUB
     [ "$(encrypted | wc -l)" -eq 1 ]
 }
 
-@test "kindred-auth dumps --schema=auth and musenmingle --schema=events through their own URLs, each verified on its sanity table" {
+@test "kindred-auth dumps --schema=auth, gut-tracker --schema=gut_tracker and musenmingle --schema=events through their own URLs, each verified on its sanity table" {
     printf '%s\n' 'KINDRED_DB_URL=postgresql://kindred:k@kindred.example.com:5432/postgres' \
         'MUSENMINGLE_DB_URL=postgresql://musenmingle:t@shared.example.com:5432/postgres' \
         'BACKUP_AGE_IDENTITY=AGE-SECRET-KEY-1STUB' > "$T/secrets.env"
@@ -287,15 +287,18 @@ STUB
     { echo "CREATE TABLE public.entries ("; echo ");"; pad; } > "$T/dumps/public.sql"
     { echo "CREATE SCHEMA auth;"; echo "CREATE TABLE auth.users ("; echo ");"; pad; } > "$T/dumps/auth.sql"
     { echo "CREATE SCHEMA events;"; echo "CREATE TABLE events.sources ("; echo ");"; pad; } > "$T/dumps/events.sql"
+    { echo "CREATE SCHEMA gut_tracker;"; echo "CREATE TABLE gut_tracker.migrations ("; echo ");"; pad; } > "$T/dumps/gut_tracker.sql"
     export STUB_DUMP_DIR="$T/dumps" STUB_ROWS=4
     run "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK: kindred backed up"*"4 rows in public.entries"* ]]
     [[ "$output" == *"OK: kindred-auth backed up: $T/backups/kindred-auth/kindred-auth-"*"4 rows in auth.users"* ]]
     [[ "$output" == *"OK: musenmingle backed up: $T/backups/musenmingle/musenmingle-"*"4 rows in events.sources"* ]]
-    [[ "$output" == *"Backup complete (ok: kindred musenmingle kindred-auth; skipped: annie reli filmduel lachesis kith punland)"* ]]
+    [[ "$output" == *"Backup complete (ok: kindred musenmingle kindred-auth gut-tracker; skipped: annie reli filmduel lachesis kith punland)"* ]]
     grep -q -- '--no-owner --no-acl --schema=auth' "$STUB_ARGV"
     grep -q -- '--no-owner --no-acl --schema=events' "$STUB_ARGV"
+    grep -q -- '--no-owner --no-acl --schema=gut_tracker' "$STUB_ARGV"
+    grep -q '^table=gut_tracker.migrations$' "$T"/backups/gut-tracker/*.meta
     grep -q '^table=auth.users$' "$T"/backups/kindred-auth/*.meta
     grep -q '^table=events.sources$' "$T"/backups/musenmingle/*.meta
     ! grep -q 'kindred:k\|musenmingle:t\|postgresql://' "$STUB_ARGV"
@@ -472,7 +475,7 @@ STUB
     grep -q '^last_run_failed=reli$' "$T/state/db-backup-status"
     [ -f "$T/ntfy-called" ]
     # #444 R1: a project whose upload fails must not also be reported OK.
-    [[ "$output" == *"ERROR: backup FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth)"* ]]
+    [[ "$output" == *"ERROR: backup FAILED for: reli (ok: none; skipped: annie filmduel kindred lachesis musenmingle kith punland kindred-auth gut-tracker)"* ]]
 }
 
 @test "mktemp failing for the upload file-list is a FAILED backup, not a silent OK (#444 R1)" {
