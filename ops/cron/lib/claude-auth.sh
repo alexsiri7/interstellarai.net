@@ -34,7 +34,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/usage-limit.sh"
 # shellcheck source=lib/ship-breaker.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ship-breaker.sh"
 
-# Colon-separated config dirs; Doppler may override (secrets_load runs later).
+# Colon-separated config dirs. Doppler may set it, and callers run secrets_load
+# before or after this line: fill it only when empty.
 CLAUDE_ACCOUNTS="${CLAUDE_ACCOUNTS:-$HOME/.claude:$HOME/.claude-secondary}"
 CLAUDE_AUTH_STATE_DIR="${CLAUDE_AUTH_STATE_DIR:-$HOME/.archon/pipeline-health-state/claude-auth}"
 CLAUDE_AUTH_ISSUE_REPO="alexsiri7/interstellarai.net"

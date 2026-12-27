@@ -55,7 +55,7 @@
 #   7. Prod deploy HTTP health → file bug issue if deploy URL returns non-2xx/3xx
 #      (dedup per-project; on recovery the issue is closed, labelled
 #      factory-closed, and only then the marker cleared)
-#   8. Shipped-PR ntfy → emit "Shipped: repo #issue" for PRs that closed issues
+#   8. Shipped PRs → one ntfy a day listing the issues closed by PRs merged
 #      in the last 24h, when the deploy URL is currently healthy
 #      (dedup per-PR)
 #  8b. A PR a factory ship run published now answers 404 (hidden or deleted)
@@ -151,6 +151,20 @@ source "$SCRIPT_DIR/lib/throttle.sh"
 source "$SCRIPT_DIR/lib/ship-workflow.sh"
 if [ "$MODE" = tick ]; then
   should_tick "pipeline-health" || exit 0
+fi
+# NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
+# ask again. Fail loud if unset. CLAUDE_ACCOUNTS there overrides claude-auth's
+# default.
+# shellcheck source=lib/secrets.sh
+source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
+secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
+: "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
+if [ "$MODE" = tick ]; then
+  # Before the drain check: the backup, morning pass and others run, and queue
+  # alerts, during a drain too.
+  ntfy_queue_flush
   runas_may_launch "pipeline-health" || exit 0
 fi
 # shellcheck source=lib/archon-active-runs.sh
@@ -169,13 +183,6 @@ source "$SCRIPT_DIR/lib/claude-auth.sh"
 source "$SCRIPT_DIR/lib/main-account.sh"
 # shellcheck source=lib/antigravity.sh
 source "$SCRIPT_DIR/lib/antigravity.sh"
-# NTFY_TOPIC from Doppler (lib/secrets.sh), before lib/trust.sh so it need not
-# ask again. Fail loud if unset. CLAUDE_ACCOUNTS there overrides claude-auth's
-# default.
-# shellcheck source=lib/secrets.sh
-source "$SCRIPT_DIR/lib/secrets.sh"
-secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
-: "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 # The PR checks that start archon (check_pr_ci_retry, check_stuck_prs) only see
 # PRs lib/trust.sh rates `full`; a fork can name its branch `archon/…` too.
 # shellcheck source=lib/trust.sh
@@ -304,23 +311,19 @@ TOOL_CALL_ABANDON_SECONDS="${TOOL_CALL_ABANDON_SECONDS:-14400}"
 # of their PRs (newest first) are resolved per project per tick.
 PUBLISHED_PR_WINDOW_DAYS="${PUBLISHED_PR_WINDOW_DAYS:-14}"
 PUBLISHED_PR_MAX="${PUBLISHED_PR_MAX:-40}"
+# send_shipped_digest: the local hour from which the day's digest goes out.
+SHIPPED_DIGEST_HOUR="${SHIPPED_DIGEST_HOUR:-18}"
 # A run paused at the CI attention step is pr-maintenance's to resume and is
 # reported here only after ARCHON_CI_ATTENTION_MAX_SECONDS (a day by default,
 # set in lib/archon-active-runs.sh).
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
-# Returns curl's exit status, --fail so an ntfy.sh 5xx counts as undelivered.
-# Only for the two checks whose ntfy is the operator's sole record (no issue, no
-# archon run): they must not mark an alert delivered that never went out.
-notify_checked() {
-  local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null \
-    -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" 2>/dev/null
-}
-
-notify() { notify_checked "$@" || true; }
+# notify_checked is for a check that marks its alert sent only once ntfy took it,
+# and so sends it again next tick. notify is for one that does not: lib/ntfy.sh
+# queues it when it is urgent and ntfy_queue_flush resends it.
+notify_checked() { ntfy_send "$@"; }
+notify() { ntfy_alert "$@" || true; }
 
 # ----------------------------------------------------------------------------
 # file_stuck_issue: file a durable `manual-review`-labeled issue on the
@@ -3201,12 +3204,13 @@ check_staging_deploy_http() {
 }
 
 # ----------------------------------------------------------------------------
-# Check 7: Shipped-PR ntfy — announce PRs merged in the last 24h.
-#   Ported from archon/scripts/poll-health.sh (check 4). Only fires when the
-#   deploy URL is configured AND currently healthy (we assume merged code is
-#   live). For each merged PR, pulls linked issue numbers from the body and
-#   emits "Shipped: <repo> #<issue>" for each. Dedup per-PR.
-#   Projects without a DEPLOY_URLS entry are skipped (no live signal).
+# Check 7: Shipped PRs — collect PRs merged in the last 24h for one daily digest.
+#   Only fires when the deploy URL is configured AND currently healthy (we
+#   assume merged code is live). For each merged PR, pulls linked issue numbers
+#   from the body and adds one line per issue, or one for the PR when it links
+#   none, to $STATE_DIR/shipped-digest; send_shipped_digest sends them. One ntfy
+#   each spent most of the factory's share of ntfy.sh's allowance (#599). Dedup
+#   per-PR. Projects without a DEPLOY_URLS entry are skipped (no live signal).
 # ----------------------------------------------------------------------------
 check_shipped_prs() {
   local project="$1"
@@ -3241,25 +3245,49 @@ check_shipped_prs() {
       | grep -oiE '(fix(es)?|close[sd]?|resolve[sd]?) #[0-9]+' \
       | grep -oE '[0-9]+' || true)
 
+    local lines=()
     if [ -n "$issue_nums" ]; then
       for issue_num in $issue_nums; do
         local issue_title
         issue_title=$(gh issue view "$issue_num" --repo "alexsiri7/$project" \
           --json title -q '.title' 2>/dev/null || echo "")
-        notify "Shipped: $project #$issue_num" \
-          "$issue_title — deployed to prod via PR #$pr_num" \
-          default rocket
-        log "$project: shipped-ntfy for issue #$issue_num via PR #$pr_num"
+        lines+=("$project #$issue_num: ${issue_title//$'\n'/ } (PR #$pr_num)")
       done
     else
-      notify "Shipped: $project PR #$pr_num" \
-        "$pr_title — deployed to prod" \
-        default rocket
-      log "$project: shipped-ntfy for PR #$pr_num (no linked issue)"
+      lines+=("$project PR #$pr_num: ${pr_title//$'\n'/ }")
     fi
 
-    touch "$marker"
+    if printf '%s\n' "${lines[@]}" >> "$STATE_DIR/shipped-digest"; then
+      touch "$marker"
+      log "$project: PR #$pr_num added to the shipped digest"
+    else
+      log "$project: PR #$pr_num could not be added to the shipped digest — retrying next tick"
+    fi
   done
+}
+
+# send_shipped_digest — what check_shipped_prs collected, as one ntfy a day, on
+# the first tick from SHIPPED_DIGEST_HOUR local time. An undelivered digest is
+# kept and tried again every tick until midnight, then from that hour on.
+send_shipped_digest() {
+  local digest="$STATE_DIR/shipped-digest" sent="$STATE_DIR/shipped-digest-sent" today count body
+  [ -s "$digest" ] && [ "$(date +%-H)" -ge "$SHIPPED_DIGEST_HOUR" ] || return 0
+  today=$(date +%F)
+  [ "$(cat "$sent" 2>/dev/null)" != "$today" ] || return 0
+  count=$(wc -l < "$digest")
+  # ntfy turns a message over 4096 bytes into an attachment.
+  body=$(sort "$digest" | LC_ALL=C awk '
+    { size += length($0) + 1 }
+    size > 3700 { more++; next }
+    { print }
+    END { if (more) printf "... and %d more\n", more }')
+  if notify_checked "Shipped: $count change(s)" "$body" default rocket; then
+    echo "$today" > "$sent"
+    rm -f "$digest"
+    log "shipped digest sent: $count change(s)"
+  else
+    log "shipped digest: ntfy not delivered — kept, retried on ticks from $SHIPPED_DIGEST_HOUR:00 to midnight"
+  fi
 }
 
 # ----------------------------------------------------------------------------
@@ -4303,6 +4331,7 @@ for project in "${REPOS[@]}"; do
   sweep_stale_labels "$project"
   release_lag_check "$project"
 done
+send_shipped_digest
 check_ci_refused
 reconcile_zombies
 check_parked_runs

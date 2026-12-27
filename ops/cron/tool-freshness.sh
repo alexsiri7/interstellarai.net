@@ -74,6 +74,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # NTFY_TOPIC from Doppler (lib/secrets.sh). Fail loud if unset.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 secrets_load NTFY_TOPIC
 : "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 LOG_PREFIX="[tool-freshness]"
@@ -104,15 +106,8 @@ TODAY="${TOOL_FRESHNESS_TODAY:-$(date +%F)}"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
-# Same ntfy convention as pipeline-health-cron.sh: --fail so a 5xx counts as
-# undelivered and shows up in the log.
-notify_checked() {
-  local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null \
-    -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" 2>/dev/null
-}
-notify() { notify_checked "$@" || true; }
+# Used by lib/tool-update.sh.
+notify() { ntfy_alert "$@" || true; }
 
 # One run at a time: an --apply run swaps binaries and restarts the server,
 # and a second one overlapping it (a hand run during the cron one) must not.
@@ -429,10 +424,10 @@ if [ "$APPLY" = 1 ]; then
       title="Tools behind: $(join ', ' "${behind_names[@]}")"; priority=default; tags=package
     fi
     log "${#upgraded[@]} upgraded, ${#failed[@]} failed, ${#skipped[@]} skipped, ${#BEHIND[@]} still behind — ntfying"
-    if notify_checked "$title" "$body" "$priority" "$tags"; then
+    if ntfy_alert "$title" "$body" "$priority" "$tags"; then
       log "ntfy delivered"
     else
-      log "ntfy FAILED (curl exit $?) — see $STATUS_FILE"
+      log "ntfy FAILED — see $STATUS_FILE"
     fi
   fi
 elif [ "${#BEHIND[@]}" -gt 0 ]; then
@@ -441,10 +436,10 @@ elif [ "${#BEHIND[@]}" -gt 0 ]; then
   body=$(printf '%s\n' "${BEHIND[@]}")
   [ -n "$could_not_check" ] && body="$body"$'\n'"$could_not_check"
   log "${#BEHIND[@]} tool(s) behind — ntfying: $names"
-  if notify_checked "Tools behind: $names" "$body" default package; then
+  if ntfy_alert "Tools behind: $names" "$body" default package; then
     log "ntfy delivered"
   else
-    log "ntfy FAILED (curl exit $?) — see $STATUS_FILE"
+    log "ntfy FAILED — see $STATUS_FILE"
   fi
 else
   log "everything current (${#CURRENT[@]} checked, ${#UNKNOWN[@]} unknown) — no ntfy"

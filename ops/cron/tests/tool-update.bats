@@ -136,6 +136,13 @@ status_file() { cat "$SANDBOX/state/tool-freshness"; }
     grep -qx 'still behind (manual): gh 2.100.0 → 2.101.0' "$NTFY_OUT"
 }
 
+@test "a refused FAILED ntfy is queued: the next run is a week away (#599)" {
+    export STUB_GH=2.100.0 STUB_NTFY_RC=22 NTFY_QUEUE_DIR="$SANDBOX/ntfy-queue"; install_fake_tools
+    make_gh_release 2.101.0 deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+    run "$SCRIPT" --apply
+    grep -qx 'Tool update FAILED: gh' "$NTFY_QUEUE_DIR"/*
+}
+
 @test "gh download failure is a failure, not an install" {
     export STUB_GH=2.100.0; install_fake_tools
     run "$SCRIPT" --apply

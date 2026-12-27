@@ -55,8 +55,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -I) head=1 ;;
         -H) hdrs+=("$2"); shift ;;
-        -d) data="$2"; shift ;;
-        -o|-m) shift ;;
+        --data-raw) data="$2"; shift ;;
+        -o|-w|--max-time) shift ;;
     esac
     shift
 done

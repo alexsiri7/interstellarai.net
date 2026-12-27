@@ -116,6 +116,8 @@ LOG_DIR="$HOME/.archon/logs/sweep"
 # there overrides lib/claude-auth.sh's default.
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 # shellcheck source=lib/archon-projects.sh
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 secrets_load NTFY_TOPIC CLAUDE_ACCOUNTS
@@ -129,12 +131,7 @@ mkdir -p "$STATE_DIR" "$LOG_DIR" "$HOLD_DIR" "$STREAK_DIR"
 
 log() { echo "$(date -Is) $LOG_PREFIX $*"; }
 
-notify() {
-  local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
-    -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-    -d "$msg" 2>/dev/null || true
-}
+notify() { ntfy_alert "$@" || true; }
 
 # Args: outcome (ok|failed), reason (empty when ok), account dir. A failure holds
 # spare sweeps back ($STATE_DIR/spare-held), as report_audit does for an audit

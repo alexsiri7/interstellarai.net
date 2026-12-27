@@ -88,7 +88,8 @@ fi
 [ "$1 $2" = "workflow resume" ] && echo '{"ok":true,"action":"resume"}'
 exit 0
 STUB
-    chmod +x "$STUB_BIN/gh" "$STUB_BIN/archon"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_BIN/curl"
+    chmod +x "$STUB_BIN/gh" "$STUB_BIN/archon" "$STUB_BIN/curl"
     export PATH="$STUB_BIN:$PATH"
 }
 

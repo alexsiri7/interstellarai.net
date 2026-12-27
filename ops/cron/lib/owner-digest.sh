@@ -27,6 +27,8 @@ _OWNER_DIGEST_SH=1
 
 # shellcheck source=trust.sh
 source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
+# shellcheck source=ntfy.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ntfy.sh"
 # shellcheck source=check-runs.sh
 source "$(dirname "${BASH_SOURCE[0]}")/check-runs.sh"
 
@@ -117,9 +119,8 @@ owner_queue_notify() {
   [ "$(cat "$OWNER_DIGEST_STATE/notified" 2>/dev/null)" != "$key" ] || return 0
   _owner_digest_log "next for the owner: $project#$pr"
   if [ -n "${NTFY_TOPIC:-}" ]; then
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -m 20 -o /dev/null \
-      -H "Title: Needs your approval" -H "Priority: default" -H "Tags: lock" \
-      --data-raw "$title ($project#$pr). Why you: $why. Approve with ops/cron/ops-approve.sh — https://github.com/$TRUST_OWNER/$project/pull/$pr" 2>/dev/null \
+    ntfy_send "Needs your approval" \
+      "$title ($project#$pr). Why you: $why. Approve with ops/cron/ops-approve.sh — https://github.com/$TRUST_OWNER/$project/pull/$pr" default lock \
       || { _owner_digest_log "ntfy failed, retrying next run"; return 0; }
   fi
   _owner_digest_write "$OWNER_DIGEST_STATE/notified" "$key" || true

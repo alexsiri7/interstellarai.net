@@ -189,6 +189,8 @@ fi
 
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 secrets_load NTFY_TOPIC
 : "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 
@@ -201,14 +203,7 @@ source "$SCRIPT_DIR/lib/ship-breaker.sh"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if ! curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null; then
-        log "WARNING: ntfy undelivered: $title"
-    fi
-}
+notify() { ntfy_alert "$@" || true; }
 
 # --- state -----------------------------------------------------------------
 CURRENT=""; LATEST=""; TAG=""; BRANCH=""; WORKTREE=""; LIVE_BRANCH=""; LIVE_SHA=""

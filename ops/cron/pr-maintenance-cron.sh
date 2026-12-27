@@ -846,9 +846,9 @@ merge_precondition_clear() {
 The factory cannot confirm it is met. Remove the \`$HOLD_LABEL\` label once it is, and pr-maintenance merges the PR as usual (alexsiri7/interstellarai.net#325).
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 || log "$PROJECT: PR #$pr — could not post the merge-precondition comment"
-  trust_notify_once "$PROJECT" merge-precondition "$pr" \
+  ntfy_alert -u "PR held for an owner precondition" \
     "PR #$pr is held for the owner: $source states a precondition to meet before it merges. Remove $HOLD_LABEL once it is met. https://github.com/alexsiri7/$PROJECT/pull/$pr" \
-    "PR held for an owner precondition"
+    default shield || true
   log "$PROJECT: PR #$pr — $source states a precondition to meet before it merges; labelled $HOLD_LABEL for the owner"
   return 1
 }

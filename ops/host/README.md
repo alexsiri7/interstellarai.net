@@ -63,7 +63,9 @@ The script reads `NTFY_TOPIC` out of `/home/asiri/.config/archon-cron/secrets.en
 (root can read the 0600 file) and posts an `urgent` ntfy. The file is grepped,
 not sourced: root must never execute something `asiri` can edit. A missing
 topic or a failed post is logged with `logger -t smartd-ntfy` (see
-`journalctl -t smartd-ntfy`). To test the hook without waiting for a disk to
+`journalctl -t smartd-ntfy`) and left in `/var/lib/safe-reboot/ntfy-queue`,
+which the safe-reboot gate resends (see "Safe reboot"). To test the hook without
+waiting for a disk to
 fail, temporarily add `-M test` to the `DEVICESCAN` line and restart smartd:
 it sends one test alert per device on startup.
 
@@ -299,7 +301,16 @@ As asiri, `status` asks archon's run DB through the same `sudo -n -u archon
 archon-as-archon` door the cron scripts use, but cannot read the archon user's
 `~/.claude`; `sudo safe-reboot status` sees everything. If `safe-reboot-restore`
 did not run after a reboot, the next gate tick puts the flag back (only the flag)
-and ntfys. Window, deadline and paths are
+and ntfys.
+
+A `high` or `urgent` ntfy that cannot be sent (ntfy.sh refuses this address after 250
+messages a day, #599) is kept in `/var/lib/safe-reboot/ntfy-queue` (root, 0700; the
+format of `ops/cron/lib/ntfy.sh`, which root must not source). The path is fixed, whatever
+`SAFE_REBOOT_STATE_DIR` says, because `smartd-ntfy` writes there too. Every gate tick, 15
+minutes apart, resends the queue, reboot pending or not, until one fails; an entry is
+dropped after 3 days. `status` neither sends nor queues.
+
+Window, deadline and paths are
 `SAFE_REBOOT_*` variables at the top of the script (e.g. a
 `systemctl edit safe-reboot.service` drop-in with `Environment=SAFE_REBOOT_WINDOW=01:00-05:00`,
 or a line in `/etc/default/safe-reboot`, below).

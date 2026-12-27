@@ -1878,7 +1878,7 @@ load_trust() {
 # Unlike the grep checks above, this actually runs the tick loop: a future
 # comment-out or flag-gate of release_lag_check or check_checkout would keep
 # the grep green while this test catches the call never happening (#248 R2).
-@test "the per-project tick loop actually invokes check_checkout and release_lag_check" {
+@test "the tick actually invokes check_checkout, release_lag_check and send_shipped_digest" {
     check_checkout() { echo "called:$1" >> "$STATE_DIR/checkout-calls"; }
     ci_refused_scan() { :; }
     check_main_ci() { :; }
@@ -1892,6 +1892,7 @@ load_trust() {
     check_deploy_http() { :; }
     check_staging_deploy_http() { :; }
     check_shipped_prs() { :; }
+    send_shipped_digest() { echo called >> "$STATE_DIR/digest-calls"; }
     check_published_prs() { :; }
     sweep_stale_labels() { :; }
     release_lag_check() { echo "called:$1" >> "$STATE_DIR/lag-calls"; }
@@ -1899,8 +1900,80 @@ load_trust() {
     REPOS=(test-project)
 
     # shellcheck disable=SC1090
-    source <(awk '/pipeline health check/{p=1} p{print} p && /^done$/{exit}' "$SCRIPT_FILE")
+    source <(awk '/pipeline health check/{p=1} p && /^check_ci_refused$/{exit} p{print}' "$SCRIPT_FILE")
 
     [ "$(cat "$STATE_DIR/lag-calls")" = "called:test-project" ]
     [ "$(cat "$STATE_DIR/checkout-calls")" = "called:test-project" ]
+    [ "$(cat "$STATE_DIR/digest-calls")" = called ]
+}
+
+@test "a tick resends the queued alerts, during a run-as drain too (#599)" {
+    export HOME="$STATE_DIR/home" NTFY_QUEUE_DIR="$STATE_DIR/queue" NTFY_TOPIC=test-topic
+    mkdir -p "$HOME/.local/bin" "$NTFY_QUEUE_DIR"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >> "%s/curl"\n' "$STATE_DIR" > "$HOME/.local/bin/curl"
+    chmod +x "$HOME/.local/bin/curl"
+    printf '%s\n' "$(date +%s)" urgent robot "" "DB backup FAILED" "no dump" > "$NTFY_QUEUE_DIR/entry"
+    ARCHON_RUN_AS=drain ARCHON_CRON_FORCE_TICK=1 run "$SCRIPT_FILE"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"pipeline health check"* ]]
+    grep -qx 'Title: DB backup FAILED' "$STATE_DIR/curl"
+    [ ! -e "$NTFY_QUEUE_DIR/entry" ]
+}
+
+# ── shipped digest (#599) ────────────────────────────────────────────────────
+setup_shipped_env() {
+    curl() { printf 200; }
+    gh() {
+        case "$1 $2" in
+            "pr list") echo '[{"number":10,"title":"Add x","body":"Fixes #7"},{"number":11,"title":"Add y","body":""}]' ;;
+            "issue view") echo "Want x" ;;
+        esac
+    }
+    notify() { echo "notify|$1" >> "$STATE_DIR/sent"; }
+    notify_checked() { printf '%s|%s\n' "$1" "$2" >> "$STATE_DIR/sent"; return "${NOTIFY_RC:-0}"; }
+    load_fn check_shipped_prs
+    load_fn send_shipped_digest
+}
+
+@test "shipped PRs are collected once each, without an ntfy, and go out as one a day" {
+    setup_shipped_env
+    check_shipped_prs test-project
+    check_shipped_prs test-project
+    [ ! -e "$STATE_DIR/sent" ]
+    diff "$STATE_DIR/shipped-digest" - <<<$'test-project #7: Want x (PR #10)\ntest-project PR #11: Add y'
+
+    SHIPPED_DIGEST_HOUR=24 send_shipped_digest
+    [ ! -e "$STATE_DIR/sent" ]
+
+    SHIPPED_DIGEST_HOUR=0
+    send_shipped_digest
+    grep -q '^Shipped: 2 change(s)|test-project #7' "$STATE_DIR/sent"
+    [ ! -e "$STATE_DIR/shipped-digest" ]
+
+    echo "test-project #8: later" > "$STATE_DIR/shipped-digest"
+    send_shipped_digest
+    [ "$(grep -c '^Shipped' "$STATE_DIR/sent")" -eq 1 ]
+    [ -s "$STATE_DIR/shipped-digest" ]
+}
+
+@test "an undelivered shipped digest is kept and sent by the next tick" {
+    setup_shipped_env
+    echo "test-project #7: x" > "$STATE_DIR/shipped-digest"
+    SHIPPED_DIGEST_HOUR=0 NOTIFY_RC=1
+    send_shipped_digest
+    [ -s "$STATE_DIR/shipped-digest" ]
+    NOTIFY_RC=0
+    send_shipped_digest
+    [ "$(grep -c '^Shipped' "$STATE_DIR/sent")" -eq 2 ]
+    [ ! -e "$STATE_DIR/shipped-digest" ]
+}
+
+@test "a long shipped digest stays under ntfy's 4096 bytes and says what it left out" {
+    setup_shipped_env
+    for i in $(seq 100 199); do echo "test-project #$i: $(printf 'é%.0s' {1..40})"; done > "$STATE_DIR/shipped-digest"
+    SHIPPED_DIGEST_HOUR=0
+    send_shipped_digest
+    [ "$(wc -c < "$STATE_DIR/sent")" -lt 4000 ]
+    shown=$(grep -c 'test-project #' "$STATE_DIR/sent")
+    grep -qx "\.\.\. and $((100 - shown)) more" "$STATE_DIR/sent"
 }

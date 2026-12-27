@@ -62,6 +62,8 @@ TRUST_OWNER="${TRUST_OWNER:-alexsiri7}"
 # environment of every archon run these scripts start.
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
+# shellcheck source=ntfy.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ntfy.sh"
 [ -n "${NTFY_TOPIC:-}" ] || NTFY_TOPIC=$(secret_get NTFY_TOPIC)
 
 _trust_log() { echo "$(date -Is) [trust] $*" >&2; }
@@ -132,7 +134,8 @@ trust_pr_level() {
 # trust_notify_once <project> <kind> <number> <message> [title] — log + ntfy
 # the owner once per (project, kind, number). The marker is written only once
 # the ntfy went out (or there is no topic to send to), so a failed push is
-# retried.
+# retried by the caller's next tick. A caller that does not come back to the item
+# uses lib/ntfy.sh's ntfy_alert -u instead.
 trust_notify_once() {
   local project="$1" kind="$2" num="$3" msg="$4" title="${5:-Untrusted $2 on $1}"
   local marker="$TRUST_STATE_DIR/$project-$kind-$num"
@@ -151,9 +154,7 @@ trust_notify_once() {
     touch "$marker" 2>/dev/null || true
     return 0
   fi
-  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null -H "Title: $title" \
-       -H "Priority: default" -H "Tags: shield" \
-       -d "$msg" 2>/dev/null; then
+  if ntfy_send "$title" "$msg" default shield; then
     touch "$marker" 2>/dev/null || true
   else
     _trust_log "$project: ntfy failed, retrying next tick"
