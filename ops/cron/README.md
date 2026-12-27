@@ -159,6 +159,16 @@ To check it without printing it: `doppler secrets get BACKUP_AGE_IDENTITY --plai
 5. Compare `count(*)` of the project's sanity table with `rows=` in the `.meta`.
 6. Delete the decrypted `.sql.gz` when it is not on the host's backup disk.
 
+**After restoring gut-tracker,** the row count can match while the app still gets `permission denied for schema gut_tracker`. The dump holds no grants or revokes (`--no-acl`) and nothing outside the schema, and gut-tracker's `supabase/migrate.sh` puts neither back: it skips every migration listed in the restored `gut_tracker.migrations`.
+
+1. Restore as `postgres`, then replay the permissions from the migrations, in a gut-tracker checkout that matches the archive and with the same libpq environment as step 4. Do not grant everything instead: that would open columns of `assistants` and functions that the migrations keep closed.
+
+   ```bash
+   awk '/^(grant|revoke) / { on = 1 } on; /;/ { on = 0 }' supabase/migrations/*.sql | psql -X -1 -v ON_ERROR_STOP=1
+   ```
+
+2. On a new Supabase project, also recreate what lives outside the schema. Before step 4, enable the extensions `pg_cron` and `http` (the latter in the schema `extensions`). After it, run from the migrations the statements that create the bucket `gut-tracker-photos`, its policies on `storage.objects` and the hourly job `gut-tracker-refresh-sleep` (`cron.schedule`). Then follow "One-time setup" in gut-tracker's README to add `gut_tracker` to the exposed schemas of the Data API and to store the two `gut-tracker-google-health-client-*` secrets in the Vault. Without the job or the secrets, sleep silently stops refreshing.
+
 **Plaintext archives uploaded before #425** stay on Drive until the owner decides. List them (read-only) with `rclone lsf -R --files-only --include '*.sql.gz' gdrive:backups/gas-town`. To delete them, if the owner so decides: `rclone delete --include '*.sql.gz' gdrive:backups/gas-town` (the filter matches only plaintext `.sql.gz`, never `.age` or `.meta`). Nothing in the scripts deletes from Drive.
 
 ## Host maintenance
