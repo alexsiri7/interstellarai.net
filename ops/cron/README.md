@@ -954,18 +954,18 @@ live GitHub state every tick, unlike the verdict-based close
 `archon:in-progress` labels off closed issues (→ `archon:done`), collects merged PRs into
 `~/.archon/pipeline-health-state/shipped-digest` and sends them as one "Shipped" ntfy a
 day, on the first tick from 18:00 local time (`SHIPPED_DIGEST_HOUR`; an undelivered
-digest is retried every tick until midnight and again from 18:00), resends the urgent alerts earlier sends could not deliver
-(`lib/ntfy.sh`), ntfys once per episode when a PR a factory ship run
-published (read from the `delivered:true` lines of the last `PUBLISHED_PR_WINDOW_DAYS`
-(14) of `.archon-logs` ship logs, at most `PUBLISHED_PR_MAX` (40) per project per tick)
-answers 404 (`check_published_prs`, #211), and ntfys when `backup-dbs.sh` has not
-recorded a verified backup in 7h. Watches paused archon runs (`check_parked_runs`): one
-`workflow resume` when a run drifts `PARKED_WAIT_MAX_SECONDS` (1800) past the resume
-deadline it recorded for itself, or sits at one wait for 4x that, or carries an
-already-resolved approval gate the engine never resumed — then one ntfy if that does not
-take. A run parked on an unresolved approval gate, or on a pause nothing describes, gets
-the ntfy straight away and never an answer; a CI attention pause is the exception — it
-is left to `pr-maintenance-cron.sh`, and alerted here only after
+digest is retried every tick until midnight and again from 18:00), resends the urgent
+alerts earlier sends could not deliver (`lib/ntfy.sh`), ntfys once per episode when a PR
+a factory ship run published (read from the `delivered:true` lines of the last
+`PUBLISHED_PR_WINDOW_DAYS` (14) of `.archon-logs` ship logs, at most `PUBLISHED_PR_MAX`
+(40) per project per tick) answers 404 (`check_published_prs`, #211), and ntfys when
+`backup-dbs.sh` has not recorded a verified backup in 7h. Watches paused archon runs
+(`check_parked_runs`): one `workflow resume` when a run drifts `PARKED_WAIT_MAX_SECONDS`
+(1800) past the resume deadline it recorded for itself, or sits at one wait for 4x that,
+or carries an already-resolved approval gate the engine never resumed — then one ntfy if
+that does not take. A run parked on an unresolved approval gate, or on a pause nothing
+describes, gets the ntfy straight away and never an answer; a CI attention pause is the
+exception — it is left to `pr-maintenance-cron.sh`, and alerted here only after
 `ARCHON_CI_ATTENTION_MAX_SECONDS` (a day) with nothing resolving it, naming the failed
 resume when its PR went green but `archon workflow resume` did not take. Watches running
 archon runs too (`check_stalled_tool_calls`): one ntfy per stall episode when a run's
@@ -986,8 +986,8 @@ Ntfys once (`check_cron_heartbeats`, `lib/heartbeat.sh`) when `issue-pickup`,
 expected ticks (see "Throttle and manual nudges"). Ntfys once (`check_doppler_token`)
 when the Doppler token `lib/secrets.sh` uses is missing, readable by others or rejected
 (see "Secrets"). Ntfys once per episode per repo (`check_lachesis_pickup_stalls`) when
-Lachesis pickup on that repo has ended every tick on a refused claim or an issue
-waiting for screening for `LACHESIS_PICKUP_STALL_H` (24) hours and still does (#428, #592).
+Lachesis pickup on that repo has ended every tick on a refused claim or an issue waiting
+for screening for `LACHESIS_PICKUP_STALL_H` (24) hours and still does (#428, #592).
 
 ### `story-sync.sh`
 
@@ -1316,10 +1316,11 @@ themselves. `ntfy_alert`, behind the scripts' `notify`, also queues a failed `hi
 message: an exact repeat is kept once, two events that share a title are both kept.
 `trust_notify_once -q` queues too, for a notice its caller sends only once.
 `pipeline-health-cron.sh` resends the queue every tick (`ntfy_queue_flush`), during a
-run-as drain as well, oldest first until one fails; a late alert starts with "(delayed, first sent …)", and one older than 3
-days is dropped with a log line. Under bats it never runs the system `curl` and has no
-default queue, so a test that forgets its stub cannot spend the allowance. The root
-scripts in `ops/host/` keep their own queue (`ops/host/README.md`)
+run-as drain as well, oldest first until one fails; a late alert starts with "(delayed,
+first sent …)", and one older than 3 days is dropped with a log line. Under bats it
+never runs the system `curl` and has no default queue, so a test that forgets its stub
+cannot spend the allowance. The root scripts in `ops/host/` keep their own queue
+(`ops/host/README.md`)
 
 ### `lib/human-labels.sh`
 
