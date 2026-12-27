@@ -48,7 +48,7 @@ setup() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
-if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[]}'; fi
+if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"%s","statusCheckRollup":[]}' "${GH_PR_BODY:-b}"; fi
 [ "$1 $2" = "issue view" ] && printf '{"labels":[]}'
 if [ "$1 $2" = "api --paginate" ]; then
   [ -n "${GH_COMMENTS_FAIL:-}" ] && exit 1
@@ -264,6 +264,24 @@ at_head() { jq -c --arg s "$1" '.body |= sub("`x`"; "`" + $s + "`")'; } # a repo
     comments 61 "$(report alexsiri7 2026-10-26T01:00:00Z "Verdict: ready" "action: none" | at_head sha-new)"
     tick $H
     readied 61
+}
+
+@test "green draft: a later comment that only mentions the report marker neither releases nor unmarks it" {
+    export GH_PR_LIST="[$(green 61 archon/task-a)]"
+    comments 61 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "action: replan" | at_head sha61)" \
+      "$(jq -nc '{user: {login: "alexsiri7", type: "User"}, updated_at: "2026-10-27T00:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/61#issuecomment-2",
+          body: "Pushed a fix for the latest review report (`<!-- archon-review-report -->`, round 2, verdict: not ready / replan):\n\n- **R1**: fixed."}')"
+    tick 0; tick $((6 * H))
+    run ! readied 61
+    [[ "$(reason review-not-ready 61)" == *"(action: replan)"* ]]
+}
+
+@test "green draft: a stated merge precondition gets hold even when its review is not ready" {
+    export GH_PR_LIST="[$(green 61 archon/task-a)]"
+    comments 61 "$(NEEDS_HUMAN)"
+    GH_PR_BODY="Do not merge until the secret exists." tick 0
+    grep -qx "pr edit 61 --add-label hold" "$STUB_GH_ARGV"
+    run ! readied 61
 }
 
 @test "green draft: unreadable comments hold it for that tick only" {

@@ -279,7 +279,8 @@ EOF
 # review_not_ready_action (pr-maintenance-cron.sh) reads as action: correct.
 # The marker is not its first line: archon-review's comment.upsert takes a
 # comment whose first line is the marker as its own and refuses to publish
-# when there are two (#471); review_not_ready_action matches on containment.
+# when there are two (#471). It must start one of the first three lines:
+# latest_review_report (pr-maintenance-cron.sh) and lib/prior-review.sh look there.
 block_report() {
   # shellcheck disable=SC2016  # literal backticks: markdown
   printf '# Held-PR review (held-pr-review.sh)\n\n<!-- archon-review-report -->\nReviewed commit: `%s`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n\n' "$1"

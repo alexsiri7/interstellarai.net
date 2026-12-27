@@ -83,7 +83,7 @@ pr() { # pr <number> <sha> [mergeState] — an owner's ready archon-branch PR
 
 report() { # report <number> <reviewed sha> <verdict line> <ready/action line> — the PR's one review-report comment
     jq -nc --arg sha "$2" --arg v "$3" --arg a "$4" \
-      '[{user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+      '[{user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
          body: ("<!-- archon-review-report -->\nReviewed commit: `" + $sha + "`\n" + $v + "\n\n# Review report\n\n## 1. Verdict\n\n" + $a + "\n")}]' \
       > "$GH_COMMENTS_DIR/issues-$1-comments.json"
 }
@@ -140,9 +140,9 @@ launches() { grep -c "^workflow run " "$STUB_ARCHON_ARGV" || true; }
 @test "a PR carrying the factory's review report and a newer ops block report from the owner is corrected from the owner's (#471)" {
     export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
     jq -nc '[
-      {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+      {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
        body: "<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: ready\nContract: complete\n\n# Review report\n"},
-      {user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T01:00:00Z", updated_at: "2026-10-26T01:00:00Z",
+      {user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T01:00:00Z", updated_at: "2026-10-26T01:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
        body: "# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n"}
     ]' > "$GH_COMMENTS_DIR/issues-600-comments.json"
     tick

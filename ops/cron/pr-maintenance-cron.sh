@@ -228,7 +228,7 @@ under_live_review() {
 # correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
-Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+Read that report: the newest PR comment with $REVIEW_REPORT_MARKER at the start of one of its first three lines. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
 
@@ -460,34 +460,21 @@ head_unchanged_for() {
 }
 
 # review_not_ready_action <number> [<headRefOid>] — print the action word
-# (correct, replan, ask, ...; unknown when it names none) of the PR's latest
-# review report, the newest trusted comment (by updated_at: the run rewrites one
-# comment each round) carrying $REVIEW_REPORT_MARKER, when that report says not
-# ready. Exit 1, printing nothing, when it does not, there is none, or the
-# comments cannot be read. Given a head, also exit 1 unless the report's
-# "Reviewed commit:" is that head: a report on an earlier head is stale.
+# (correct, replan, ask, ...; unknown when it names none) of the PR's
+# latest_review_report when that report says not ready. Exit 1, printing
+# nothing, when it does not, there is none, or the comments cannot be read.
+# Given a head, also exit 1 unless the report reviewed that head: a report on an
+# earlier head is stale.
 review_not_ready_action() {
-  local rows login type b64 body action reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 1
-  [ -n "$rows" ] || return 1
-  while IFS=$'\t' read -r _ login type b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
-    if [ -n "${2:-}" ]; then
-      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-      [ "$reviewed" = "$2" ] || return 1
-    fi
-    [ "$(report_verdict "$body")" = not-ready ] || return 1
-    action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
-      | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-    echo "${action:-unknown}"
-    return 0
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report reviewed verdict action
+  report=$(latest_review_report "$1") || return 1
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
+  [ "$verdict" = not-ready ] || return 1
+  action=$(printf '%s' "${report##*$'\t'}" | base64 -d | tr -d '*`' \
+    | grep -oiE 'action: *[a-z_]+' | head -1 \
+    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
+  echo "${action:-unknown}"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -507,13 +494,16 @@ report_verdict() {
 }
 
 # latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>\t
-# <updated_at>\t<base64 body>" for the PR's newest trusted review report, chosen
-# as review_not_ready_action chooses it; the verdict is report_verdict's. Exit 1
-# when there is none, 2 when the comments cannot be read.
+# <updated_at>\t<base64 body>" for the PR's latest review report: the newest
+# trusted comment (by updated_at: the run rewrites one comment each round) with
+# $REVIEW_REPORT_MARKER starting one of its first three lines, as in
+# lib/prior-review.sh. A comment that only mentions the marker is no report. The
+# verdict is report_verdict's. Exit 1 when there is none, 2 when the comments
+# cannot be read.
 latest_review_report() {
   local rows updated login type url b64 body reviewed
   rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
+    --jq ".[] | select((.body // \"\") | split(\"\n\")[:3] | any(startswith(\"$REVIEW_REPORT_MARKER\"))) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
     2>/dev/null) || return 2
   while IFS=$'\t' read -r updated login type url b64; do
     [ -n "$b64" ] || continue

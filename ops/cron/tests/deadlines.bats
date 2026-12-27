@@ -332,7 +332,7 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     [ "$(salvages)" -eq 1 ]
     [ "$(field review-not-ready--proj--51 salvaged)" = s1 ]
     grep -q 'PR #51 on alexsiri7/proj is a draft whose archon review left it not ready (draft left not ready by its review (action: needs_human)' "$ARCHON_ARGV"
-    grep -q 'Read its latest review report: the newest PR comment containing <!-- archon-review-report -->' "$ARCHON_ARGV"
+    grep -q 'Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines' "$ARCHON_ARGV"
     grep -q 'fix every finding that report leaves open' "$ARCHON_ARGV"
     grep -q 'only reflects a limit of the factory itself' "$ARCHON_ARGV"
     grep -q 'commit the artifacts (screenshots, logs, reports) to the branch and link them' "$ARCHON_ARGV"
