@@ -523,7 +523,7 @@ everything, one section.
 | `ops-pr-review.sh` | every 30 min (`5,35`), as asiri on `~/.claude` | reviews the PRs marked `ops-merge` |
 | `morning-pass.sh` | 07:30 daily, as asiri on `~/.claude`; alerts kept at 01:30, 13:30, 19:30 | the owner's morning pass |
 | `held-pr-review.sh` | every 30 min (`20,50`), as asiri on `~/.claude` | reviews the PRs labelled `hold` or `needs-owner-review` |
-| `lib/prior-review.sh` | sourced by `pr-review-cron.sh` | what a PR's last review report lets the next review skip or continue from |
+| `lib/prior-review.sh` | sourced by `pr-review-cron.sh`, `pr-maintenance-cron.sh` | which comment is a PR's latest review report, and what it lets the next review skip or continue from |
 | `lib/held-review.sh`, `lib/owner-digest.sh`, `lib/owner-paths.sh`, `lib/access-review.sh` | sourced by `held-pr-review.sh` and others | the held-PR review helpers |
 | `lib/run-as.sh`, `lib/archon-shim/archon` | sourced by the archon-calling scripts | the `ARCHON_RUN_AS` flag (see "Factory user") and the owner-side `archon` that forwards to the factory user |
 
@@ -820,6 +820,9 @@ running or paused `archon-review`/`archon-smart-pr-review` run whose PR GitHub r
 merged, whatever merged it (`lib/merged-reviews.sh`)
 
 ### `lib/prior-review.sh`
+
+`newest_review_report <project> <pr>`: the comment both `pr-review-cron.sh` and
+`pr-maintenance-cron.sh` take as the PR's latest review report.
 
 `prior_review_plan <project> <pr> <head> <base branch> <head branch>`: what the PR's
 newest trusted review report saves `pr-review-cron.sh`, as one of three answers.

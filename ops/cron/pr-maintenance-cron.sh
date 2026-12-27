@@ -49,6 +49,8 @@ archon_failed_runs_snapshot
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/prior-review.sh
+source "$SCRIPT_DIR/lib/prior-review.sh"
 # Parked items get a clock; pipeline-health escalates them (lib/deadlines.sh).
 # shellcheck source=lib/deadlines.sh
 source "$SCRIPT_DIR/lib/deadlines.sh"
@@ -113,7 +115,6 @@ FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
 # is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
 # commit's dates say when it was made, not when it was pushed.
 REVIEW_NOT_READY_SECONDS="${REVIEW_NOT_READY_SECONDS:-21600}"
-REVIEW_REPORT_MARKER='<!-- archon-review-report -->'
 # A dependabot PR whose checks have failed on one head this long gets an
 # upgrade issue (Phase 1c).
 DEPENDABOT_RED_SECONDS=86400
@@ -228,7 +229,7 @@ under_live_review() {
 # correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
-Read that report: the newest PR comment with $REVIEW_REPORT_MARKER at the start of one of its first three lines. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+Read that report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
 }
 
@@ -494,28 +495,18 @@ report_verdict() {
 }
 
 # latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>\t
-# <updated_at>\t<base64 body>" for the PR's latest review report: the newest
-# trusted comment (by updated_at: the run rewrites one comment each round) with
-# $REVIEW_REPORT_MARKER starting one of its first three lines, as in
-# lib/prior-review.sh. A comment that only mentions the marker is no report. The
-# verdict is report_verdict's. Exit 1 when there is none, 2 when the comments
-# cannot be read.
+# <updated_at>\t<base64 body>" for the PR's newest_review_report
+# (lib/prior-review.sh); the verdict is report_verdict's. Exit 1 when there is
+# none, 2 when the comments cannot be read.
 latest_review_report() {
-  local rows updated login type url b64 body reviewed
-  rows=$(gh api --paginate "repos/alexsiri7/$PROJECT/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | split(\"\n\")[:3] | any(startswith(\"$REVIEW_REPORT_MARKER\"))) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 2
-  while IFS=$'\t' read -r updated login type url b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
-    reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-      | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-    # "-" for a report naming no commit: read's tab IFS would drop an empty field.
-    printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
-    return 0
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report updated url b64 body reviewed
+  report=$(newest_review_report "$PROJECT" "$1") || return
+  IFS=$'\t' read -r updated b64 url <<<"$report"
+  body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
+  reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
+    | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+  # "-" for a report naming no commit: read's tab IFS would drop an empty field.
+  printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
 }
 
 # draft_review_blocks <number> <headRefOid> — true, with a log line, when the
