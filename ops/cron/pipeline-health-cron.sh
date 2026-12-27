@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # pipeline-health-cron.sh — runs every 30 minutes from cron.
 # Detects and responds to pipeline-bottleneck states:
+#   0. CI refused (lib/ci-refused.sh, #590): GitHub would not start the jobs over
+#      the account's billing. No check below reads such a run as a failure
+#      → one ntfy for the account per episode, one run re-run every 4h as a
+#      probe, and every refused run re-run once jobs start again
 #   1. Main CI red (newest push-triggered run of each workflow at main HEAD)
 #      → file issue tagged archon:in-progress + fire archon immediately
 #      (dedup by SHA, by a tracked open "Main CI red" issue it filed, and by a 2h per-project cooldown)
@@ -180,6 +184,8 @@ source "$SCRIPT_DIR/lib/trust.sh"
 source "$SCRIPT_DIR/lib/heartbeat.sh"
 # shellcheck source=lib/build-drift.sh
 source "$SCRIPT_DIR/lib/build-drift.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$SCRIPT_DIR/lib/ci-refused.sh"
 # shellcheck source=lib/gh-factory.sh
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 # shellcheck source=lib/lachesis.sh
@@ -264,7 +270,8 @@ mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated" \
          "$STATE_DIR/main-ci" "$STATE_DIR/escalated-main" \
          "$STATE_DIR/staging-health" "$STATE_DIR/scheduled-health" \
          "$STATE_DIR/parked" "$STATE_DIR/main-ci-missing" \
-         "$STATE_DIR/build-drift/pending" "$STATE_DIR/stalled-tool-calls"
+         "$STATE_DIR/build-drift/pending" "$STATE_DIR/stalled-tool-calls" \
+         "$STATE_DIR/ci-refused"
 
 # Max archon-remediation attempts against a single head SHA before we stop
 # re-firing and ntfy the operator that the factory is stuck.
@@ -275,6 +282,10 @@ ESCALATION_RETRY_SECONDS="${ESCALATION_RETRY_SECONDS:-86400}"
 # Floor of every repo's deploy-lag threshold (see deploy_lag_threshold), and
 # so the age below which check_prod_deploy never asks for the threshold.
 DEPLOY_LAG_FLOOR_SECONDS=900
+
+# How often check_ci_refused re-runs one refused run to see whether GitHub
+# starts jobs again.
+CI_REFUSED_PROBE_SECONDS="${CI_REFUSED_PROBE_SECONDS:-14400}"
 
 # How far past its own recorded resume deadline a paused run may drift before
 # check_parked_runs nudges it. 6x the longest `wait:` the sdlc pack declares
@@ -774,6 +785,179 @@ check_checkout() {
 }
 
 # ----------------------------------------------------------------------------
+# Check 0: CI jobs GitHub refused to start over the account's billing (#590).
+#   ci_refused_scan collects this tick's refused runs per project, the checks
+#   below leave them alone, and check_ci_refused acts on them once, for the
+#   account, after every project is scanned.
+#   Only runs that still matter are collected: the newest failed one per head,
+#   workflow and event at main's HEAD or an open PR's, and (from
+#   check_scheduled_workflows) a schedule's newest run.
+# ----------------------------------------------------------------------------
+# "<project>/<run id>" → "<attempt> <created epoch> <updated epoch>"
+declare -A CI_REFUSED_RUNS=()
+# Projects with one of those runs: their work waits for the billing. A run GitHub
+# will not re-run counts for neither, or it would mute the project's stall alerts
+# until its head moves.
+declare -A CI_REFUSED_PROJECTS=()
+
+# ci_refused_add <project> <gh run list row>
+ci_refused_add() {
+  local id facts
+  id=$(jq -r '.databaseId' <<< "$2")
+  [ ! -f "$STATE_DIR/ci-refused/norerun-$1-$id" ] || return 0
+  facts=$(jq -r '"\(.attempt // 1) \(.createdAt | fromdate) \(.updatedAt | fromdate)"' <<< "$2")
+  CI_REFUSED_PROJECTS[$1]=1
+  CI_REFUSED_RUNS["$1/$id"]="$facts"
+}
+
+ci_refused_scan() {
+  local project="$1" repo="alexsiri7/$1" runs prs main run
+  if ! runs=$(gh run list --repo "$repo" --status failure --limit 100 \
+      --json databaseId,headSha,event,workflowName,attempt,createdAt,updatedAt 2>/dev/null); then
+    log "$project: could not list failed runs — not looking for refused CI this tick"
+    return 0
+  fi
+  [ -n "$runs" ] && [ "$runs" != "[]" ] || return 0
+  if ! prs=$(gh pr list --repo "$repo" --state open --limit 100 --json headRefOid 2>/dev/null) \
+     || ! main=$(gh api "repos/$repo/commits/main" --jq '.sha' 2>/dev/null); then
+    log "$project: could not read the open PR and main heads — not looking for refused CI this tick"
+    return 0
+  fi
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    ci_run_blocked "$repo" "$(jq -r '.databaseId' <<< "$run")" || continue
+    ci_refused_add "$project" "$run"
+  done < <(jq -c --argjson prs "${prs:-[]}" --arg main "$main" '
+      ([$prs[].headRefOid] + [$main]) as $heads
+      | [.[] | select(.headSha | IN($heads[]))]
+      | group_by([.headSha, .workflowName, .event]) | map(max_by(.databaseId)) | .[]' <<< "$runs" 2>/dev/null)
+}
+
+# main_ci_refused <project> <sha>: ci_run_refused's codes for the push runs at
+# that commit, a re-run still in flight included.
+main_ci_refused() {
+  local repo="alexsiri7/$1" runs id rc verdict=1
+  runs=$(gh run list --repo "$repo" --branch main --event push --commit "$2" --limit 20 \
+    --json databaseId,conclusion 2>/dev/null) || return 2
+  for id in $(jq -r '.[] | select((.conclusion // "") | IN("", "failure")) | .databaseId' <<< "$runs" 2>/dev/null); do
+    rc=0
+    ci_run_refused "$repo" "$id" || rc=$?
+    [ "$rc" != 0 ] || return 0
+    [ "$rc" = 1 ] || verdict=2
+  done
+  return "$verdict"
+}
+
+# ci_refused_judge_probe: settle a pending probe. A job of it that got a runner
+# since the probe was sent proves that jobs start again.
+ci_refused_judge_probe() {
+  local dir="$STATE_DIR/ci-refused" project run_id sent state jobs verdict=waiting now
+  now=$(date +%s)
+  { read -r project run_id sent state < "$dir/probe"; } 2>/dev/null || return 0
+  [ "$state" = pending ] || return 0
+  if jobs=$(_ci_jobs "alexsiri7/$project" "$run_id" latest); then
+    verdict=$(jq -r --argjson sent "$sent" '
+      if any(.[]; (.runner_id // 0) > 0 and ((.started_at // "1970-01-01T00:00:00Z") | fromdate) >= $sent) then "started"
+      elif length > 0 and all(.[]; .status == "completed") then "refused"
+      else "waiting" end' <<< "$jobs" 2>/dev/null) || verdict=waiting
+  fi
+  if [ "$verdict" = started ]; then
+    log "CI refused: $project run $run_id got a runner — GitHub starts jobs again"
+    echo "$now" > "$dir/started"
+    rm -f "$dir/alerted" "$dir/probe"
+  elif [ "$verdict" = refused ] || [ $((now - sent)) -gt "$BUILD_DRIFT_PENDING_MAX_SECONDS" ]; then
+    log "CI refused: the re-run of $project run $run_id did not start"
+    echo "$project $run_id $sent done" > "$dir/probe"
+  fi
+}
+
+# ci_refused_probe <project>/<run id>...: once per CI_REFUSED_PROBE_SECONDS,
+# re-run the one with the fewest attempts. GitHub allows 50 re-runs of a run,
+# so one near that is kept for the recovery.
+ci_refused_probe() {
+  local dir="$STATE_DIR/ci-refused" now sent=0 state="" key attempt created best="" best_attempt=45 rc=0
+  now=$(date +%s)
+  { read -r _ _ sent state < "$dir/probe"; } 2>/dev/null || true
+  [ "$state" != pending ] && [ $((now - sent)) -ge "$CI_REFUSED_PROBE_SECONDS" ] || return 0
+  for key in "$@"; do
+    read -r attempt created _ <<< "${CI_REFUSED_RUNS[$key]}"
+    [ "$attempt" -lt "$best_attempt" ] || continue
+    [ $((now - created)) -lt "$BUILD_DRIFT_RERUN_MAX_AGE_SECONDS" ] || continue
+    [ ! -f "$dir/noprobe-${key%/*}-${key#*/}" ] || continue
+    best="$key" best_attempt="$attempt"
+  done
+  if [ -z "$best" ]; then
+    log "CI refused: no refused run can be re-run as a probe"
+    return 0
+  fi
+  build_drift_rerun "${best%/*}" "${best#*/}" --failed || rc=$?
+  case "$rc" in
+    0) echo "${best%/*} ${best#*/} $now pending" > "$dir/probe"
+       log "CI refused: re-ran ${best%/*} run ${best#*/} to see whether jobs start again" ;;
+    2) touch "$dir/noprobe-${best%/*}-${best#*/}" ;;
+  esac
+}
+
+# ci_refused_recover <project>/<run id>...: re-run each run refused before the
+# last recovery. One GitHub will never re-run is reported to the owner once.
+ci_refused_recover() {
+  local dir="$STATE_DIR/ci-refused" key rc
+  local -a lost=()
+  for key in "$@"; do
+    rc=0
+    build_drift_rerun "${key%/*}" "${key#*/}" --failed || rc=$?
+    case "$rc" in
+      0) log "CI refused: ${key%/*} run ${key#*/} re-run, jobs start again" ;;
+      2) lost+=("$key") ;;
+    esac
+  done
+  [ "${#lost[@]}" -gt 0 ] || return 0
+  if notify_checked "CI runs that need a new commit" \
+    "GitHub refused to start these over billing and will not re-run them. Push a new commit to get CI:
+$(for key in "${lost[@]}"; do echo "https://github.com/alexsiri7/${key%/*}/actions/runs/${key#*/}"; done)" \
+    default warning; then
+    for key in "${lost[@]}"; do touch "$dir/norerun-${key%/*}-${key#*/}"; done
+  else
+    log "CI refused: ntfy about runs that cannot be re-run failed — retrying next tick"
+  fi
+}
+
+# State in $STATE_DIR/ci-refused/: alerted (touched each tick a refusal is
+# seen), probe ("<project> <run id> <epoch> pending|done"), started (epoch of
+# the last recovery), noprobe-/norerun-<project>-<run id> (GitHub will not
+# re-run it).
+check_ci_refused() {
+  local dir="$STATE_DIR/ci-refused" started=0 key updated repos
+  local -a fresh=() leftover=()
+  ci_refused_judge_probe
+  { read -r started < "$dir/started"; } 2>/dev/null || true
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    updated="${CI_REFUSED_RUNS[$key]##* }"
+    if [ "$updated" -lt "$started" ]; then leftover+=("$key"); else fresh+=("$key"); fi
+  done < <(printf '%s\n' "${!CI_REFUSED_RUNS[@]}" | sort)
+
+  if [ "${#fresh[@]}" -gt 0 ]; then
+    repos=$(printf '%s\n' "${fresh[@]%/*}" | sort -u | paste -sd, | sed 's/,/, /g')
+    log "CI refused over billing: ${#fresh[@]} run(s) in $repos"
+    if [ -f "$dir/alerted" ]; then
+      touch "$dir/alerted"
+    elif notify_checked "GitHub Actions blocked: billing" \
+      "GitHub is refusing to start Actions jobs: recent payments failed or the spending limit was reached. Affected: $repos. Other private repositories are probably affected too. Fix it in GitHub Settings > Billing & plans. The factory re-runs the refused jobs once they start again." \
+      high warning; then
+      touch "$dir/alerted"
+    else
+      log "CI refused: ntfy not delivered — retrying next tick"
+    fi
+    ci_refused_probe "${fresh[@]}"
+  elif [ -n "$(find "$dir/alerted" -mmin +1440 2>/dev/null)" ]; then
+    rm -f "$dir/alerted" "$dir/probe"
+  fi
+  if [ "${#leftover[@]}" -gt 0 ]; then ci_refused_recover "${leftover[@]}"; fi
+  find "$dir" -maxdepth 1 -type f \( -name 'norerun-*' -o -name 'noprobe-*' \) -mtime +40 -delete 2>/dev/null || true
+}
+
+# ----------------------------------------------------------------------------
 # Check 1: Main CI red — file issue + fire archon immediately, dedup by SHA.
 # ----------------------------------------------------------------------------
 check_main_ci() {
@@ -808,8 +992,29 @@ check_main_ci() {
   [ "$(echo "$at_head" | jq 'length')" -gt 0 ] || return 0
 
   local marker="$STATE_DIR/main-ci/$project"
-  local failed run_id wf_name
-  failed=$(echo "$at_head" | jq -r '[.[] | select(.conclusion == "failure")] | .[0] // empty')
+  local failed failed_runs run_id wf_name rc
+  local -a refused=() unreadable=()
+  for run_id in $(echo "$at_head" | jq -r '.[] | select(.conclusion == "failure") | .databaseId'); do
+    rc=0
+    ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
+    case "$rc" in
+      0) refused+=("$run_id") ;;
+      2) unreadable+=("$run_id") ;;
+    esac
+  done
+  failed_runs=$(echo "$at_head" | jq -c \
+    '[.[] | select(.conclusion == "failure" and (.databaseId | tostring | IN($ARGS.positional[]) | not))]' \
+    --args "${refused[@]}" "${unreadable[@]}")
+  failed=$(echo "$failed_runs" | jq -r '.[0] // empty')
+  if [ -z "$failed" ] && [ "${#unreadable[@]}" -gt 0 ]; then
+    log "$project: could not read why run ${unreadable[*]} failed at ${sha:0:10} — retrying next tick"
+    return
+  fi
+  if [ -z "$failed" ] && [ "${#refused[@]}" -gt 0 ]; then
+    log "$project: main CI at ${sha:0:10} was refused over billing, not red"
+    rm -f "$marker" "$STATE_DIR/escalated-main/$project-$sha"*
+    return
+  fi
   if [ -z "$failed" ]; then
     # Clear markers only when every push workflow at this SHA went green. A run
     # still in flight, or cancelled, is neither red nor a recovery.
@@ -917,7 +1122,7 @@ https://github.com/alexsiri7/$project/issues/$tracked_num" \
   # group_by sorts by workflow name, so $wf_name/$run_id are the alphabetically
   # first failing workflow. Title-based dedup means the others never get an
   # issue of their own, so name them all here.
-  failed_workflows=$(echo "$at_head" | jq -r '[.[] | select(.conclusion == "failure") | .workflowName] | join(", ")')
+  failed_workflows=$(echo "$failed_runs" | jq -r 'map(.workflowName) | join(", ")')
   # A run check_build_drift re-ran at an unchanged HEAD: say so, or the factory
   # goes looking for the commit that broke it.
   local drift_note=""
@@ -1149,13 +1354,13 @@ check_scheduled_workflows() {
   local project="$1"
   local runs latest
   runs=$(gh run list --repo "alexsiri7/$project" --branch main --event schedule --limit 30 \
-    --json conclusion,status,workflowName,url 2>/dev/null || echo "")
+    --json conclusion,status,workflowName,url,databaseId,attempt,createdAt,updatedAt 2>/dev/null || echo "")
   [ -n "$runs" ] || return
   latest=$(echo "$runs" | jq -c \
     '[.[] | select(.status == "completed")] | group_by(.workflowName) | map(.[0]) | .[]' 2>/dev/null)
   [ -n "$latest" ] || return
 
-  local run name conclusion url safe marker
+  local run run_id name conclusion url safe marker rc
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     name=$(echo "$run" | jq -r '.workflowName')
@@ -1164,6 +1369,17 @@ check_scheduled_workflows() {
     safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')
     marker="$STATE_DIR/scheduled-health/$project-$safe"
     if [ "$conclusion" = "failure" ]; then
+      run_id=$(echo "$run" | jq -r '.databaseId')
+      if ci_run_blocked "alexsiri7/$project" "$run_id"; then ci_refused_add "$project" "$run"; fi
+      rc=0
+      ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
+      if [ "$rc" = 0 ]; then
+        log "$project: scheduled workflow '$name' was refused over billing, not red ($url)"
+        continue
+      elif [ "$rc" = 2 ]; then
+        log "$project: could not read why scheduled workflow '$name' failed — retrying next tick"
+        continue
+      fi
       if [ -f "$marker" ]; then
         log "$project: scheduled workflow '$name' still red — already notified, skipping"
         continue
@@ -1493,7 +1709,16 @@ check_prod_deploy() {
   fi
 
   # --- Case 1: deploy FAILED ---
+  local refused_rc
   if [ "$deploy_state" = "failure" ] || [ "$deploy_state" = "error" ]; then
+    if [[ "$deploy_url" =~ /actions/runs/([0-9]+) ]]; then
+      refused_rc=0
+      ci_run_refused "alexsiri7/$project" "${BASH_REMATCH[1]}" || refused_rc=$?
+      if [ "$refused_rc" != 1 ]; then
+        log "$project: prod deploy at ${deploy_sha:0:10} was refused over billing, or its jobs could not be read — not a failed deploy"
+        return
+      fi
+    fi
     local marker="$STATE_DIR/prod-deploy-failed-$project-${deploy_sha:0:12}"
     if [ -f "$marker" ]; then
       log "$project: prod deploy still failed at ${deploy_sha:0:10} — already filed, skipping"
@@ -1613,6 +1838,13 @@ EOF
       threshold=$(deploy_lag_threshold "$project" "$latest_wf_id")
       if [ "$age" -le "$threshold" ]; then
         log "$project: main ${head_sha:0:10} undeployed for ${age}s, within its ${threshold}s lag threshold — waiting"
+        return
+      fi
+
+      refused_rc=0
+      main_ci_refused "$project" "$head_sha" || refused_rc=$?
+      if [ "$refused_rc" != 1 ]; then
+        log "$project: main ${head_sha:0:10} undeployed, but its CI was refused over billing or could not be read — not a lagging deploy"
         return
       fi
 
@@ -2410,9 +2642,15 @@ check_progress() {
   # times with nothing to find (#261). needs-author is read by label because
   # check_deadlines writes its marks after this check.
   local ignore="needs-author $STALL_IGNORE_LABELS"
+  # A project whose CI GitHub refuses to start cannot progress either, and the
+  # owner has that alert (check_ci_refused).
   local items="" item unlisted=""
   for project in "${REPOS[@]}"; do
     local issues prs found
+    if [ -n "${CI_REFUSED_PROJECTS[$project]:-}" ]; then
+      log "$project: CI refused over billing — its work is not counted as stalled"
+      continue
+    fi
     # A failed listing is not an empty one: judging the tick without it would
     # call a real stall idle.
     if ! issues=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
@@ -2541,7 +2779,7 @@ check_deadlines() {
     else
       log "$project: could not list needs-author issues"
     fi
-    stall_check "$project"
+    [ -n "${CI_REFUSED_PROJECTS[$project]:-}" ] || stall_check "$project"
   done
   deadline_escalate
 }
@@ -2549,7 +2787,7 @@ check_deadlines() {
 # ----------------------------------------------------------------------------
 # Check 5: Retry CI on open archon PRs with failed checks.
 #   Ported from archon/scripts/poll-health.sh (check 1). For each open PR on
-#   an `archon/` branch whose statusCheckRollup contains a FAILURE, fire
+#   an `archon/` branch with a check whose newest run is a FAILURE, fire
 #   archon-assist to diagnose + push a fix. Dedup by PR number; cleared when
 #   the PR is no longer in the failed-CI list (merged, closed, or recovered).
 # ----------------------------------------------------------------------------
@@ -2558,23 +2796,40 @@ check_pr_ci_retry() {
   local repo_dir="$BASE_DIR/$project"
   [ -d "$repo_dir/.git" ] || return
 
-  # Collect current set of archon PRs with FAILURE in rollup.
+  # Collect current set of archon PRs with a check whose newest run is a FAILURE.
   # Includes headRefOid so we can scope attempts to the PR's current head SHA.
-  local failed_prs
-  failed_prs=$(gh pr list --repo "alexsiri7/$project" --state open \
+  local failed_list failed_prs
+  failed_list=$(gh pr list --repo "alexsiri7/$project" --state open \
     --json number,title,headRefName,headRefOid,statusCheckRollup,author,isCrossRepository,labels 2>/dev/null \
     | trust_filter_prs "$project" full \
-    | jq -r --arg held "$TRUST_HELD_LABEL" '.[] | select(.headRefName | startswith("archon/"))
+    | jq -c --arg held "$TRUST_HELD_LABEL" "$_NEWEST_CHECK_RUNS_JQ"'.[] | select(.headRefName | startswith("archon/"))
         | select((.labels // []) | map(.name) | (index("hold") or index($held)) | not)
-        | select(.statusCheckRollup | length > 0)
-        | select(.statusCheckRollup | map(select((.name // .context) | IN("unsafe-change", "safe-change") | not) | .conclusion // "PENDING") | any(. == "FAILURE"))
-        | [(.number|tostring), .headRefOid, .headRefName,
-           ([.statusCheckRollup[]
-             | select(.conclusion == "FAILURE" and (.workflowName // "") != "" and (.completedAt // "") != "")
-             | select((.name // .context) | IN("unsafe-change", "safe-change") | not)
-             | "\(.workflowName)=\(.completedAt)"] | unique | join(";") | if . == "" then "-" else . end),
-           .title] | @tsv' \
+        | select(any(newest_check_runs[] | select(scope_check | not); .conclusion == "FAILURE"))' \
     2>/dev/null || echo "")
+
+  # A PR red only because GitHub refused its jobs leaves the list, so the
+  # clean-up below also gives back the attempts the refusal cost it. One that
+  # could not be read keeps its markers and waits.
+  local pr_json pr_number rc red_list="" unread=" "
+  while IFS= read -r pr_json; do
+    [ -n "$pr_json" ] || continue
+    pr_number=$(jq -r '.number' <<< "$pr_json")
+    rc=0
+    ci_view_refused "alexsiri7/$project" "$pr_json" || rc=$?
+    if [ "$rc" = 0 ]; then
+      log "$project: PR #$pr_number CI was refused over billing, not red — no attempt spent"
+      continue
+    fi
+    [ "$rc" = 1 ] || unread+="$pr_number "
+    red_list+="$pr_json"$'\n'
+  done <<< "$failed_list"
+
+  failed_prs=$(jq -r "$_NEWEST_CHECK_RUNS_JQ"'[(.number|tostring), .headRefOid, .headRefName,
+           ([newest_check_runs[]
+             | select(.conclusion == "FAILURE" and (.workflowName // "") != "" and (.completedAt // "") != "")
+             | select(scope_check | not)
+             | "\(.workflowName)=\(.completedAt)"] | unique | join(";") | if . == "" then "-" else . end),
+           .title] | @tsv' <<< "$red_list" 2>/dev/null || echo "")
 
   # Clear markers for PRs no longer failing (merged, closed, or recovered).
   local current_nums=""
@@ -2611,6 +2866,10 @@ check_pr_ci_retry() {
   while IFS=$'\t' read -r pr_num pr_sha pr_head pr_fails pr_title; do
     [ -n "$pr_num" ] || continue
     [ -n "$pr_sha" ] || continue
+    if [[ "$unread" == *" $pr_num "* ]]; then
+      log "$project: PR #$pr_num CI red at ${pr_sha:0:10}, but could not read why — retrying next tick"
+      continue
+    fi
 
     # The failure may not be the PR's: a new advisory, a tool release or a
     # runner change breaks every PR while main still shows its last green run
@@ -2746,6 +3005,22 @@ check_stuck_prs() {
   while IFS=$'\t' read -r pr_num pr_sha merge_state pr_title; do
     [ -n "$pr_num" ] || continue
     [ -n "$pr_sha" ] || continue
+
+    # BEHIND and DIRTY need a rebase whatever CI says.
+    local rc
+    case "$merge_state" in
+      UNSTABLE|UNKNOWN)
+        rc=0
+        ci_pr_refused "$project" "$pr_num" || rc=$?
+        if [ "$rc" = 0 ]; then
+          log "$project: PR #$pr_num is $merge_state because its CI was refused over billing — no attempt spent"
+          rm -f "$STATE_DIR/stuck-pr/$project-pr$pr_num" "$STATE_DIR/escalated/stuck-$project-pr$pr_num-"*
+          continue
+        elif [ "$rc" = 2 ]; then
+          log "$project: PR #$pr_num stuck ($merge_state), but could not read its checks — retrying next tick"
+          continue
+        fi ;;
+    esac
 
     # Before sha_attempt_decide, so a PR held back here spends no attempt.
     local pr_who
@@ -4012,6 +4287,7 @@ fi
 log "=== pipeline health check ==="
 for project in "${REPOS[@]}"; do
   check_checkout "$project"
+  ci_refused_scan "$project"
   check_main_ci "$project"
   check_main_push_ci "$project"
   check_build_drift "$project"
@@ -4027,6 +4303,7 @@ for project in "${REPOS[@]}"; do
   sweep_stale_labels "$project"
   release_lag_check "$project"
 done
+check_ci_refused
 reconcile_zombies
 check_parked_runs
 check_stalled_tool_calls

@@ -37,6 +37,8 @@ printf 'gh %s\n' "$*" >> "$T/argv"
 repo="" prev=""
 for a in "$@"; do [ "$prev" = --repo ] && repo="${a#*/}"; prev="$a"; done
 case "$1 $2" in
+  "api "*/actions/runs/*/jobs*) printf '%s' "${GH_JOBS:-}" ;;
+  "api "*/check-runs/*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
   "pr list") cat "$GH/list-$repo.json" 2>/dev/null || echo '[]' ;;
   "pr view") cat "$GH/view-$3.json" ;;
   "pr diff")
@@ -483,6 +485,21 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [[ "$output" == *"PR #43: skipped: it is DIRTY"* ]]
     [[ "$output" == *"PR #44: skipped: a check other than unsafe-change failed"* ]]
     [[ "$output" == *"5 held, 0 approved, 0 blocked, 0 for the owner, 3 returned to the factory, 2 skipped"* ]]
+}
+
+@test "a check GitHub refused over billing, or whose failure cannot be read, keeps the PR held until it runs" {
+    held catscape 41 "$SHA1" needs-owner-review
+    view_set 41 '.statusCheckRollup += [{name: "lint", conclusion: "FAILURE", detailsUrl: "https://github.com/alexsiri7/catscape/actions/runs/10/job/101"}]'
+    review catscape
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    review catscape
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+    [ "$(calls claude)" -eq 0 ]
+
+    GH_JOBS="${GH_JOBS/\"runner_id\":0/\"runner_id\":7}"
+    review catscape
+    [ "$(calls 'gh pr edit')" -eq 1 ]
 }
 
 @test "a held draft is never reviewed, approved or merged" {

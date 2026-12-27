@@ -58,6 +58,12 @@ if [ "$1 $2" = "issue create" ]; then
 fi
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
 [ "$1 $2" = "pr list" ] && printf '%s' "$GH_PR_LIST"
+if [ -n "${GH_JOBS:-}" ]; then
+  case "$1 $2" in
+    "api "*/actions/runs/*/jobs*) printf '%s' "$GH_JOBS" ;;
+    "api "*/check-runs/*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
+  esac
+fi
 if [ "$1 $2" = "pr view" ]; then
   [ -n "$GH_PR_VIEW_FAIL" ] && { echo "HTTP 502" >&2; exit 1; }
   printf '%s' "$GH_PR_VIEW"
@@ -335,4 +341,20 @@ check_readers() { # sources pr_checks_green and failing_check_names alone
         $(run_of Nightly test 2026-12-10T12:09:27Z SUCCESS)]}"
     run pr_checks_green 1
     [ "$status" -eq 1 ]
+}
+
+@test "a bump whose checks GitHub refused over billing is not red, however long" {
+    export GH_PR_LIST="[$(bump 1684 dependabot/npm_and_yarn/react-dom-19.3.1)]"
+    export GH_PR_VIEW='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/10/job/101"}]}'
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    tick 0
+    tick $((48 * H))
+    [ "$(filed)" -eq 0 ]
+
+    # The 24h start once CI really ran.
+    GH_JOBS="${GH_JOBS/\"runner_id\":0/\"runner_id\":7}"
+    tick $((49 * H))
+    [ "$(filed)" -eq 0 ]
+    tick $((73 * H))
+    [ "$(filed)" -eq 1 ]
 }

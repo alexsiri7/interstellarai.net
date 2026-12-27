@@ -63,6 +63,8 @@ source "$SCRIPT_DIR/lib/run-as.sh"
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 # shellcheck source=lib/check-runs.sh
 source "$SCRIPT_DIR/lib/check-runs.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$SCRIPT_DIR/lib/ci-refused.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/screen.sh
@@ -163,10 +165,12 @@ held_review_owner_hits() {
 
 # unreviewable — why the PR the main loop is on cannot be reviewed at this
 # head for as long as it stays held, or nothing when it can. Fails while it
-# may still become reviewable on its own (checks running, state not computed).
+# may still become reviewable on its own (checks running, refused over billing
+# or failed for a reason that cannot be read, state not computed).
 # GitHub reports a PR whose unsafe-change check failed as UNSTABLE, or BLOCKED
 # when that check is required, never CLEAN.
 unreviewable() {
+  local rc=0
   case "$(field '.mergeStateStatus')" in
     CLEAN|UNSTABLE|BLOCKED) ;;
     BEHIND|DIRTY) echo "it is $(field '.mergeStateStatus'), and the factory does not update a held PR"; return 0 ;;
@@ -174,7 +178,10 @@ unreviewable() {
   esac
   case "$(checks_but_scope "$VIEW")" in
     green) ;;
-    failed) echo "a check other than unsafe-change failed" ;;
+    failed)
+      ci_view_refused "$REPO" "$VIEW" || rc=$?
+      [ "$rc" = 1 ] || return 1
+      echo "a check other than unsafe-change failed" ;;
     none) echo "it has no checks other than unsafe-change" ;;
     *) return 1 ;;
   esac

@@ -52,6 +52,12 @@ fi
 if [ "$1 $2" = "issue view" ]; then
   { cat "$GH_COMMENTS_DIR/issue-labels-$3" 2>/dev/null || echo '[]'; } | jq -c '{labels: map({name: .})}'
 fi
+if [ -n "${GH_JOBS:-}" ]; then
+  case "$1 $2" in
+    "api "*/actions/runs/*/jobs*) printf '%s' "$GH_JOBS"; exit 0 ;;
+    "api "*/check-runs/*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]'; exit 0 ;;
+  esac
+fi
 # The unsafe-change policy file on the base branch: present when GH_POLICY is set.
 case "$1 $2" in "api repos/"*"/contents/"*) [ -n "${GH_POLICY:-}" ] && echo ".github/unsafe-change.yml" || exit 1 ;; esac
 # repos/<owner>/<repo>/issues/<n>/events: a linked issue's events (fixture: JSON).
@@ -405,7 +411,8 @@ load_trust() {
     SCRIPT_FILE="$CRON_DIR/pipeline-health-cron.sh"
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
-    health_launch_gate() { :; }; build_drift_request() { :; }
+    health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -432,7 +439,8 @@ load_trust() {
     SCRIPT_FILE="$CRON_DIR/pipeline-health-cron.sh"
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
-    health_launch_gate() { :; }; build_drift_request() { :; }
+    health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -496,6 +504,54 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
     ! gh_called '^pr merge'
     gh_called '^pr edit 700 --add-label needs-owner-review'
     [ "$(ntfys)" -eq 0 ]
+}
+
+@test "scope: an unsafe-change check that was skipped or neutral is no pass" {
+    local state
+    echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    for state in SKIPPED NEUTRAL; do
+        scoped_pr "$state"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        [[ "$output" == *"PR #700 — not merging: unsafe-change check failed"* ]]
+        ! gh_called '^pr merge' || false
+    done
+}
+
+@test "scope: an unsafe-change check GitHub refused over billing neither merges nor labels the PR" {
+    scoped_pr FAILURE
+    echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[0].detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/10/job/101"' <<<"$GH_PR_VIEW")
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"PR #700 — waiting for the unsafe-change check before merging"* ]]
+    ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+}
+
+@test "scope: only the newest unsafe-change run may be waited on over a refusal, or merged on" {
+    echo '["new-scraper","archon:auto-approved"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    runs() { # runs <conclusion of the 09:31 run> <conclusion of the 10:31 one>
+        scoped_pr FAILURE
+        GH_PR_VIEW=$(jq -c --arg a "$1" --arg b "$2" '.statusCheckRollup[0] as $c
+            | .statusCheckRollup = [($c | .conclusion = $a | .detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/10/job/101"),
+                ($c | .conclusion = $b | .startedAt = "2026-12-01T10:31:00Z" | .detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/11/job/111")]' <<<"$GH_PR_VIEW")
+    }
+    runs SUCCESS FAILURE
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+
+    # An older failure nobody can explain is waited on: no merge, no label.
+    runs FAILURE SUCCESS
+    GH_JOBS=unreadable run "$CRON_DIR/pr-maintenance-cron.sh"
+    ! gh_called '^pr merge' || false
+    ! gh_called '^pr edit' || false
+
+    runs FAILURE SUCCESS
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    gh_called '^pr merge 700 '
+    ! gh_called '^pr edit' || false
 }
 
 # held-pr-review.sh's record (lib/held-review.sh) on PR 700, whose head is $SHA700.
@@ -975,7 +1031,8 @@ STUB
     SCRIPT_FILE="$CRON_DIR/pipeline-health-cron.sh"
     # shellcheck disable=SC1090
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
-    health_launch_gate() { :; }; build_drift_request() { :; }
+    health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
+    source "$CRON_DIR/lib/check-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3

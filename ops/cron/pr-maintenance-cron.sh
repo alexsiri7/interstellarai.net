@@ -39,6 +39,8 @@ quota_may_launch "pr-maintenance" || QUOTA_HELD=1
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/check-runs.sh
 source "$SCRIPT_DIR/lib/check-runs.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$SCRIPT_DIR/lib/ci-refused.sh"
 # shellcheck source=lib/superseded.sh
 source "$SCRIPT_DIR/lib/superseded.sh"
 # shellcheck source=lib/archon-active-runs.sh
@@ -230,6 +232,22 @@ correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
 Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
+}
+
+# ci_refusal_holds <number> <marker suffix> — true (with a log line) when the
+# PR's checks failed only because GitHub refused to start them over billing
+# (lib/ci-refused.sh, #590), or when why they failed cannot be read: neither is
+# a red build to act on this tick. A refusal also drops the PR's marker of that
+# suffix, so what it dates or dedups starts over once CI has really run.
+ci_refusal_holds() {
+  local rc=0
+  ci_pr_refused "$PROJECT" "$1" || rc=$?
+  case "$rc" in
+    0) rm -f "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.$2"
+       log "$PROJECT: PR #$1's CI was refused over billing, not red — leaving it until its jobs start" ;;
+    1) return 1 ;;
+    *) log "$PROJECT: PR #$1 — could not read why its checks failed, retrying next tick" ;;
+  esac
 }
 
 # rebase_requested_for <number> <headRefOid> — true (with a log line) when
@@ -702,23 +720,37 @@ pr_screened_issues() {
 # wait or hold <why>. ok: the PR has no screened-only source issue
 # (pr_screened_issues), or its unsafe-change check passed after the labels it
 # reads last changed (unsafe_change_fresh). wait: the check is still
-# running, or a stale pass was just re-run. hold: the check failed, or the repo
+# running, was refused over billing (or why it failed cannot be read), or a
+# stale pass was just re-run. hold: the check failed, or the repo
 # has no unsafe-change policy, or the source issues or anything here could not
 # be established. Every step fails closed: this decision is what keeps a PR
 # built from a screened public issue from merging something on the denylist.
 pr_scope_decision() {
-  local pr="$1" view="$2" screened state factory=0
+  local pr="$1" view="$2" screened checks entry rc kept="" state factory=0
   screened=$(pr_screened_issues "$@")
   case "$screened" in ok|"hold "*) echo "$screened"; return ;; esac
   screened="${screened#ok}"
-  # Every rollup entry of that name must pass: another workflow can publish a
-  # job called unsafe-change too.
-  if ! state=$(printf '%s' "$view" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '
-        [.statusCheckRollup[]? | select((.name // .context) == $c) | ((.conclusion // .state // "") | ascii_upcase)]
-        | if length == 0 then "MISSING"
-          elif all(. == "SUCCESS") then "SUCCESS"
-          elif any(IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE","SKIPPED","NEUTRAL")) then "FAILURE"
-          else "PENDING" end' 2>/dev/null); then
+  if ! checks=$(printf '%s' "$view" | jq -ce --arg c "$UNSAFE_CHANGE_CHECK" \
+        '{statusCheckRollup: [.statusCheckRollup[]? | select((.name // .context) == $c)]}' 2>/dev/null); then
+    echo "hold could not parse the checks of PR #$pr"; return
+  fi
+  rc=0
+  ci_view_refused "alexsiri7/$PROJECT" "$checks" || rc=$?
+  [ "$rc" = 1 ] || { echo wait; return; }
+  # The newest run says something, so an older one that was refused says nothing.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    rc=0
+    ci_view_refused "alexsiri7/$PROJECT" "{\"statusCheckRollup\":[$entry]}" || rc=$?
+    case "$rc" in 0) ;; 1) kept+="$entry"$'\n' ;; *) echo wait; return ;; esac
+  done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
+  # Every other rollup entry of that name must pass: another workflow can publish
+  # a job called unsafe-change too.
+  if ! state=$(printf '%s' "$kept" | jq -ser "$_NEWEST_CHECK_RUNS_JQ"'
+        if length == 0 then "MISSING"
+        elif all(outcome == "SUCCESS") then "SUCCESS"
+        elif any(failed_outcome or (outcome | IN("SKIPPED", "NEUTRAL"))) then "FAILURE"
+        else "PENDING" end' 2>/dev/null); then
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in
@@ -1130,6 +1162,7 @@ for PROJECT in "${PROJECTS[@]}"; do
         log "$PROJECT: PR #$PR — not retrying failed run $RUN: ${WHY#*: }"
         case "$WHY" in
           parked:*)
+            ci_refusal_holds "$PR" failed-run-seen && continue
             PARKED_FOR=$(head_unchanged_for "$PR" "$SHA" failed-run-seen)
             if [ "$REPORT_RC" != 2 ] && [ "$READY_AT_HEAD" = 0 ] && [ "$PARKED_FOR" -ge "$FAILED_RUN_CLOSE_SECONDS" ] \
                && close_failed_run_pr "$PR" "$RUN" "${WHY#parked: }" "$SHA" "$BODY" "$REPORT_URL"; then
@@ -1375,6 +1408,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       rm -f "$MAINTENANCE_STATE_DIR/${PROJECT}-${PR}.red-seen"
       continue
     fi
+    ci_refusal_holds "$PR" red-seen && continue
     RED_FOR=$(head_unchanged_for "$PR" "$SHA" red-seen)
     [ "$RED_FOR" -ge "$DEPENDABOT_RED_SECONDS" ] || continue
     if ! FIELDS=$(dependabot_branch_fields "$HEAD"); then
@@ -1441,6 +1475,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     if [ "$CORRECT" = 1 ]; then
       correction_launched_for "$PR" "$SHA" && continue
     else
+      # BEHIND and DIRTY need a rebase whatever CI says.
+      case "$STATE" in UNSTABLE|UNKNOWN) ci_refusal_holds "$PR" launched && continue ;; esac
       maintenance_launched_for "$PR" "$SHA" "$STATE" && continue
     fi
     under_live_review "$PR" "$SHA" && continue
