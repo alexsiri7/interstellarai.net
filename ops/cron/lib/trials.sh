@@ -7,6 +7,7 @@
 #   trial_settle <project> <issue>                    # settle-ship-outcome, issue-pickup
 #   trials_settle_project <project>                   # issue-pickup, every tick
 #   trial_branch <project> <branch>                   # is this PR such a run's?
+#   trial_left_draft <project> <branch>               # did its review pass it, as a draft?
 #   trial_fix_run <project> <branch> <pr> <need>      # the run that has it fixed
 #   trial_fix_started <project> <branch>              # that run is being launched
 #   trial_failed_before <project> <issue>             # never offer it to a trial again
@@ -33,8 +34,8 @@
 #
 # One file per open trial, TRIAL_DIR/<project>--<issue>, of key=value lines: at
 # (epoch), branch, model, and later fixes (how many fix runs were launched),
-# fix_at, passed (the run _trial_review_passed), discard (why) and reported; the last line of a key counts. A run whose
-# implement step never started (triage found nothing to do, a blocker, a Claude
+# fix_at, passed (the run _trial_review_passed), discard (why) and reported; the
+# last line of a key counts. A run whose implement step never started (triage found nothing to do, a blocker, a Claude
 # limit) was no trial: its record is dropped and the ordinary paths settle it.
 # TRIAL_DIR/failed lists every "<project>#<issue>" a trial failed on.
 
@@ -45,6 +46,8 @@ _TRIALS_SH=1
 source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
 # shellcheck source=lib/ship-verdict.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ship-verdict.sh"
+# shellcheck source=lib/check-runs.sh
+source "$(dirname "${BASH_SOURCE[0]}")/check-runs.sh"
 
 TRIAL_DIR="${TRIAL_DIR:-$HOME/.local/state/archon-cron/trials}"
 # How long a failure Lachesis does not take is retried before the issue is
@@ -142,25 +145,43 @@ trial_fix_started() {
 
 # _trial_review_passed <project> <record> <run id> <pr> <result-json> — 0 when
 # the run used up its rounds although its last review passed the code; 1 when it
-# did not, 2 when GitHub cannot say yet. Its last round names why another was
-# due. `ci_pr_caused` is a conflict with main or checks the change turned red:
-# only the first is not the model's, and only until it is resolved, so the
-# answer is kept in the record.
+# did not, 2 when the DB or GitHub cannot say yet. Its last round names why
+# another was due. `ci_pr_caused` is a conflict with main or checks the change
+# turned red: only the first is not the model's, and only until it is resolved,
+# so the answer is kept in the record. Red checks count although main conflicts
+# as well: failed ones on GitHub, or, where a project has none there, the
+# validation the CI step ran.
 _trial_review_passed() {
-  local last state
+  local round last ci view
   [ "$(_trial_get "$2" passed)" != "$3" ] || return 0
   jq -e '.reason == "round_cap"' <<<"${5:-null}" >/dev/null 2>&1 || return 1
-  last=$(ship_run_node_output "$3" build__deliver__rounds.round rounds.round \
-    | jq -r '.reason // empty' 2>/dev/null)
+  round=$(ship_run_node_output "$3" build__deliver__rounds.round deliver__rounds.round rounds.round) || return 2
+  last=$(jq -er '.reason // empty' <<<"$round" 2>/dev/null) || return 2
   case "$last" in
     simplify_open|threads_open) ;;
     ci_pr_caused)
-      state=$(gh pr view "$4" --repo "alexsiri7/$1" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null) || return 2
-      case "$state" in DIRTY) ;; UNKNOWN|"") return 2 ;; *) return 1 ;; esac ;;
+      ci=$(ship_run_node_output "$3" build__deliver__rounds.ci deliver__rounds.ci rounds.ci) || return 2
+      ! jq -e '.validation.passed == false' <<<"$ci" >/dev/null 2>&1 || return 1
+      view=$(gh pr view "$4" --repo "alexsiri7/$1" --json mergeStateStatus,statusCheckRollup 2>/dev/null) || return 2
+      case "$(jq -r '.mergeStateStatus // empty' <<<"$view" 2>/dev/null)" in
+        DIRTY) [ "$(checks_but_scope "$view")" != failed ] || return 1 ;;
+        UNKNOWN|"") return 2 ;;
+        *) return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
   printf 'passed=%s\n' "$3" >> "$2"
   _trial_log "$1: PR #$4 — run $3 used up its rounds ($last) but its review passed the code: not a failure"
+}
+
+# trial_left_draft <project> <branch> — 0 when the branch's newest run is one
+# _trial_review_passed. It may have left the PR a draft, which no other path
+# than the trial's own fix run works on once its checks are red.
+trial_left_draft() {
+  local f run
+  f=$(_trial_of_branch "$1" "$2") || return 1
+  run=$(_trial_run "$1" "$2") || return 1
+  [ -n "$run" ] && [ "$(_trial_get "$f" passed)" = "${run%% *}" ]
 }
 
 # trial_settle — 0 when the issue is an open or discarded trial's, so nothing
@@ -214,7 +235,7 @@ trial_settle() {
     rc=0; _trial_review_passed "$project" "$f" "$id" "$pr" "$result" || rc=$?
     case "$rc" in
       0) return 1 ;;
-      2) _trial_log "$project: #$issue — could not read whether PR #$pr conflicts with main, trying again next tick"
+      2) _trial_log "$project: #$issue — could not read how its last round ended, or whether PR #$pr conflicts with main, trying again next tick"
          return 0 ;;
     esac
     why="its review did not call it ready ($(jq -r '.reason // "no reason given"' <<<"${result:-null}" 2>/dev/null))"

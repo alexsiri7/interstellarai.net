@@ -44,7 +44,7 @@ setup() {
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
-if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[]}'; fi
+if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[%s]}' "${GH_CHECKS:-}"; fi
 [ "$1 $2" = "pr merge" ] && exit 1
 if [ "$1 $2" = "api --paginate" ]; then
   key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
@@ -387,4 +387,24 @@ trial_on() { # trial_on <pr number> — its branch was written by a model on tri
     tick
     grep -q '^workflow run archon-pr-maintenance' "$STUB_ARCHON_ARGV"
     ! grep -q 'archon-deliver' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's red draft is fixed by its model once its review had passed it, and only then" {
+    trial_on 600
+    export TRIAL_RED_SECONDS=0 GH_CHECKS='{"name":"tests","conclusion":"FAILURE"}'
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 UNSTABLE | jq -c '.isDraft = true')]"
+    tick
+    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+    echo passed=t1 >> "$TRIAL_DIR/proj--30"
+    tick
+    grep -q '^workflow run archon-deliver .*--adopt t1 .*its checks fail: tests' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's PR blocked by a failed required check is fixed by its model" {
+    trial_on 600
+    export TRIAL_RED_SECONDS=0 GH_CHECKS='{"name":"tests","conclusion":"FAILURE"}'
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED)]"
+    tick
+    grep -q '^workflow run archon-deliver .*--adopt t1 ' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
 }

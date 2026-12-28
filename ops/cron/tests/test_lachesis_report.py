@@ -389,6 +389,22 @@ class UsageTest(unittest.TestCase):
         trial = {**run, "result": json.dumps({"reason": "round_cap"}), "trial": True}
         self.assertEqual([t for t, _ in lr.plan_usage([trial], [], "factory", {}, "")[0]], ["report_usage"])
 
+    def test_the_last_round_is_the_newest_one_in_the_run_db(self) -> None:
+        for rounds, last in ((("review_open", "ci_pr_caused"), "ci_pr_caused"),
+                             (("ci_pr_caused", "review_open"), "review_open")):
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as d:
+                path = self._db(d)
+                conn = sqlite3.connect(path)
+                conn.executemany(
+                    "INSERT INTO remote_agent_workflow_events VALUES "
+                    "('r1', 'node_completed', ?, 'build__deliver__rounds.round')",
+                    [(json.dumps({"node_output": json.dumps({"reason": r})}),) for r in rounds],
+                )
+                conn.commit()
+                conn.close()
+                [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
+                self.assertEqual(json.loads(run["last_round"]), {"reason": last})
+
     def test_the_antigravity_provider_id_matches_the_routing_side(self) -> None:
         shell = (Path(__file__).parent.parent / "lib/antigravity.sh").read_text()
         [declared] = re.findall(r"^ANTIGRAVITY_PROVIDER_ID=(\S+)$", shell, re.M)

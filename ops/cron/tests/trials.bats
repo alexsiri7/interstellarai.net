@@ -21,7 +21,7 @@ setup() {
 #!/usr/bin/env bash
 case "$1 $2" in
   "pr list") [ -e "$T/gh-down" ] && exit 1; cat "$T/pr" 2>/dev/null; exit 0 ;;
-  "pr view") cat "$T/merge-state" 2>/dev/null; exit 0 ;;
+  "pr view") printf '{"mergeStateStatus":"%s","statusCheckRollup":[%s]}' "$(cat "$T/merge-state")" "$(cat "$T/checks" 2>/dev/null)"; exit 0 ;;
   "issue view") cat "$T/issue-state" 2>/dev/null || echo OPEN; exit 0 ;;
 esac
 printf 'gh %s\n' "${*//$'\n'/ }" >> "$CALLS"
@@ -52,6 +52,11 @@ run_row() {
       INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_started', '$STEP', '{}');"
     [ -z "${2:-}" ] || sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
       VALUES ('r1', 'node_completed', 'build__report', json_object('node_output', '$2'));"
+}
+# node_output <run> <step> <json> — a step of the run that completed.
+node_output() {
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      VALUES ('$1', 'node_completed', '$2', json_object('node_output', '$3'));"
 }
 ready='{"delivered":true,"reason":"delivered","pr_url":"u"}'
 asks='{"delivered":false,"reason":"ask","pr_url":"u"}'
@@ -88,7 +93,7 @@ discarded() { # <outcome> — on record against the model, released, closed
 }
 
 @test "a PR its review did not call ready is closed, counted and redone" {
-    run_row completed "$open"; echo "9 OPEN" > "$T/pr"
+    run_row completed "$open"; last_round review_open; echo "9 OPEN" > "$T/pr"
     trials_settle_project proj
     discarded rework
     grep -q '^gh pr close 9 --repo alexsiri7/proj --comment .*its review did not call it ready (round_cap)' "$CALLS"
@@ -157,6 +162,7 @@ fix_row() {
     [ ! -s "$CALLS" ]
     sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs WHERE id = 'f1'; DELETE FROM remote_agent_workflow_events WHERE workflow_run_id = 'f1'"
     fix_row completed '{"ready":false,"reason":"round_cap"}'
+    node_output f1 rounds.round '{"reason":"review_open"}'
     trial_settle proj 7
     discarded rework
 }
@@ -172,30 +178,87 @@ fix_row() {
     grep -q 'pr close 9 .*after 2 fix runs it still needs work: its checks fail: tests' "$CALLS"
 }
 
-# last_round <reason> — why the run's last round wanted another.
+# last_round <reason> [<ci validation json>] — why the run's last round wanted another.
 last_round() {
-    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
-      VALUES ('r1', 'node_completed', 'build__deliver__rounds.round', json_object('node_output', '{\"reason\":\"review_open\"}')),
-             ('r1', 'node_completed', 'build__deliver__rounds.round', json_object('node_output', '{\"reason\":\"$1\"}'));"
+    node_output r1 build__deliver__rounds.round '{"reason":"review_open"}'
+    node_output r1 build__deliver__rounds.ci "{\"state\":\"pr_caused\",\"validation\":${2:-null}}"
+    node_output r1 build__deliver__rounds.round "{\"reason\":\"$1\"}"
+}
+
+kept() { # the trial goes on, and its PR waits as any does
+    run trial_settle proj 7
+    [ "$status" -eq 1 ]
+    [ ! -s "$CALLS" ]
+    trial_left_draft proj "$BRANCH"
 }
 
 @test "rounds used up on a conflict with main, after the review passed, are no failure, even once it is resolved" {
     run_row completed "$open"; last_round ci_pr_caused
     echo "9 OPEN" > "$T/pr"; echo UNKNOWN > "$T/merge-state"
     trial_settle proj 7
-    trial_branch proj "$BRANCH"
-    for state in DIRTY UNSTABLE; do
-        echo "$state" > "$T/merge-state"
-        run trial_settle proj 7
-        [ "$status" -eq 1 ]
+    run ! trial_left_draft proj "$BRANCH"
+    echo DIRTY > "$T/merge-state"
+    kept
+    echo UNSTABLE > "$T/merge-state"
+    kept
+}
+
+@test "rounds used up on a smaller shape or an open thread, after the review passed, are no failure" {
+    echo "9 OPEN" > "$T/pr"
+    for reason in simplify_open threads_open; do
+        sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+        trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+        run_row completed "$open"; last_round "$reason"
+        kept
     done
+}
+
+@test "rounds used up on an open review are a failure" {
+    run_row completed "$open"; last_round review_open; echo "9 OPEN" > "$T/pr"
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "rounds used up on red checks are a failure" {
+    run_row completed "$open"; last_round ci_pr_caused
+    echo "9 OPEN" > "$T/pr"; echo UNSTABLE > "$T/merge-state"
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "red checks are a failure although main conflicts by then too" {
+    run_row completed "$open"; last_round ci_pr_caused
+    echo "9 OPEN" > "$T/pr"; echo DIRTY > "$T/merge-state"
+    echo '{"name":"tests","conclusion":"FAILURE"}' > "$T/checks"
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "a failed validation is a failure although main conflicts, where GitHub has no checks" {
+    run_row completed "$open"; last_round ci_pr_caused '{"head":"a","passed":false}'
+    echo "9 OPEN" > "$T/pr"; echo DIRTY > "$T/merge-state"
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "a last round that cannot be read changes nothing" {
+    run_row completed "$open"; echo "9 OPEN" > "$T/pr"
+    run trial_settle proj 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not read how its last round ended"* ]]
     [ ! -s "$CALLS" ]
     trial_branch proj "$BRANCH"
 }
 
-@test "rounds used up on red checks, or on an open review, are a failure" {
-    run_row completed "$open"; last_round ci_pr_caused
-    echo "9 OPEN" > "$T/pr"; echo UNSTABLE > "$T/merge-state"
+@test "a fix run is judged by its own last round, not by an earlier run's pass" {
+    run_row completed "$open"; last_round simplify_open; echo "9 OPEN" > "$T/pr"
+    kept
+    fix_row completed '{"ready":false,"reason":"round_cap"}'
+    run ! trial_left_draft proj "$BRANCH"
+    node_output f1 rounds.round '{"reason":"threads_open"}'
+    kept
+    node_output f1 rounds.round '{"reason":"review_open"}'
+    sed -i '/^passed=f1$/d' "$TRIAL_DIR/proj--7"
     trial_settle proj 7
     discarded rework
 }
@@ -211,7 +274,7 @@ last_round() {
 }
 
 @test "the issue is not released before the failure is on record, for two hours" {
-    run_row completed "$open"; echo "9 OPEN" > "$T/pr"; touch "$T/lachesis-refuses"
+    run_row completed "$open"; last_round review_open; echo "9 OPEN" > "$T/pr"; touch "$T/lachesis-refuses"
     trial_settle proj 7
     [ "$(cat "$CALLS" | grep -c '^gh')" -eq 0 ]
     trial_branch proj "$BRANCH"
@@ -222,7 +285,7 @@ last_round() {
 }
 
 @test "a PR that cannot be closed keeps the issue, and the failure is reported once" {
-    run_row completed "$open"; echo "9 OPEN" > "$T/pr"; touch "$T/close-fails"
+    run_row completed "$open"; last_round review_open; echo "9 OPEN" > "$T/pr"; touch "$T/close-fails"
     trial_settle proj 7
     run ! grep -q 'issue edit' "$CALLS"
     rm "$T/close-fails"
