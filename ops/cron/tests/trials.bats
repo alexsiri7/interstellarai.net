@@ -1,0 +1,234 @@
+#!/usr/bin/env bats
+# Tests for ops/cron/lib/trials.sh: a coding run by an Antigravity model is
+# kept on record until it merges, or is discarded and redone by a trusted one.
+#
+# Run: bunx bats ops/cron/tests/trials.bats
+
+bats_require_minimum_version 1.5.0
+
+BRANCH=archon/task-archon-ship-1
+STEP=build__deliver__rounds.implement__implement
+
+setup() {
+    T="$(mktemp -d)"; export T
+    LIB="$(cd "$BATS_TEST_DIRNAME/../lib" && pwd)"
+    export TRIAL_DIR="$T/trials" ARCHON_DB="$T/archon.db" CALLS="$T/calls" LACHESIS_FLAG_TEST=1
+    export LACHESIS_PICKUP_FLAG="$T/pickup" LACHESIS_CALL_CMD="$T/bin/lachesis"
+    echo LACHESIS_PICKUP=on > "$LACHESIS_PICKUP_FLAG"
+    mkdir -p "$T/bin"; : > "$CALLS"
+    # gh: the PR of the branch from $T/pr ("<number> <STATE>"); records every write.
+    cat > "$T/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr list") [ -e "$T/gh-down" ] && exit 1; cat "$T/pr" 2>/dev/null; exit 0 ;;
+  "issue view") cat "$T/issue-state" 2>/dev/null || echo OPEN; exit 0 ;;
+esac
+printf 'gh %s\n' "${*//$'\n'/ }" >> "$CALLS"
+[ "$1 $2" = "pr close" ] && [ -e "$T/close-fails" ] && exit 1
+exit 0
+STUB
+    cat > "$T/bin/lachesis" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s\n' "$1" "$2" >> "$CALLS"
+[ ! -e "$T/lachesis-refuses" ]
+STUB
+    chmod +x "$T/bin/"*
+    export PATH="$T/bin:$PATH"
+    sqlite3 "$ARCHON_DB" "
+      CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, working_path TEXT, started_at TEXT, completed_at TEXT);
+      CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, data TEXT);"
+    source "$LIB/trials.sh"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+}
+
+teardown() { rm -rf "$T"; }
+
+# run_row <status> [result-json] [finished-ago] — the trial's run, which
+# reached its implement step.
+run_row() {
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_runs VALUES ('r1', 'archon-ship', '$1', '/wt/$BRANCH', datetime('now', '-1 hour'), datetime('now', '-${3:-60} seconds'));
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_started', '$STEP', '{}');"
+    [ -z "${2:-}" ] || sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      VALUES ('r1', 'node_completed', 'build__report', json_object('node_output', '$2'));"
+}
+ready='{"delivered":true,"reason":"delivered","pr_url":"u"}'
+asks='{"delivered":false,"reason":"ask","pr_url":"u"}'
+open='{"delivered":false,"reason":"round_cap","pr_url":"u"}'
+
+discarded() { # <outcome> — on record against the model, released, closed
+    grep -qx "report_run_outcome {\"repo\":\"alexsiri7/proj\",\"issue\":7,\"kind\":\"implementation\",\"outcome\":\"$1\",\"model\":\"antigravity/gemini-4-neon-high\"}" "$CALLS"
+    grep -q '^gh issue edit 7 --repo alexsiri7/proj --remove-label archon:in-progress$' "$CALLS"
+    [ ! -e "$TRIAL_DIR/proj--7" ]
+    trial_failed_before proj 7
+}
+
+@test "an issue with no trial is not settled here" {
+    run trial_settle proj 8
+    [ "$status" -eq 1 ]
+}
+
+@test "a run still going, and a ready PR waiting to merge, are left alone" {
+    run_row running
+    trial_settle proj 7
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs"
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+}
+
+@test "a merged trial is done: nothing is reported, the record goes" {
+    run_row completed "$ready"; echo "9 MERGED" > "$T/pr"
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    run ! trial_branch proj "$BRANCH"
+    run ! trial_failed_before proj 7
+}
+
+@test "a PR its review did not call ready is closed, counted and redone" {
+    run_row completed "$open"; echo "9 OPEN" > "$T/pr"
+    trials_settle_project proj
+    discarded rework
+    grep -q '^gh pr close 9 --repo alexsiri7/proj --comment .*its review did not call it ready (round_cap)' "$CALLS"
+    run ! grep -q delete-branch "$CALLS"
+}
+
+@test "a failed run, and one that ended with no PR, are counted as a retry" {
+    run_row failed
+    trial_settle proj 7
+    discarded retry
+    run ! grep -q 'pr close' "$CALLS"
+    rm "$TRIAL_DIR/failed"; : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    run_row completed '{"delivered":false,"reason":"implement_blocked"}'
+    trial_settle proj 7
+    discarded retry
+}
+
+@test "a run that ended before any code was written was no trial" {
+    run_row completed '{"delivered":false,"reason":"no_action"}'
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_events WHERE step_name = '$STEP'"
+    run trial_settle proj 7
+    [ "$status" -eq 1 ]
+    [ ! -s "$CALLS" ]
+    run ! trial_branch proj "$BRANCH"
+    run ! trial_failed_before proj 7
+}
+
+# fix_row <status> [result-json] — the run trial_fix_run asked for, on the same branch.
+fix_row() {
+    trial_fix_started proj "$BRANCH"
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_runs VALUES ('f1', 'archon-deliver', '$1', '/wt/$BRANCH', datetime('now', '-1 minute'), datetime('now'));
+      INSERT INTO remote_agent_workflow_events VALUES ('f1', 'node_started', 'rounds.implement__implement', '{}');"
+    [ -z "${2:-}" ] || sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      VALUES ('f1', 'node_completed', 'report', json_object('node_output', '$2'));"
+}
+
+@test "a delivered PR that needs its code changed is fixed by the model that wrote it" {
+    run_row completed "$ready"
+    trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
+    [ "${TRIAL_FIX_RUN[*]:0:5}" = "archon-deliver --adopt r1 --input pull_request=9" ]
+    [[ "${TRIAL_FIX_RUN[6]}" == "work=Finish PR #9 of alexsiri7/proj,"*"its checks fail: tests"* ]]
+    run ! grep -q -- --model <<<"${TRIAL_FIX_RUN[*]}"
+    run trial_fix_run proj archon/task-other 9 x
+    [ "$status" -eq 1 ]
+}
+
+@test "one fix run at a time, and the trial is settled by the newest" {
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    trial_fix_started proj "$BRANCH"
+    run trial_fix_run proj "$BRANCH" 9 x
+    [ "$status" -eq 2 ]
+    fix_row running
+    run trial_fix_run proj "$BRANCH" 9 x
+    [ "$status" -eq 2 ]
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+}
+
+@test "a fix run its review passes keeps the trial, one that uses up its rounds ends it" {
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    fix_row completed '{"ready":true,"reason":"delivered"}'
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs WHERE id = 'f1'; DELETE FROM remote_agent_workflow_events WHERE workflow_run_id = 'f1'"
+    fix_row completed '{"ready":false,"reason":"round_cap"}'
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "a PR that still needs work after its last fix run is discarded" {
+    export TRIAL_FIX_START_SECONDS=0
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    trial_fix_started proj "$BRANCH"; trial_fix_started proj "$BRANCH"
+    run trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
+    [ "$status" -eq 2 ]
+    trial_settle proj 7
+    discarded rework
+    grep -q 'pr close 9 .*after 2 fix runs it still needs work: its checks fail: tests' "$CALLS"
+}
+
+@test "a review that ends on a question is no failure: the PR waits and can be fixed later" {
+    run_row completed "$asks"; echo "9 OPEN" > "$T/pr"
+    run trial_settle proj 7
+    [ "$status" -eq 1 ]
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+    trial_fix_run proj "$BRANCH" 9 "unmerged for a day"
+    [ "${TRIAL_FIX_RUN[0]}" = archon-deliver ]
+}
+
+@test "the issue is not released before the failure is on record, for two hours" {
+    run_row completed "$open"; echo "9 OPEN" > "$T/pr"; touch "$T/lachesis-refuses"
+    trial_settle proj 7
+    [ "$(cat "$CALLS" | grep -c '^gh')" -eq 0 ]
+    trial_branch proj "$BRANCH"
+    sqlite3 "$ARCHON_DB" "UPDATE remote_agent_workflow_runs SET completed_at = datetime('now', '-3 hours')"
+    run trial_settle proj 7
+    [[ "$output" == *"WARNING: Lachesis never took"* ]]
+    discarded rework
+}
+
+@test "a PR that cannot be closed keeps the issue, and the failure is reported once" {
+    run_row completed "$open"; echo "9 OPEN" > "$T/pr"; touch "$T/close-fails"
+    trial_settle proj 7
+    run ! grep -q 'issue edit' "$CALLS"
+    rm "$T/close-fails"
+    trial_settle proj 7
+    [ "$(grep -c '^report_run_outcome' "$CALLS")" -eq 1 ]
+    discarded rework
+}
+
+@test "an unreadable DB or GitHub changes nothing" {
+    run_row completed "$open"; touch "$T/gh-down"
+    trial_settle proj 7
+    ARCHON_DB="$T/none" trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+}
+
+@test "a completed run whose result is not in the DB is not judged" {
+    run_row completed; echo "9 OPEN" > "$T/pr"
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+}
+
+@test "an issue closed meanwhile is not released" {
+    run_row failed; echo CLOSED > "$T/issue-state"
+    trial_settle proj 7
+    run ! grep -q 'issue edit' "$CALLS"
+    [ ! -e "$TRIAL_DIR/proj--7" ]
+}
+
+@test "settle-ship-outcome leaves a trial's run to this library" {
+    run_row completed "$open"
+    printf '{"delivered":false,"reason":"implement_blocked","pr_url":"","summary":"No."}\n' > "$T/log"
+    run "$LIB/settle-ship-outcome.sh" proj 7 "$T/log"
+    [ "$status" -eq 0 ]
+    discarded retry
+    run ! grep -q 'ask_question\|archon:skipped' "$CALLS"
+}

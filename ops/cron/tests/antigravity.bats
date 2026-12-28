@@ -41,10 +41,11 @@ EOF
 #!/usr/bin/env bash
 echo "$*" >> "$ARCHON_CALLS"
 case "$1 $2" in
-  "plugin list") [ -e "$(dirname "$0")/../plugin-installed" ] && echo "alexsiri7/Archon/plugins/provider-antigravity  provider" ;;
-  "plugin add")
+  "plugin list") f="$(dirname "$0")/../plugin-installed"
+    [ -e "$f" ] && echo "alexsiri7/Archon/plugins/provider-antigravity  provider  $(cat "$f")  0aaa6e7932f3  archon >=0.15.0" ;;
+  "plugin add"|"plugin update")
     if [ -e "$(dirname "$0")/../plugin-add-fails" ]; then echo "error: requires archon >=0.15.0"; exit 1; fi
-    touch "$(dirname "$0")/../plugin-installed"; echo "Installed $3" ;;
+    echo "${3##*@}" > "$(dirname "$0")/../plugin-installed"; echo "Installed $3" ;;
 esac
 exit 0
 EOF
@@ -90,7 +91,7 @@ switch_on() { echo "ANTIGRAVITY=on" > "$ANTIGRAVITY_FLAG"; }
     switch_on
     run antigravity_daily
     [ "$status" -eq 0 ]
-    grep -q "plugin add alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0" "$ARCHON_CALLS"
+    grep -q "plugin add alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.2.0" "$ARCHON_CALLS"
     [[ "$output" == *"login ok"* ]]
     [ ! -f "$NTFY_SENTINEL" ]
     [ ! -f "$GH_CALLS" ]
@@ -98,9 +99,21 @@ switch_on() { echo "ANTIGRAVITY=on" > "$ANTIGRAVITY_FLAG"; }
 
 @test "an installed plugin is not reinstalled" {
     switch_on
-    touch "$TEST_TMP/plugin-installed"
+    echo provider-antigravity-v0.2.0 > "$TEST_TMP/plugin-installed"
     run antigravity_daily
-    ! grep -q "plugin add" "$ARCHON_CALLS"
+    run ! grep -qE "plugin (add|update)" "$ARCHON_CALLS"
+    antigravity_plugin_ready
+}
+
+@test "another installed version is updated to the pinned one, even after today's check" {
+    switch_on
+    mkdir -p "$ANTIGRAVITY_STATE_DIR"
+    date +%F > "$ANTIGRAVITY_STATE_DIR/last-check"
+    echo provider-antigravity-v0.1.0 > "$TEST_TMP/plugin-installed"
+    run ! antigravity_plugin_ready
+    antigravity_daily
+    grep -qx "plugin update alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.2.0" "$ARCHON_CALLS"
+    antigravity_plugin_ready
 }
 
 @test "runs once a day" {
@@ -199,6 +212,17 @@ switch_on() { echo "ANTIGRAVITY=on" > "$ANTIGRAVITY_FLAG"; }
     [ "$output" = "$(printf '%s\n' --model small=antigravity/gemini-4-neon-high --model medium=antigravity/gemini-4-neon-high --model large=antigravity/gemini-4-neon-high)" ]
 }
 
+@test "model args: coding work binds only the implement step, and only with the pinned plugin" {
+    switch_on
+    route='{"via":"antigravity","model":"gemini-4-neon-high","trial":true}'
+    ARCHON_RUN_AS=archon run antigravity_model_args "$route" implementation
+    [ -z "$output" ]
+    mkdir -p "$ANTIGRAVITY_STATE_DIR"
+    echo "$ANTIGRAVITY_PLUGIN" > "$ANTIGRAVITY_STATE_DIR/plugin-ready"
+    ARCHON_RUN_AS=archon run antigravity_model_args "$route" implementation
+    [ "$output" = "$(printf '%s\n' --model @implementer=antigravity/gemini-4-neon-high)" ]
+}
+
 @test "model args: nothing for a Claude route, a bad model id, outside archon mode, or the switch off" {
     switch_on
     export ARCHON_RUN_AS=archon
@@ -225,7 +249,7 @@ EOF
     # shellcheck source=../lib/quota-pause.sh
     source "$BATS_TEST_DIRNAME/../lib/quota-pause.sh"
     lachesis_call() { "$LACHESIS_CALL_CMD" "$@"; }
-    ARCHON_RUN_AS=archon quota_route_account issue-pickup
+    ARCHON_RUN_AS=archon QUOTA_RUN_KIND=triage quota_route_account issue-pickup
     [ "$QUOTA_ACCOUNT" = factory ]
     [ "${QUOTA_MODEL_ARGS[*]}" = "--model small=antigravity/gemini-3.8-flash-medium --model medium=antigravity/gemini-3.8-flash-medium --model large=antigravity/gemini-3.8-flash-medium" ]
 }

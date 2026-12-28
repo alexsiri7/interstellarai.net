@@ -197,6 +197,8 @@ source "$SCRIPT_DIR/lib/ci-refused.sh"
 source "$SCRIPT_DIR/lib/gh-factory.sh"
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
 # The deadline salvage launches archon-assist through the quota gate.
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
@@ -2906,6 +2908,12 @@ check_pr_ci_retry() {
       continue
     fi
 
+    # pr-maintenance has the model on trial fix its own PR (lib/trials.sh).
+    if trial_branch "$project" "$pr_head"; then
+      log "$project: PR #$pr_num CI red but it is a trial — not firing archon-assist"
+      continue
+    fi
+
     # Before sha_attempt_decide, so a PR held back here spends no attempt.
     if ! trust_comments_ok "$project" pr "$pr_num"; then
       log "$project: PR #$pr_num CI red but has untrusted comments or reviews — not firing archon-assist"
@@ -3024,6 +3032,14 @@ check_stuck_prs() {
           continue
         fi ;;
     esac
+
+    # A conflict with main is archon-pr-maintenance's to resolve on any PR; a
+    # trial whose code needs work is fixed by its own model (lib/trials.sh).
+    if [ "$merge_state" != DIRTY ] && [ "$merge_state" != BEHIND ] \
+        && trial_branch "$project" "$(jq -r --argjson n "$pr_num" '.[] | select(.number == $n) | .headRefName' <<<"$open_prs" 2>/dev/null)"; then
+      log "$project: PR #$pr_num stuck ($merge_state) but it is a trial — not firing archon-pr-maintenance"
+      continue
+    fi
 
     # Before sha_attempt_decide, so a PR held back here spends no attempt.
     local pr_who

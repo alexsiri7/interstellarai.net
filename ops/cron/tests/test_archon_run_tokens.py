@@ -28,7 +28,7 @@ def _db(d: str) -> str:
         CREATE TABLE remote_agent_workflow_runs (id TEXT, codebase_id TEXT, workflow_name TEXT,
             user_message TEXT, status TEXT, completed_at TEXT, started_at TEXT);
         CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT,
-            data TEXT);
+            data TEXT, step_name TEXT);
         INSERT INTO remote_agent_codebases VALUES ('c1', 'alexsiri7/reli');
         INSERT INTO remote_agent_workflow_runs VALUES
             ('early', 'c1', 'archon-security-audit', 'audit', 'completed',
@@ -46,7 +46,7 @@ def _db(d: str) -> str:
         ("ship", {"tokens": {"input": 9000, "output": 900}}),
     ]
     conn.executemany(
-        "INSERT INTO remote_agent_workflow_events VALUES (?, 'node_completed', ?)",
+        "INSERT INTO remote_agent_workflow_events VALUES (?, 'node_completed', ?, 'audit')",
         [(run, json.dumps(e)) for run, e in events],
     )
     conn.commit()

@@ -62,6 +62,8 @@ source "$SCRIPT_DIR/lib/held-review.sh"
 source "$SCRIPT_DIR/lib/merge-precondition.sh"
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 LOG_PREFIX="[pr-maintenance]"
 # Same directory the crontab sends this script's own log to; survives a reboot
@@ -369,6 +371,8 @@ pr_owned_by_live_run() {
     log "$PROJECT: PR #$pr ($head) — no archon run snapshot this tick, treating as owned by a live run"
     return 0
   fi
+  # A trial's fix run (lib/trials.sh) is on the branch, not a ship run.
+  if trial_branch "$PROJECT" "$head" && archon_branch_active_run "$head" >/dev/null; then return 0; fi
   issue=$(pr_closing_issue "$body")
   if [ -n "$issue" ]; then
     archon_run_active "$REPO_DIR" "$PROJECT" "$wf" "#${issue}([^0-9]|$)"
@@ -576,6 +580,26 @@ close_failed_run_pr() {
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
+}
+
+# trial_fix_due <number> <headRefName> <headRefOid> <correct> — true, with the
+# launch in TRIAL_FIX_RUN, when a trial's PR (lib/trials.sh) needs its code
+# changed: its review asks for a correction, or its checks have failed on one
+# head for TRIAL_RED_SECONDS, so that a check main broke has time to recover.
+# The model that wrote it makes the change, never another.
+TRIAL_RED_SECONDS="${TRIAL_RED_SECONDS:-3600}"
+trial_fix_due() {
+  local pr="$1" head="$2" sha="$3" correct="$4" checks need="its review asks for a correction"
+  if [ "$correct" != 1 ]; then
+    checks=$(failing_check_names "$pr") || return 1
+    if [ -z "$checks" ]; then
+      rm -f "${MAINTENANCE_STATE_DIR:?}/${PROJECT:?}-${pr:?}.trial-red-seen"
+      return 1
+    fi
+    [ "$(head_unchanged_for "$pr" "$sha" trial-red-seen)" -ge "$TRIAL_RED_SECONDS" ] || return 1
+    need="its checks fail: ${checks//$'\n'/, }"
+  fi
+  trial_fix_run "$PROJECT" "$head" "$pr" "$need"
 }
 
 # list_prs full|merge <jq select expression> — open PRs of the current repo
@@ -1139,6 +1163,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     while IFS=$'\t' read -r PR HEAD HOLD SHA _ _ BODY; do
       [ -n "$PR" ] || continue
       RUN=$(archon_branch_failed_run "$HEAD") || continue
+      # issue-pickup discards a failed trial (lib/trials.sh).
+      trial_branch "$PROJECT" "$HEAD" && continue
       pr_on_hold "$PR" "$HOLD" && continue
       failed_run_released "$PR" "$RUN" && continue
       REPORT_RC=0
@@ -1462,7 +1488,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   # state: its failed unsafe-change check leaves it UNSTABLE or BLOCKED.
   CANDIDATES=$(list_prs full '(.isDraft == false and (.mergeStateStatus == "BEHIND" or .mergeStateStatus == "DIRTY" or .mergeStateStatus == "UNSTABLE" or .mergeStateStatus == "UNKNOWN" or .mergeStateStatus == "CLEAN" or .mergeStateStatus == "BLOCKED")) or (.isDraft == true and .mergeStateStatus == "DIRTY")')
 
-  ACTIONABLE=""
+  ACTIONABLE="" ACTIONABLE_TRIAL=""
   while IFS=$'\t' read -r PR HEAD HOLD SHA STATE _ BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
@@ -1498,6 +1524,14 @@ for PROJECT in "${PROJECTS[@]}"; do
       [ "$TRUST_RC" = 1 ] && deadline_mark untrusted "$PROJECT" "$PR" "$SHA" "$HEAD" "untrusted comments or reviews"
       continue
     fi
+    if trial_branch "$PROJECT" "$HEAD" \
+        && { [ "$CORRECT" = 1 ] || { [ "$STATE" != BEHIND ] && [ "$STATE" != DIRTY ]; }; }; then
+      trial_fix_due "$PR" "$HEAD" "$SHA" "$CORRECT" || continue
+      ACTIONABLE="$PR" ACTIONABLE_TRIAL="$HEAD"
+      ACTIONABLE_NEED="a fix by the model on trial"
+      ACTIONABLE_RUN=("${TRIAL_FIX_RUN[@]}")
+      break
+    fi
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
       ACTIONABLE_NEED="a review correction"
@@ -1523,6 +1557,12 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
+  if [ -n "$ACTIONABLE_TRIAL" ]; then
+    if trial_fix_started "$PROJECT" "$ACTIONABLE_TRIAL"; then
+      archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[@]:1}" &
+    fi
+    continue
+  fi
   if [ "$CORRECT" = 1 ] && [ "$(cat "$ACTIONABLE_MARKER" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
     echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
       > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"

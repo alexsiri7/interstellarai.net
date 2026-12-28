@@ -358,3 +358,33 @@ ended_run() { # ended_run <id> <status> <number> [<started_at>] — one archon-a
     tick
     [ "$(launches)" -eq 1 ]
 }
+
+# --- Coding trials (lib/trials.sh): the model that wrote the code fixes it ---
+
+trial_on() { # trial_on <pr number> — its branch was written by a model on trial, in run t1
+    export TRIAL_DIR="$T/trials" ARCHON_DB="$T/trial.db"; mkdir -p "$TRIAL_DIR"
+    printf 'at=1\nbranch=archon/task-archon-ship-block-%s\nmodel=antigravity/m\n' "$1" > "$TRIAL_DIR/proj--30"
+    sqlite3 "$ARCHON_DB" "
+      CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, working_path TEXT, started_at TEXT, completed_at TEXT);
+      CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, data TEXT);
+      INSERT INTO remote_agent_workflow_runs VALUES ('t1', 'archon-ship', 'completed', '/wt/archon/task-archon-ship-block-$1', '2026-01-01', '2026-01-01');"
+}
+
+@test "a trial's PR its review says to correct is fixed in a run that adopts the trial's, once" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    tick
+    [ "$(launches)" -eq 1 ]
+    grep -q "^workflow run archon-deliver --cwd $BASE_DIR/proj --adopt t1 --input pull_request=600 --input work=Finish PR #600" "$STUB_ARCHON_ARGV"
+    grep -qx 'fixes=1' "$TRIAL_DIR/proj--30"
+}
+
+@test "a trial's PR in conflict with main is still brought up to date by archon-pr-maintenance" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    tick
+    grep -q '^workflow run archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+    ! grep -q 'archon-deliver' "$STUB_ARCHON_ARGV"
+}

@@ -247,6 +247,17 @@ keep() {
     [ "$(grep -c 'comments untrusted or unreadable, ntfy only' "$T/log")" -eq 4 ]
 }
 
+@test "a trial's PR is salvaged by a fix run of its own model, never by archon-assist" {
+    trial_fix_run() { [ "$2" = b1 ] || return 1; TRIAL_FIX_RUN=(archon-deliver --adopt r1 "PR #$3"); }
+    trial_fix_started() { echo "$1 $2" >> "$T/fix-started"; }
+    keep review-not-ready proj 1 s b1 r 24
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ -s "$ARCHON_ARGV" ] && break; sleep 0.2; done
+    grep -qx 'workflow run archon-deliver --adopt r1 PR #1' "$ARCHON_ARGV"
+    [ "$(salvages)" -eq 0 ]
+    grep -qx 'proj b1' "$T/fix-started"
+}
+
 @test "at most DEADLINE_SALVAGE_MAX salvages per tick" {
     keep failed-run proj 1 s b1 r 24
     keep failed-run proj 2 s b2 r 24
