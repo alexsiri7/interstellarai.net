@@ -376,14 +376,34 @@ class UsageTest(unittest.TestCase):
         run = {"repo": "a/b", "user_message": "fix #6", "workflow_name": "archon-ship",
                "status": "completed", "completed_at": "2026-10-06 09:00:00", "started_at": None,
                "model": "claude-sonnet-5", "tokens_in": 1, "tokens_out": 1}
-        for reason, outcomes in (("round_cap", ["rework"]), ("implement_blocked", ["rework"]),
-                                 ("ask", []), ("delivered", [])):
-            with self.subTest(reason=reason):
-                ended = {**run, "result": json.dumps({"reason": reason})}
+        for reason, last, outcomes in (
+            ("round_cap", "review_open", ["rework"]), ("round_cap", "ci_pr_caused", []),
+            ("implement_blocked", "implement_blocked", ["rework"]),
+            ("ask", "ask", []), ("delivered", "delivered", []),
+        ):
+            with self.subTest(reason=reason, last=last):
+                ended = {**run, "result": json.dumps({"reason": reason}),
+                         "last_round": json.dumps({"reason": last})}
                 calls, _, _ = lr.plan_usage([ended], [], "factory", {}, "")
                 self.assertEqual([a["outcome"] for t, a in calls if t == "report_run_outcome"], outcomes)
         trial = {**run, "result": json.dumps({"reason": "round_cap"}), "trial": True}
         self.assertEqual([t for t, _ in lr.plan_usage([trial], [], "factory", {}, "")[0]], ["report_usage"])
+
+    def test_the_last_round_is_the_newest_one_in_the_run_db(self) -> None:
+        for rounds, last in ((("review_open", "ci_pr_caused"), "ci_pr_caused"),
+                             (("ci_pr_caused", "review_open"), "review_open")):
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as d:
+                path = self._db(d)
+                conn = sqlite3.connect(path)
+                conn.executemany(
+                    "INSERT INTO remote_agent_workflow_events VALUES "
+                    "('r1', 'node_completed', ?, 'build__deliver__rounds.round')",
+                    [(json.dumps({"node_output": json.dumps({"reason": r})}),) for r in rounds],
+                )
+                conn.commit()
+                conn.close()
+                [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
+                self.assertEqual(json.loads(run["last_round"]), {"reason": last})
 
     def test_the_antigravity_provider_id_matches_the_routing_side(self) -> None:
         shell = (Path(__file__).parent.parent / "lib/antigravity.sh").read_text()

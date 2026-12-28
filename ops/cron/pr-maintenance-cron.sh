@@ -586,12 +586,14 @@ close_failed_run_pr() {
 # launch in TRIAL_FIX_RUN, when a trial's PR (lib/trials.sh) needs its code
 # changed: its review asks for a correction, or its checks have failed on one
 # head for TRIAL_RED_SECONDS, so that a check main broke has time to recover.
+# The owner's gate is not one of them: its failure is the owner's to judge.
 # The model that wrote it makes the change, never another.
 TRIAL_RED_SECONDS="${TRIAL_RED_SECONDS:-3600}"
 trial_fix_due() {
   local pr="$1" head="$2" sha="$3" correct="$4" checks need="its review asks for a correction"
   if [ "$correct" != 1 ]; then
     checks=$(failing_check_names "$pr") || return 1
+    checks=$(grep -vxE '(un)?safe-change' <<<"$checks") || true
     if [ -z "$checks" ]; then
       rm -f "${MAINTENANCE_STATE_DIR:?}/${PROJECT:?}-${pr:?}.trial-red-seen"
       return 1
@@ -600,6 +602,18 @@ trial_fix_due() {
     need="its checks fail: ${checks//$'\n'/, }"
   fi
   trial_fix_run "$PROJECT" "$head" "$pr" "$need"
+}
+
+# trial_left_drafts — list_prs rows of the trial drafts whose review passed the
+# code (trial_left_draft) and that GitHub does not call CLEAN. The run that
+# opened one is over, so no other path finishes it.
+trial_left_drafts() {
+  local row head
+  compgen -G "$TRIAL_DIR/$PROJECT--*" >/dev/null || return 0
+  while IFS= read -r row; do
+    head=$(cut -f2 <<<"$row")
+    if [ -n "$head" ] && trial_left_draft "$PROJECT" "$head"; then printf '%s\n' "$row"; fi
+  done < <(list_prs full '.isDraft == true and (.mergeStateStatus | IN("UNSTABLE", "BLOCKED"))')
 }
 
 # list_prs full|merge <jq select expression> — open PRs of the current repo
@@ -1255,9 +1269,16 @@ for PROJECT in "${PROJECTS[@]}"; do
   # drafts — so left alone a green draft sits forever. Flip it to ready so
   # Phase 1 can merge it on this same tick. One its review left not ready stays
   # a draft.
+  # A trial's left draft with only the owner's gate red is flipped too: Phase 1
+  # labels it for the owner, and takes no drafts.
   GREEN_DRAFTS=$(list_prs merge '.isDraft == true and .mergeStateStatus == "CLEAN"')
+  while IFS= read -r ROW; do
+    [ -n "$ROW" ] || continue
+    VIEW=$(gh pr view "${ROW%%$'\t'*}" --json statusCheckRollup 2>/dev/null) || continue
+    [ "$(checks_but_scope "$VIEW")" = green ] && GREEN_DRAFTS+=$'\n'"$ROW"
+  done < <(trial_left_drafts)
 
-  while IFS=$'\t' read -r PR HEAD HOLD SHA _ AUTHOR BODY; do
+  while IFS=$'\t' read -r PR HEAD HOLD SHA STATE AUTHOR BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
     if pr_owned_by_live_run "$PR" "$HEAD" "$BODY"; then
@@ -1268,7 +1289,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # Before the flip: a draft that names a merge precondition stays a draft.
     merge_precondition_clear "$PR" "$AUTHOR" || continue
     draft_review_blocks "$PR" "$SHA" && continue
-    log "$PROJECT: promoting draft PR #$PR to ready (CI CLEAN)"
+    log "$PROJECT: promoting draft PR #$PR to ready (CI $STATE)"
     if ! gh pr ready "$PR" 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
       log "$PROJECT: PR #$PR — could not mark ready (see $LOG_DIR/pr-maintenance-errors.log)"
     fi
@@ -1487,6 +1508,8 @@ for PROJECT in "${PROJECTS[@]}"; do
   # A PR held-pr-review blocked at its head is corrected the same way in any
   # state: its failed unsafe-change check leaves it UNSTABLE or BLOCKED.
   CANDIDATES=$(list_prs full '(.isDraft == false and (.mergeStateStatus == "BEHIND" or .mergeStateStatus == "DIRTY" or .mergeStateStatus == "UNSTABLE" or .mergeStateStatus == "UNKNOWN" or .mergeStateStatus == "CLEAN" or .mergeStateStatus == "BLOCKED")) or (.isDraft == true and .mergeStateStatus == "DIRTY")')
+  # Once the checks of a trial's left draft are red, the model on trial fixes them.
+  CANDIDATES+=$'\n'$(trial_left_drafts)
 
   ACTIONABLE="" ACTIONABLE_TRIAL=""
   while IFS=$'\t' read -r PR HEAD HOLD SHA STATE _ BODY; do
@@ -1495,14 +1518,15 @@ for PROJECT in "${PROJECTS[@]}"; do
     CORRECT=0
     if [ "$STATE" = CLEAN ] || [[ "$(held_review_get "$PROJECT" "$PR")" == "$SHA block "* ]]; then
       CORRECT=1
-    elif [ "$STATE" = BLOCKED ]; then
+    elif [ "$STATE" = BLOCKED ] && ! trial_branch "$PROJECT" "$HEAD"; then
+      # The health cron's PR-CI retry has a failed one fixed, but no trial's.
       continue
     fi
     if [ "$CORRECT" = 1 ]; then
       correction_launched_for "$PR" "$SHA" && continue
     else
       # BEHIND and DIRTY need a rebase whatever CI says.
-      case "$STATE" in UNSTABLE|UNKNOWN) ci_refusal_holds "$PR" launched && continue ;; esac
+      case "$STATE" in UNSTABLE|UNKNOWN|BLOCKED) ci_refusal_holds "$PR" launched && continue ;; esac
       maintenance_launched_for "$PR" "$SHA" "$STATE" && continue
     fi
     under_live_review "$PR" "$SHA" && continue
