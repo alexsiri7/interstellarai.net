@@ -1626,7 +1626,7 @@ on:
 }
 
 # Deployment <id> links run <id>, whose workflow is $RUN_PATH_<id>; a deployment
-# with none links no run.
+# with none links no run. Every workflow file reads as $WORKFLOW_YML.
 stub_gh_for_workflow_paths() {
     stub_gh_for_railway_watch
     eval "_railway_gh() $(declare -f gh | tail -n +2)"
@@ -1637,7 +1637,7 @@ stub_gh_for_workflow_paths() {
                 id="${2%/statuses}"; id="${id##*/}"; v="RUN_PATH_$id"
                 [ -z "${!v:-}" ] || echo "https://github.com/alexsiri7/test-project/actions/runs/$id/job/1" ;;
             "api repos/alexsiri7/test-project/actions/runs/"*) v="RUN_PATH_${2##*/}"; echo "${!v}" ;;
-            "api repos/alexsiri7/test-project/contents/.github/workflows/web.yml?ref=aaa") printf '%s' "$WORKFLOW_YML" | base64 ;;
+            "api repos/alexsiri7/test-project/contents/.github/workflows/"*".yml?ref=aaa") printf '%s' "$WORKFLOW_YML" | base64 ;;
             *) _railway_gh "$@" ;;
         esac
     }

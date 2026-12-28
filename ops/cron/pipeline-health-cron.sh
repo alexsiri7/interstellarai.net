@@ -1416,7 +1416,7 @@ No archon run fired: fix the workflow or its config." \
 # on main, one per line. Fails (prints nothing useful) when there is no Railway
 # config, when any config sets no watchPatterns (that service deploys every
 # commit, so every commit is deploy-relevant), or on any API/parse error —
-# callers then fall back to judging main HEAD as before.
+# callers then try deploy_workflow_paths, and judge main HEAD if that fails too.
 railway_watch_patterns() {
   local project="$1" configs cfg content patterns all=""
   configs=$(gh api "repos/alexsiri7/$project/git/trees/main?recursive=1" \
