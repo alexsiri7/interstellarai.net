@@ -96,10 +96,13 @@ KINDS = {
     "archon-architect-sweep": "spec work",
 }
 
-# How an implementation run ends when the model gave up or its rounds of review and fixes
-# ran out (ship-verdict.sh, SHIP_DELIVERY_REASONS). A fix round inside a run that then
-# delivers is no failure, whichever model it is.
-GAVE_UP = {"implement_blocked", "round_cap"}
+# How an implementation run ends when the model gave up, and when its rounds of review and
+# fixes ran out (ship-verdict.sh, SHIP_DELIVERY_REASONS). A fix round inside a run that then
+# delivers is no failure, whichever model it is, and neither is running out of rounds after
+# the review passed the code: `review_open` is a last round that it did not pass.
+GAVE_UP = "implement_blocked"
+ROUND_CAP = "round_cap"
+REVIEW_OPEN = "review_open"
 
 # Archon's provider id for Antigravity runs (ANTIGRAVITY_PROVIDER_ID in lib/antigravity.sh).
 ANTIGRAVITY_PROVIDER = "antigravity"
@@ -437,7 +440,12 @@ def _read_runs(db: str, since: str) -> Iterator[tuple[dict[str, Any], list[dict[
                     WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
                       AND e.step_name IN ('build__report', 'build__deliver__report')
                       AND json_valid(e.data)
-                    ORDER BY e.rowid DESC LIMIT 1) AS result
+                    ORDER BY e.rowid DESC LIMIT 1) AS result,
+                   (SELECT json_extract(e.data, '$.node_output')
+                    FROM remote_agent_workflow_events e
+                    WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
+                      AND e.step_name = 'build__deliver__rounds.round' AND json_valid(e.data)
+                    ORDER BY e.rowid DESC LIMIT 1) AS last_round
             FROM remote_agent_workflow_runs r
             LEFT JOIN remote_agent_codebases c ON c.id = r.codebase_id
             WHERE r.completed_at IS NOT NULL AND r.completed_at > ?
@@ -536,11 +544,17 @@ def gave_up(run: dict[str, Any]) -> bool:
     on trial is reported by lib/trials.sh, which decides what happens to its work."""
     if run.get("trial") or run["status"] != "completed":
         return False
+    ended = _reason(run.get("result"))
+    return ended == GAVE_UP or (ended == ROUND_CAP and _reason(run.get("last_round")) == REVIEW_OPEN)
+
+
+def _reason(node_output: str | None) -> str | None:
+    """The `reason` of a node's JSON output, None when it has none."""
     try:
-        result = json.loads(run.get("result") or "{}")
+        result = json.loads(node_output or "{}")
     except ValueError:
-        return False
-    return isinstance(result, dict) and result.get("reason") in GAVE_UP
+        return None
+    return result.get("reason") if isinstance(result, dict) else None
 
 
 def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:

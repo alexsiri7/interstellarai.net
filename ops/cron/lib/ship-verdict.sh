@@ -225,7 +225,7 @@ ship_run_node_output() {
   shift
   [[ "$id" =~ ^[A-Za-z0-9-]+$ ]] || return 1
   for s in "$@"; do
-    [[ "$s" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    [[ "$s" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
     steps+="${steps:+, }'$s'"
   done
   [ -n "$steps" ] || return 1

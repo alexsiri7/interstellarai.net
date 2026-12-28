@@ -21,6 +21,7 @@ setup() {
 #!/usr/bin/env bash
 case "$1 $2" in
   "pr list") [ -e "$T/gh-down" ] && exit 1; cat "$T/pr" 2>/dev/null; exit 0 ;;
+  "pr view") cat "$T/merge-state" 2>/dev/null; exit 0 ;;
   "issue view") cat "$T/issue-state" 2>/dev/null || echo OPEN; exit 0 ;;
 esac
 printf 'gh %s\n' "${*//$'\n'/ }" >> "$CALLS"
@@ -169,6 +170,34 @@ fix_row() {
     trial_settle proj 7
     discarded rework
     grep -q 'pr close 9 .*after 2 fix runs it still needs work: its checks fail: tests' "$CALLS"
+}
+
+# last_round <reason> — why the run's last round wanted another.
+last_round() {
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      VALUES ('r1', 'node_completed', 'build__deliver__rounds.round', json_object('node_output', '{\"reason\":\"review_open\"}')),
+             ('r1', 'node_completed', 'build__deliver__rounds.round', json_object('node_output', '{\"reason\":\"$1\"}'));"
+}
+
+@test "rounds used up on a conflict with main, after the review passed, are no failure, even once it is resolved" {
+    run_row completed "$open"; last_round ci_pr_caused
+    echo "9 OPEN" > "$T/pr"; echo UNKNOWN > "$T/merge-state"
+    trial_settle proj 7
+    trial_branch proj "$BRANCH"
+    for state in DIRTY UNSTABLE; do
+        echo "$state" > "$T/merge-state"
+        run trial_settle proj 7
+        [ "$status" -eq 1 ]
+    done
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+}
+
+@test "rounds used up on red checks, or on an open review, are a failure" {
+    run_row completed "$open"; last_round ci_pr_caused
+    echo "9 OPEN" > "$T/pr"; echo UNSTABLE > "$T/merge-state"
+    trial_settle proj 7
+    discarded rework
 }
 
 @test "a review that ends on a question is no failure: the PR waits and can be fixed later" {

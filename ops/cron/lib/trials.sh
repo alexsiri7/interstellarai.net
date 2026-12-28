@@ -26,12 +26,14 @@
 # to Lachesis against the model (which gives the redo to a trusted one), the PR
 # is closed with its branch kept, and the issue is released. A review that ends
 # on a question or on a wrong plan is not the model's failure: the PR waits, as
-# any PR does, and lib/deadlines.sh has it fixed after a day. Resolving a
+# any PR does, and lib/deadlines.sh has it fixed after a day. Nor is a run
+# whose rounds ran out after its review passed the code, on a conflict with
+# main, a smaller shape or an open thread (_trial_review_passed). Resolving a
 # conflict with main is no fix, and stays pr-maintenance's.
 #
 # One file per open trial, TRIAL_DIR/<project>--<issue>, of key=value lines: at
 # (epoch), branch, model, and later fixes (how many fix runs were launched),
-# fix_at, discard (why) and reported; the last line of a key counts. A run whose
+# fix_at, passed (the run _trial_review_passed), discard (why) and reported; the last line of a key counts. A run whose
 # implement step never started (triage found nothing to do, a blocker, a Claude
 # limit) was no trial: its record is dropped and the ordinary paths settle it.
 # TRIAL_DIR/failed lists every "<project>#<issue>" a trial failed on.
@@ -138,9 +140,33 @@ trial_fix_started() {
   printf 'fixes=%s\nfix_at=%s\n' "$(( ${fixes:-0} + 1 ))" "$(date +%s)" >> "$f"
 }
 
+# _trial_review_passed <project> <record> <run id> <pr> <result-json> — 0 when
+# the run used up its rounds although its last review passed the code; 1 when it
+# did not, 2 when GitHub cannot say yet. Its last round names why another was
+# due. `ci_pr_caused` is a conflict with main or checks the change turned red:
+# only the first is not the model's, and only until it is resolved, so the
+# answer is kept in the record.
+_trial_review_passed() {
+  local last state
+  [ "$(_trial_get "$2" passed)" != "$3" ] || return 0
+  jq -e '.reason == "round_cap"' <<<"${5:-null}" >/dev/null 2>&1 || return 1
+  last=$(ship_run_node_output "$3" build__deliver__rounds.round rounds.round \
+    | jq -r '.reason // empty' 2>/dev/null)
+  case "$last" in
+    simplify_open|threads_open) ;;
+    ci_pr_caused)
+      state=$(gh pr view "$4" --repo "alexsiri7/$1" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null) || return 2
+      case "$state" in DIRTY) ;; UNKNOWN|"") return 2 ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+  printf 'passed=%s\n' "$3" >> "$2"
+  _trial_log "$1: PR #$4 — run $3 used up its rounds ($last) but its review passed the code: not a failure"
+}
+
 # trial_settle — 0 when the issue is an open or discarded trial's, so nothing
 # else may settle it; 1 when it is not (or no longer) a trial, or when its PR
-# waits on a question or a new plan as any PR does.
+# waits as any PR does: on a question, a new plan, or what was left once its
+# review had passed.
 trial_settle() {
   local project="$1" issue="$2" f branch at run rc id status coded finished result why="" pr pr_state fixes
   f=$(_trial_file "$project" "$issue")
@@ -185,6 +211,12 @@ trial_settle() {
   elif jq -e '.reason == "ask" or .reason == "replan"' <<<"${result:-null}" >/dev/null 2>&1; then
     return 1
   elif ! jq -e '.delivered == true or .ready == true' <<<"${result:-null}" >/dev/null 2>&1; then
+    rc=0; _trial_review_passed "$project" "$f" "$id" "$pr" "$result" || rc=$?
+    case "$rc" in
+      0) return 1 ;;
+      2) _trial_log "$project: #$issue — could not read whether PR #$pr conflicts with main, trying again next tick"
+         return 0 ;;
+    esac
     why="its review did not call it ready ($(jq -r '.reason // "no reason given"' <<<"${result:-null}" 2>/dev/null))"
   fi
   [ -n "$why" ] || return 0

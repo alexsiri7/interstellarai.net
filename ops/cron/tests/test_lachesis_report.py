@@ -376,10 +376,14 @@ class UsageTest(unittest.TestCase):
         run = {"repo": "a/b", "user_message": "fix #6", "workflow_name": "archon-ship",
                "status": "completed", "completed_at": "2026-10-06 09:00:00", "started_at": None,
                "model": "claude-sonnet-5", "tokens_in": 1, "tokens_out": 1}
-        for reason, outcomes in (("round_cap", ["rework"]), ("implement_blocked", ["rework"]),
-                                 ("ask", []), ("delivered", [])):
-            with self.subTest(reason=reason):
-                ended = {**run, "result": json.dumps({"reason": reason})}
+        for reason, last, outcomes in (
+            ("round_cap", "review_open", ["rework"]), ("round_cap", "ci_pr_caused", []),
+            ("implement_blocked", "implement_blocked", ["rework"]),
+            ("ask", "ask", []), ("delivered", "delivered", []),
+        ):
+            with self.subTest(reason=reason, last=last):
+                ended = {**run, "result": json.dumps({"reason": reason}),
+                         "last_round": json.dumps({"reason": last})}
                 calls, _, _ = lr.plan_usage([ended], [], "factory", {}, "")
                 self.assertEqual([a["outcome"] for t, a in calls if t == "report_run_outcome"], outcomes)
         trial = {**run, "result": json.dumps({"reason": "round_cap"}), "trial": True}
