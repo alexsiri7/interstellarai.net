@@ -882,6 +882,16 @@ vetted() { gh_called '^pr edit 700 --add-label archon:source-vetted$'; }
     gh_called '^pr merge 700 '
 }
 
+@test "scope: a screened launch between the PR's own and the newest still requires the check" {
+    approved 44; screened 45; approved 46
+    scoped_pr FAILURE
+    launched_for 45 archon/task-y 2026-12-01T09:10:00Z
+    launched_for 46 archon/task-z 2026-12-01T09:20:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"unsafe-change check failed (screened issue #45)"* ]]
+    not_merged; not_vetted
+}
+
 @test "scope: a PR opened after another run started is merged when both issues are vetted" {
     approved 44; approved 46
     scoped_pr FAILURE

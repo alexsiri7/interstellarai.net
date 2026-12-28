@@ -425,12 +425,14 @@ trust_record_launch() {
 }
 
 # trust_launch_issues <project> <headRefName> <createdAt> — prints the issues of
-# the runs that can have opened this PR, one per line: the one launched on its
-# head branch, and those launched after that until GitHub says the PR was
-# created. Runs overlap, so a newer launch does not make the PR's source unknown;
-# but its run could have reused the branch of this earlier, maybe approved one,
-# so a caller must judge the PR by every issue printed. Return 1 when they
-# are unknown, and 3 when that is because no launch on record ever used the branch.
+# the launch on this PR's head branch and of every launch after it until GitHub
+# says the PR was created, one per line. Runs overlap, so a newer launch does not
+# make the PR's source unknown; but its run could have reused the branch of this
+# earlier, maybe approved one, so a caller must judge the PR by every issue
+# printed. A run launched before the branch's own and still going could use it
+# too, and is not covered: the record does not say when a run ends. Return 1 when
+# the issues are unknown, and 3 when that is because no launch on record ever
+# used the branch.
 trust_launch_issues() {
   local at record="$TRUST_LAUNCH_DIR/$1"
   [ -n "$3" ] && at=$(date -d "$3" +%s 2>/dev/null) || return 1
