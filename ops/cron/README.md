@@ -962,7 +962,11 @@ closes the escalations it filed, with a comment, once their condition clears: a 
 stuck-PR one when its PR has merged or closed (an open PR keeps it, even at a newer
 SHA), the "Main CI red" issue and the main-CI `manual-review` one when every push
 workflow at main HEAD is green, the "Prod deploy failed"/"Prod deploy lagging" issues
-when prod deploys HEAD successfully (the comment cites the deploy's SHA, URL and time),
+when prod deploys HEAD successfully (the comment cites the deploy's SHA, URL and time)
+or when the latest production deployment succeeded and nothing since touches a path that
+triggers a deploy (#604: Railway `watchPatterns`, or the `push` `paths:` filter of the
+one Actions workflow behind the listed production deployments, read with PyYAML; with no
+readable filter, or one using `!`, `?`, `+`, `[]` or `\`, main HEAD is judged as usual),
 and the "Deploy down" issue when the URL answers again (its marker is cleared only once
 that close succeeds, so a failed close is retried next tick and never refiled). These
 three closes carry the `factory-closed` label (`lib/factory-close.sh`). This re-checks

@@ -1527,6 +1527,7 @@ setup_railway_watch_env() {
     load_fn railway_watch_patterns
     load_fn paths_match_watch_patterns
     load_fn deploy_relevant_change
+    load_fn deploy_workflow_paths
 }
 
 @test "check_prod_deploy does not call a frontend-only main lag behind a watchPatterns deploy" {
@@ -1594,6 +1595,101 @@ setup_railway_watch_env() {
     ! echo "docs/backend/x.md" | paths_match_watch_patterns "/backend/**"
     echo "a/b/c.py" | paths_match_watch_patterns "*.py"
     ! echo "backend/README.md" | paths_match_watch_patterns $'/backend/**\n!/backend/**/*.md'
+}
+
+# ── check_prod_deploy: the deploying workflow's paths filter (#604) ─────────
+# gut-tracker#47: Web releases production through a reusable workflow, and its
+# push trigger skips Android and docs commits, so those deploy nothing.
+
+setup_workflow_paths_env() {
+    setup_railway_watch_env
+    RAILWAY_CONFIGS=''
+    DEPLOYMENTS_FIXTURE='[{"id":9,"sha":"dep","environment":"production","created_at":"2025-12-31T00:00:00Z"},
+                          {"id":8,"sha":"dep","environment":"staging","created_at":"2025-12-31T00:00:00Z"},
+                          {"id":7,"sha":"older","environment":"production","created_at":"2025-12-30T00:00:00Z"}]'
+    RUN_PATH_9=.github/workflows/web.yml
+    RUN_PATH_7=.github/workflows/web.yml
+    WORKFLOW_YML='name: Web
+on:
+  pull_request:
+    paths: &paths
+      - "web/**"
+      - "*.toml"
+      - ".github/workflows/web-release.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+'
+    COMPARE_FIXTURE='{"status":"ahead","n":3,"files":["README.md","android/app/src/main/AndroidManifest.xml","android/gradle/libs.versions.toml"]}'
+    ISSUE_LIST_FIXTURE="$PROD_DEPLOY_ALERTS_FIXTURE"
+}
+
+# Deployment <id> links run <id>, whose workflow is $RUN_PATH_<id>; a deployment
+# with none links no run. Every workflow file reads as $WORKFLOW_YML.
+stub_gh_for_workflow_paths() {
+    stub_gh_for_railway_watch
+    eval "_railway_gh() $(declare -f gh | tail -n +2)"
+    gh() {
+        local id v
+        case "$1 $2" in
+            "api repos/alexsiri7/test-project/deployments/"*"/statuses")
+                id="${2%/statuses}"; id="${id##*/}"; v="RUN_PATH_$id"
+                [ -z "${!v:-}" ] || echo "https://github.com/alexsiri7/test-project/actions/runs/$id/job/1" ;;
+            "api repos/alexsiri7/test-project/actions/runs/"*) v="RUN_PATH_${2##*/}"; echo "${!v}" ;;
+            "api repos/alexsiri7/test-project/contents/.github/workflows/"*".yml?ref=aaa") printf '%s' "$WORKFLOW_YML" | base64 ;;
+            *) _railway_gh "$@" ;;
+        esac
+    }
+}
+
+assert_lag_filed() {
+    [ -f "$ISSUE_SENTINEL" ] && grep -q "Prod deploy lagging main" "$ISSUE_SENTINEL" && [ ! -f "$STATE_DIR/closed" ]
+}
+
+@test "check_prod_deploy closes an open lag issue, with the evidence, when main only moved outside the deploy workflow's paths" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    touch "$STATE_DIR/prod-deploy-stale-test-project-aaa"
+
+    check_prod_deploy "test-project"
+
+    [ ! -f "$ISSUE_SENTINEL" ]
+    [ ! -f "$STATE_DIR/prod-deploy-stale-test-project-aaa" ]
+    grep -qF '51 Resolved: prod deployed `dep` successfully at 2025-12-31T00:00:00Z' "$STATE_DIR/closed"
+    grep -qF 'https://github.com/alexsiri7/test-project/compare/dep...aaa' "$STATE_DIR/closed"
+}
+
+@test "check_prod_deploy still files lag when a commit matches the deploy workflow's paths, or changes that workflow" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    for changed in web/backend/app.py pyproject.toml .github/workflows/web.yml; do
+        rm -f "$ISSUE_SENTINEL" "$STATE_DIR"/prod-deploy-stale-*
+        COMPARE_FIXTURE='{"status":"ahead","n":2,"files":["README.md","'"$changed"'"]}'
+        check_prod_deploy "test-project"
+        assert_lag_filed || { echo "not filed: $changed"; return 1; }
+    done
+}
+
+@test "check_prod_deploy still files lag when the deploy workflow's paths cannot settle it" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    local filtered="$WORKFLOW_YML"
+    for doubt in no-filter negated other-trigger not-yaml unlinked second-workflow; do
+        rm -f "$ISSUE_SENTINEL" "$STATE_DIR"/prod-deploy-stale-*
+        WORKFLOW_YML="$filtered"
+        RUN_PATH_7=.github/workflows/web.yml
+        case "$doubt" in
+            no-filter) WORKFLOW_YML=$'on:\n  push:\n    branches: [main]\n' ;;
+            negated) WORKFLOW_YML=$'on:\n  push:\n    paths: ["web/**", "!web/docs/**"]\n' ;;
+            other-trigger) WORKFLOW_YML+=$'  workflow_run:\n    workflows: [CI]\n' ;;
+            not-yaml) WORKFLOW_YML='on: [' ;;
+            unlinked) RUN_PATH_7='' ;;
+            second-workflow) RUN_PATH_7=.github/workflows/api.yml ;;
+        esac
+        check_prod_deploy "test-project"
+        assert_lag_filed || { echo "not filed: $doubt"; return 1; }
+    done
 }
 
 # ── check_progress: only work that had a window counts as pending ───────────
