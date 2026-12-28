@@ -22,7 +22,8 @@
 #   2. Prod deploy failed or lagging main HEAD → file issue + fire archon (dedup by SHA;
 #      a failure at the step an open "Prod deploy failed" issue tracks → comment on it);
 #      lagging = undeployed past the repo's p95 Production-run latency + 5 min
-#      (floor 15 min, cap 1h). A successful deploy closes the open ones,
+#      (floor 15 min, cap 1h), unless nothing since the last deploy touches the
+#      paths that trigger one. A successful deploy closes the open ones,
 #      labelled factory-closed. A failed Railway deploy's stage, log tail and
 #      settings go to the run as a local file (lib/railway-evidence.sh, #568)
 #   3. Zombie archon DB runs (status=running, age >4h) → abandon
@@ -1516,6 +1517,50 @@ deploy_relevant_change() {
   echo "$cmp" | jq -r '.files[]' 2>/dev/null | paths_match_watch_patterns "$patterns"
 }
 
+# deploy_workflow_paths <project> <ref> <deployment-ids> — the `on.push.paths`
+# filter at <ref> of the Actions workflow behind the production deployments
+# <deployment-ids> (newline-separated), one per line, as root-anchored patterns
+# for paths_match_watch_patterns. The workflow's own file is added: once it
+# changed, an earlier commit may have been judged by another filter. Fails, so
+# that callers judge main HEAD, unless every deployment came from one workflow
+# (another one's filter would go unread) that a commit starts only by a push.
+deploy_workflow_paths() {
+  local project="$1" ref="$2" ids="$3" id url path workflow="" content
+  while IFS= read -r id; do
+    [ -n "$id" ] || return 1
+    url=$(gh api "repos/alexsiri7/$project/deployments/$id/statuses" \
+      --jq 'map(.log_url // empty | select(. != "")) | .[0] // empty' 2>/dev/null) || return 1
+    [[ "$url" =~ ^https://github\.com/alexsiri7/$project/actions/runs/([0-9]+) ]] || return 1
+    # The run's path is the workflow that was triggered, not a reusable one it calls.
+    path=$(gh api "repos/alexsiri7/$project/actions/runs/${BASH_REMATCH[1]}" --jq '.path // empty' 2>/dev/null) || return 1
+    path="${path%%@*}"
+    [ -n "$path" ] || return 1
+    [ "$path" = "${workflow:-$path}" ] || return 1
+    workflow="$path"
+  done <<< "$ids"
+  content=$(gh api "repos/alexsiri7/$project/contents/$workflow?ref=$ref" --jq '.content' 2>/dev/null \
+    | base64 -d 2>/dev/null) || return 1
+  printf '%s' "$content" | python3 -c '
+import sys
+try:
+    import yaml
+    doc = yaml.safe_load(sys.stdin.read())
+    on = doc["on"] if "on" in doc else doc[True]  # YAML 1.1 reads a bare "on" as true
+    paths = on["push"]["paths"]
+    if set(on) - {"push", "pull_request", "workflow_dispatch"}:
+        sys.exit(1)
+except Exception:
+    sys.exit(1)
+if not isinstance(paths, list) or not paths:
+    sys.exit(1)
+for p in paths:
+    # GitHub reads these characters differently from paths_match_watch_patterns.
+    if not isinstance(p, str) or not p.strip() or set(p) & set("!?+[]\\"):
+        sys.exit(1)
+print("\n".join("/" + p for p in paths + [sys.argv[1]]))
+' "$workflow"
+}
+
 # deploy_lag_threshold <project> <workflow_id> — seconds an undeployed main
 # HEAD may age before it counts as lagging: the p95 of recent commit →
 # Production-run latency plus a margin, clamped to [15 min, 1 h], measured on
@@ -1611,8 +1656,10 @@ Added by \`pipeline-health-cron.sh\`, which keeps one open issue per failing dep
 #   filed all the same.
 #   If nothing deployed HEAD AND HEAD older than the repo's lag threshold
 #   (deploy_lag_threshold) → file lag issue —
-#   unless the signal is a Railway deployment whose watchPatterns no commit
-#   since the latest deploy touched; then that deploy is judged instead.
+#   unless the signal is a deployment and no commit since the latest one touched
+#   the Railway watchPatterns, or the `paths:` filter of the Actions workflow,
+#   that decide what deploys; then that deploy is judged instead.
+#   A successful deploy, at HEAD or judged instead, closes the open issues.
 #   Projects with no deploy signal are skipped silently.
 # ----------------------------------------------------------------------------
 check_prod_deploy() {
@@ -1652,11 +1699,14 @@ check_prod_deploy() {
     latest_url=$(echo "$wf_run" | jq -r '.url')
     latest_wf_id=$(echo "$wf_run" | jq -r '.workflowDatabaseId // empty')
   fi
+  local prod_dep_ids=""
   if [ -z "$latest_sha" ]; then
-    local dep
-    dep=$(gh api "repos/alexsiri7/$project/deployments?per_page=10" 2>/dev/null \
-      | jq -c '[.[] | select(.environment | test("production"; "i"))] | .[0] // empty' 2>/dev/null || echo "")
+    local deps dep
+    deps=$(gh api "repos/alexsiri7/$project/deployments?per_page=10" 2>/dev/null \
+      | jq -c '[.[] | select(.environment | test("production"; "i"))]' 2>/dev/null || echo "")
+    dep=$(echo "$deps" | jq -c '.[0] // empty' 2>/dev/null || echo "")
     if [ -n "$dep" ]; then
+      prod_dep_ids=$(echo "$deps" | jq -r '.[].id')
       latest_sha=$(echo "$dep" | jq -r '.sha')
       latest_ts=$(echo "$dep" | jq -r '.created_at')
       latest_url="https://github.com/alexsiri7/$project/deployments"
@@ -1693,16 +1743,20 @@ check_prod_deploy() {
 
   # --- Nothing deployed HEAD, but maybe nothing needed to: a Railway service
   # with watchPatterns skips commits that touch none of them (punland's API
-  # watches /backend/** while its frontend ships via Cloudflare Pages). When
-  # every change since the latest production deployment is outside the watched
+  # watches /backend/** while its frontend ships via Cloudflare Pages), and so
+  # does an Actions workflow with a `paths:` filter (gut-tracker#47). When
+  # every change since the latest production deployment is outside those
   # paths, that deployment is the one prod should be on — judge it instead.
-  # No Railway config, a config without watchPatterns, a run-based signal, or
-  # any doubt in the compare all keep the HEAD judgement unchanged.
+  # No readable patterns, a run-based signal, or any doubt in the compare all
+  # keep the HEAD judgement unchanged.
+  local skipped_note=""
   if [ -z "$deploy_state" ] && [ -n "$latest_dep_id" ] && [ "$latest_sha" != "$head_sha" ]; then
     local watch
-    if watch=$(railway_watch_patterns "$project") && \
+    if { watch=$(railway_watch_patterns "$project") || \
+         watch=$(deploy_workflow_paths "$project" "$head_sha" "$prod_dep_ids"); } && \
        ! deploy_relevant_change "$project" "$latest_sha" "$head_sha" "$watch"; then
-      log "$project: main ${head_sha:0:10} touches no Railway watchPatterns since deploy ${latest_sha:0:10} — judging that deploy"
+      log "$project: main ${head_sha:0:10} touches no path that deploys since deploy ${latest_sha:0:10} — judging that deploy"
+      skipped_note=" main is at \`$head_sha\`, and nothing changed since that deploy touches a path that triggers one: https://github.com/alexsiri7/$project/compare/$latest_sha...$head_sha"
       deploy_sha="$latest_sha"
       deploy_state=$(gh api "repos/alexsiri7/$project/deployments/$latest_dep_id/statuses?per_page=1" \
         --jq '.[0].state // "pending"' 2>/dev/null || echo "pending")
@@ -1897,7 +1951,7 @@ EOF
   while IFS=$'\t' read -r issue_num kind _; do
     [ "$kind" = prod-deploy ] || continue
     factory_close_escalation "alexsiri7/$project" "$issue_num" \
-      "prod deployed \`$deploy_sha\` successfully at $deploy_ts ($deploy_url)."
+      "prod deployed \`$deploy_sha\` successfully at $deploy_ts ($deploy_url).$skipped_note"
   done < <(open_escalations "alexsiri7/$project")
 }
 
