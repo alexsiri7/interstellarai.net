@@ -403,10 +403,10 @@ for PROJECT in "${PROJECTS[@]}"; do
       skip "could not read a linked issue, or its restatement is not on record"; continue
     fi
     # Text from a public form must not decide who has access, whatever a review
-    # says of the result. The issue its run was launched for counts as a linked one.
+    # says of the result. The issues it may have been launched for count as linked ones.
     if [ -n "$HITS" ]; then
       SCREENED="" SOURCE_READ=ok
-      for K in $ISSUES $(trust_launch_issue "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')"); do
+      for K in $ISSUES $(trust_launch_issues "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')"); do
         case "$(trust_issue_screened_only "$PROJECT" "$K")" in
           true) SCREENED="$K" ;;
           false) ;;

@@ -267,10 +267,10 @@ To see what screening would decide, without writing to GitHub: `ops/cron/screen-
 
 **`unsafe-change` check on PRs from screened issues.** Some PRs are built from an issue that only screening vetted: it carries `archon:auto-approved` without the owner's `archon:approved`. `pr-maintenance-cron.sh` merges such a PR only once its `unsafe-change` check (`UNSAFE_CHANGE_CHECK`) is `SUCCESS`. Which issues a PR came from (`pr_screened_issues`, #462):
 
-- A *factory PR* is one whose head is `archon/*`, or whose author is in `TRUSTED_AUTHORS` but is not the owner. Its run writes the PR's text, so its source issue is read from the owner's record instead. Before `issue-pickup-cron.sh` or `pipeline-health-cron.sh` starts a ship run, it picks the run's branch (`archon/task-archon-ship-<uuid>`, passed as `--branch`) and appends time, issue and branch to `~/.archon/state/launches/<project>` (`TRUST_LAUNCH_DIR`). A launch that cannot be recorded does not start. The PR's source is the issue of the newest launch in that project when GitHub says the PR was created, and only if the PR's head is that launch's branch.
-- The issues a PR links (`closingIssuesReferences`, `closes/fixes/resolves #N` in its body) are judged too. On a factory PR they can only add an issue, never replace the recorded one.
+- A *factory PR* is one whose head is `archon/*`, or whose author is in `TRUSTED_AUTHORS` but is not the owner. Its run writes the PR's text, so its source issue is read from the owner's record instead. Before `issue-pickup-cron.sh` or `pipeline-health-cron.sh` starts a ship run, it picks the run's branch (`archon/task-archon-ship-<uuid>`, passed as `--branch`) and appends time, issue and branch to `~/.archon/state/launches/<project>` (`TRUST_LAUNCH_DIR`). A launch that cannot be recorded does not start. The PR's sources are the issue of the launch on its head branch and those of every launch in that project after it, up to when GitHub says the PR was created (`trust_launch_issues`). Runs overlap, and a newer one could have opened the PR on an earlier one's branch, so the PR passes only what all of them pass: one screened issue among them is enough to require the check.
+- The issues a PR links (`closingIssuesReferences`, `closes/fixes/resolves #N` in its body) are judged too. On a factory PR they can only add an issue, never replace a recorded one.
 - On a factory PR the issue's label events decide, not its current labels: an `archon:approved` approves only when the owner added it, and a removed `archon:auto-approved` still counts as screened.
-- A factory PR with no matching launch has an unknown source and is held (`needs-owner-review`), so `held-pr-review.sh` reviews it. That covers ship runs started by hand, other workflows' PRs, PRs from before this rule, and a PR opened after a newer launch started in the same project.
+- A factory PR with no matching launch has an unknown source and is held (`needs-owner-review`), so `held-pr-review.sh` reviews it. That covers ship runs started by hand, other workflows' PRs and PRs from before this rule.
 - Any other PR (the owner's, Dependabot's) is judged on its links and their current labels alone.
 
 Then, for a PR with a screened source issue:
@@ -290,7 +290,7 @@ Then, for a PR with a screened source issue:
 **What this does not cover.**
 
 - With `ARCHON_RUN_AS=asiri` the run is the owner's own OS user and can write the launch record. The rule holds only in `archon` mode.
-- The record ties a PR to the launch that opened it, not to later pushes: all runs share one OS user and one GitHub identity, so another run could push to that branch.
+- The record ties a PR to the launch that opened it, not to later pushes: all runs share one OS user and one GitHub identity, so another run could push to that branch. Nor does it see a run still going from an earlier launch open its PR on a newer one's branch.
 - Approval and `archon:source-vetted` are judged by the owner as actor. While the `archon` user's `gh` holds a working `alexsiri7` token, a run could forge those events. It still cannot write the launch record.
 - Until a project's `check.py` follows the rule above, it may report "not applicable" as `SUCCESS` for a PR that links no issue, and the gate accepts that (alexsiri7/zoomies#17 is the first to follow).
 
@@ -805,7 +805,7 @@ the PR's current head; `lib/superseded.sh` then reads it, once per version of th
 into `superseded` or `other` and the commit or PR on `main` that carries the fix. The cron
 checks the rest itself, before and after that read: the factory opened the PR from a
 branch of the same repository and it carries no `hold` or `needs-owner-review` label;
-every issue it closes, and the one its run was launched for, is closed as completed (none
+every issue it closes, and those its run may have been launched for, is closed as completed (none
 known is a no; so is a launch record that names the PR's branch but does not settle its
 issue, while a branch with no launch on record is judged by the issues the PR closes);
 `main`'s required checks pass at its head (all its checks, where the repo requires none);

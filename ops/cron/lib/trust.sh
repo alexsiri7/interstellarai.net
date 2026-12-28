@@ -15,7 +15,7 @@
 #   trust_comments_ok <project> issue|pr <number>   # no untrusted commenter?
 #   branch=$(trust_record_launch <project> <issue>) # before a ship run starts
 #   trust_is_factory_pr "<author login>" "<headRefName>"    # opened by a run?
-#   trust_launch_issue <project> <headRefName> <createdAt>  # its source issue
+#   trust_launch_issues <project> <headRefName> <createdAt> # its source issues
 #   trust_issue_screened_only <project> <issue>     # true|false, by label events
 #
 # Author lists (space-separated logins; GitHub Apps as `<slug>[bot]`), set in
@@ -424,21 +424,24 @@ trust_record_launch() {
   printf '%s\n' "$branch"
 }
 
-# trust_launch_issue <project> <headRefName> <createdAt> — prints the issue the
-# run that opened this PR was launched for. Return 1 when that is unknown: the
-# PR's head must be the branch of the newest launch at the time GitHub says the
-# PR was created, so a run gains nothing by naming a branch of its own or
-# reusing that of an earlier, approved launch. Return 3 when it is unknown
-# because no launch on record ever used that branch.
-trust_launch_issue() {
+# trust_launch_issues <project> <headRefName> <createdAt> — prints the issues of
+# the runs that can have opened this PR, one per line: the one launched on its
+# head branch, and those launched after that until GitHub says the PR was
+# created. Runs overlap, so a newer launch does not make the PR's source unknown;
+# but its run could have reused the branch of this earlier, maybe approved one,
+# so a caller must judge the PR by every issue printed. Return 1 when they
+# are unknown, and 3 when that is because no launch on record ever used the branch.
+trust_launch_issues() {
   local at record="$TRUST_LAUNCH_DIR/$1"
   [ -n "$3" ] && at=$(date -d "$3" +%s 2>/dev/null) || return 1
   [ -e "$record" ] || return 3
   [ -r "$record" ] || return 1
   awk -F'\t' -v at="$at" -v head="$2" '
     $3 == head { recorded = 1 }
-    $1 ~ /^[0-9]+$/ && $1 + 0 <= at + 0 { issue = $2; branch = $3 }
-    END { if (branch == head && issue ~ /^[0-9]+$/) print issue; else exit recorded ? 1 : 3 }' \
+    $1 !~ /^[0-9]+$/ || $1 + 0 > at + 0 { next }
+    $3 == head { own = 1; bad = 0; issues = "" }
+    own { if ($2 !~ /^[0-9]+$/) bad = 1; issues = issues $2 "\n" }
+    END { if (own && !bad) printf "%s", issues; else exit recorded ? 1 : 3 }' \
     "$record" 2>/dev/null
 }
 

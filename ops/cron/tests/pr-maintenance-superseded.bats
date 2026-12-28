@@ -179,7 +179,7 @@ CASES
     [ "$(closes)" = 1 ]
 }
 
-@test "a launch record that names the branch but not its issue keeps the PR open and unread" {
+@test "the issue of a launch that came between the run and its PR must be done too, or it keeps the PR open and unread" {
     source "$CRON_DIR/lib/trust.sh"
     mkdir -p "$TRUST_LAUNCH_DIR"
     # A later launch, of another branch, came before the PR was opened.

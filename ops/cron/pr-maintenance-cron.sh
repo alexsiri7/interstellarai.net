@@ -703,8 +703,8 @@ unsafe_change_fresh() {
   echo wait
 }
 
-# pr_source_issue_numbers <launched issue> <linked issues> <body> — the numbers
-# of the issues a PR came from, one per line: the one its run was launched for,
+# pr_source_issue_numbers <launched issues> <linked issues> <body> — the numbers
+# of the issues a PR came from, one per line: trust_launch_issues' for its run,
 # those it links, and those its body closes with a keyword.
 pr_source_issue_numbers() {
   printf '%s\n%s\n%s\n' "$1" "$2" \
@@ -715,8 +715,8 @@ pr_source_issue_numbers() {
 # pr_screened_issues <number> <view-json> <author> <headRefName> — prints "ok"
 # followed by the PR's screened-only source issues (" #44 #45", or nothing), or
 # hold <why> when they cannot be established. The issues are those the PR links,
-# plus, for a factory PR, the one its run was launched for: the run writes the
-# links, so they can add an issue but never stand in for that one, and a factory
+# plus, for a factory PR, those trust_launch_issues prints: the run writes the
+# links, so they can add an issue but never stand in for those, and a factory
 # PR with no launch on record is held (#462). JSON goes to jq through printf
 # pipes, never here-strings, which need a temp file on a full disk.
 pr_screened_issues() {
@@ -729,7 +729,7 @@ pr_screened_issues() {
   fi
   if trust_is_factory_pr "$author" "$head"; then
     factory=1
-    if ! launched=$(trust_launch_issue "$PROJECT" "$head" "$created"); then
+    if ! launched=$(trust_launch_issues "$PROJECT" "$head" "$created"); then
       echo "hold factory PR #$pr has no launch record: its source issue is unknown"; return
     fi
   fi
@@ -976,7 +976,7 @@ superseded_blocked() {
   [ "$held" = false ] || { SUPERSEDED_WHY="it is on hold"; return 0; }
   [ "$oid" = "$2" ] || { SUPERSEDED_WHY="its head moved since the review"; return 0; }
 
-  launched=$(trust_launch_issue "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
+  launched=$(trust_launch_issues "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
     SUPERSEDED_WHY="the issue its run was launched for could not be established"; return 0
   }
   for n in $(pr_source_issue_numbers "$launched" "$refs" "$body") \

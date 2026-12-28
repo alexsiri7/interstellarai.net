@@ -866,19 +866,38 @@ vetted() { gh_called '^pr edit 700 --add-label archon:source-vetted$'; }
     not_merged; not_vetted
 }
 
-@test "scope: a PR reusing the branch of an earlier, approved launch is held" {
+@test "scope: a PR on the branch of an earlier, approved launch is judged by the newer launch's issue too" {
     approved 44; screened 46
-    scoped_pr SUCCESS
+    scoped_pr FAILURE
     launched_for 46 archon/task-y 2026-12-01T09:20:00Z
     run "$CRON_DIR/pr-maintenance-cron.sh"
-    [[ "$output" == *"not merging: factory PR #700 has no launch record"* ]]
+    [[ "$output" == *"unsafe-change check failed (screened issue #46)"* ]]
     not_merged; not_vetted
     # A launch after the PR was created says nothing about it.
     : > "$STUB_GH_ARGV"
-    scoped_pr SUCCESS
+    scoped_pr FAILURE
     launched_for 46 archon/task-y 2026-12-01T09:40:00Z
     run "$CRON_DIR/pr-maintenance-cron.sh"
+    vetted
     gh_called '^pr merge 700 '
+}
+
+@test "scope: a PR opened after another run started is merged when both issues are vetted" {
+    approved 44; approved 46
+    scoped_pr FAILURE
+    launched_for 46 archon/task-y 2026-12-01T09:20:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    vetted
+    gh_called '^pr merge 700 '
+}
+
+@test "scope: a newer launch whose issue cannot be read leaves the source unknown" {
+    approved 44
+    scoped_pr SUCCESS
+    launched_for x archon/task-y 2026-12-01T09:20:00Z
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [[ "$output" == *"not merging: factory PR #700 has no launch record"* ]]
+    not_merged; not_vetted
 }
 
 @test "scope: an archon:approved the factory added itself approves nothing" {
