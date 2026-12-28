@@ -46,8 +46,8 @@ _TRIALS_SH=1
 source "$(dirname "${BASH_SOURCE[0]}")/lachesis.sh"
 # shellcheck source=lib/ship-verdict.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ship-verdict.sh"
-# shellcheck source=lib/check-runs.sh
-source "$(dirname "${BASH_SOURCE[0]}")/check-runs.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ci-refused.sh"
 
 TRIAL_DIR="${TRIAL_DIR:-$HOME/.local/state/archon-cron/trials}"
 # How long a failure Lachesis does not take is retried before the issue is
@@ -150,9 +150,10 @@ trial_fix_started() {
 # turned red: only the first is not the model's, and only until it is resolved,
 # so the answer is kept in the record. Red checks count although main conflicts
 # as well: failed ones on GitHub, or, where a project has none there, the
-# validation the CI step ran.
+# validation the CI step ran. The owner's gate and a run GitHub refused to start
+# over billing (lib/ci-refused.sh) are not about the code.
 _trial_review_passed() {
-  local round last ci view
+  local round last ci view rc
   [ "$(_trial_get "$2" passed)" != "$3" ] || return 0
   jq -e '.reason == "round_cap"' <<<"${5:-null}" >/dev/null 2>&1 || return 1
   round=$(ship_run_node_output "$3" build__deliver__rounds.round deliver__rounds.round rounds.round) || return 2
@@ -164,7 +165,11 @@ _trial_review_passed() {
       ! jq -e '.validation.passed == false' <<<"$ci" >/dev/null 2>&1 || return 1
       view=$(gh pr view "$4" --repo "alexsiri7/$1" --json mergeStateStatus,statusCheckRollup 2>/dev/null) || return 2
       case "$(jq -r '.mergeStateStatus // empty' <<<"$view" 2>/dev/null)" in
-        DIRTY) [ "$(checks_but_scope "$view")" != failed ] || return 1 ;;
+        DIRTY)
+          if [ "$(checks_but_scope "$view")" = failed ]; then
+            rc=0; ci_view_refused "alexsiri7/$1" "$view" || rc=$?
+            [ "$rc" = 0 ] || return "$rc"
+          fi ;;
         UNKNOWN|"") return 2 ;;
         *) return 1 ;;
       esac ;;
@@ -235,7 +240,7 @@ trial_settle() {
     rc=0; _trial_review_passed "$project" "$f" "$id" "$pr" "$result" || rc=$?
     case "$rc" in
       0) return 1 ;;
-      2) _trial_log "$project: #$issue — could not read how its last round ended, or whether PR #$pr conflicts with main, trying again next tick"
+      2) _trial_log "$project: #$issue — could not read how its last round ended, or how PR #$pr stands, trying again next tick"
          return 0 ;;
     esac
     why="its review did not call it ready ($(jq -r '.reason // "no reason given"' <<<"${result:-null}" 2>/dev/null))"

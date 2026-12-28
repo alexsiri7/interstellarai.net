@@ -20,6 +20,8 @@ setup() {
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
+  "api "*/jobs*) printf '{"jobs":[{"id":1,"name":"tests","status":"completed","conclusion":"failure","steps":[],"runner_id":0}]}'; exit 0 ;;
+  "api "*/annotations) [ -e "$T/refusal" ] || exit 1; cat "$T/refusal"; exit 0 ;;
   "pr list") [ -e "$T/gh-down" ] && exit 1; cat "$T/pr" 2>/dev/null; exit 0 ;;
   "pr view") printf '{"mergeStateStatus":"%s","statusCheckRollup":[%s]}' "$(cat "$T/merge-state")" "$(cat "$T/checks" 2>/dev/null)"; exit 0 ;;
   "issue view") cat "$T/issue-state" 2>/dev/null || echo OPEN; exit 0 ;;
@@ -232,6 +234,18 @@ kept() { # the trial goes on, and its PR waits as any does
     echo '{"name":"tests","conclusion":"FAILURE"}' > "$T/checks"
     trial_settle proj 7
     discarded rework
+}
+
+@test "a run GitHub refused to start over billing is no red check, and one it cannot explain waits" {
+    run_row completed "$open"; last_round ci_pr_caused
+    echo "9 OPEN" > "$T/pr"; echo DIRTY > "$T/merge-state"
+    echo '{"name":"tests","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/5/job/1"}' > "$T/checks"
+    trial_settle proj 7
+    [ ! -s "$CALLS" ]
+    run ! trial_left_draft proj "$BRANCH"
+    unset '_CI_REFUSED[alexsiri7/proj/5]'
+    echo '[{"message":"The job was not started because recent account payments have failed"}]' > "$T/refusal"
+    kept
 }
 
 @test "a failed validation is a failure although main conflicts, where GitHub has no checks" {

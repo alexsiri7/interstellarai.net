@@ -46,6 +46,11 @@ setup() {
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
 if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[%s]}' "${GH_CHECKS:-}"; fi
 [ "$1 $2" = "pr merge" ] && exit 1
+[ "$1 $2" = "pr ready" ] && echo "$3" >> "$T/readied"
+case "$1 $2" in
+  "api "*/jobs*) printf '{"jobs":[{"id":1,"name":"tests","status":"completed","conclusion":"failure","steps":[],"runner_id":0}]}' ;;
+  "api "*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
+esac
 if [ "$1 $2" = "api --paginate" ]; then
   key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
   json=$(cat "$GH_COMMENTS_DIR/$key.json" 2>/dev/null || echo '[]')
@@ -389,22 +394,48 @@ trial_on() { # trial_on <pr number> — its branch was written by a model on tri
     ! grep -q 'archon-deliver' "$STUB_ARCHON_ARGV"
 }
 
+red='{"name":"tests","conclusion":"FAILURE"}'
+gate='{"name":"unsafe-change","conclusion":"FAILURE"}'
+
 @test "a trial's red draft is fixed by its model once its review had passed it, and only then" {
-    trial_on 600
-    export TRIAL_RED_SECONDS=0 GH_CHECKS='{"name":"tests","conclusion":"FAILURE"}'
-    export GH_PR_LIST="[$(pr 600 aaaaaaa1 UNSTABLE | jq -c '.isDraft = true')]"
-    tick
-    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
-    echo passed=t1 >> "$TRIAL_DIR/proj--30"
-    tick
-    grep -q '^workflow run archon-deliver .*--adopt t1 .*its checks fail: tests' "$STUB_ARCHON_ARGV"
+    for state in UNSTABLE BLOCKED; do
+        rm -rf "$T/trials" "$T/trial.db" "$HOME/.archon"; : > "$STUB_ARCHON_ARGV"
+        trial_on 600
+        export TRIAL_RED_SECONDS=0 GH_CHECKS="$red,$gate"
+        export GH_PR_LIST="[$(pr 600 aaaaaaa1 "$state" | jq -c '.isDraft = true')]"
+        tick
+        run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+        echo passed=t1 >> "$TRIAL_DIR/proj--30"
+        tick
+        grep -q '^workflow run archon-deliver .*--adopt t1 .*its checks fail: tests\.' "$STUB_ARCHON_ARGV"
+        [ ! -e "$T/readied" ]
+    done
 }
 
 @test "a trial's PR blocked by a failed required check is fixed by its model" {
     trial_on 600
-    export TRIAL_RED_SECONDS=0 GH_CHECKS='{"name":"tests","conclusion":"FAILURE"}'
+    export TRIAL_RED_SECONDS=0 GH_CHECKS="$red"
     export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED)]"
     tick
     grep -q '^workflow run archon-deliver .*--adopt t1 ' "$STUB_ARCHON_ARGV"
     run ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's PR whose checks GitHub refused to start over billing is not fixed" {
+    trial_on 600
+    export TRIAL_RED_SECONDS=0
+    export GH_CHECKS='{"name":"tests","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/5/job/1"}'
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED)]"
+    tick
+    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's draft with only the owner's gate red is marked ready for the owner, not fixed" {
+    trial_on 600; echo passed=t1 >> "$TRIAL_DIR/proj--30"
+    export TRIAL_RED_SECONDS=0 GH_CHECKS="{\"name\":\"tests\",\"conclusion\":\"SUCCESS\"},$gate"
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED | jq -c '.isDraft = true')]"
+    tick
+    [ "$(cat "$T/readied")" = 600 ]
+    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+    run ! grep -q '^discard=' "$TRIAL_DIR/proj--30"
 }
