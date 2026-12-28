@@ -358,3 +358,27 @@ ended_run() { # ended_run <id> <status> <number> [<started_at>] — one archon-a
     tick
     [ "$(launches)" -eq 1 ]
 }
+
+# --- Coding trials (lib/trials.sh): no other model repairs a trial's code ---
+
+trial_on() { # trial_on <pr number> — its branch was written by a model on trial
+    export TRIAL_DIR="$T/trials"; mkdir -p "$TRIAL_DIR"
+    printf 'at=1\nbranch=archon/task-archon-ship-block-%s\nmodel=antigravity/m\n' "$1" > "$TRIAL_DIR/proj--30"
+}
+
+@test "a trial's PR its review says to correct is marked for discard, not corrected" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    [ "$(launches)" -eq 0 ]
+    grep -q '^discard=.*review' "$TRIAL_DIR/proj--30"
+}
+
+@test "a trial's PR behind main is still brought up to date" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    tick
+    [ "$(launches)" -eq 1 ]
+    ! grep -q '^discard=' "$TRIAL_DIR/proj--30"
+}

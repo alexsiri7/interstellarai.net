@@ -104,6 +104,10 @@ source "$SCRIPT_DIR/lib/lachesis.sh"
 source "$SCRIPT_DIR/lib/severity.sh"
 # shellcheck source=lib/owner-conditions.sh
 source "$SCRIPT_DIR/lib/owner-conditions.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
+# shellcheck source=lib/issue-size.sh
+source "$SCRIPT_DIR/lib/issue-size.sh"
 LACHESIS_PICKUP_ON=0
 lachesis_pickup_enabled && LACHESIS_PICKUP_ON=1
 
@@ -1568,6 +1572,7 @@ lachesis_try() {
     CLAIM_RESERVED_LABEL="archon:skipped"
     return 2
   fi
+  issue_size_ensure "$project" "$issue" <<<"$view"
   fire_ship "$project" "$issue"
 }
 
@@ -1790,6 +1795,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   dedupe_sentry "$PROJECT"
   settle_parked "$PROJECT"
   screen_bridge_issues "$PROJECT"
+  trials_settle_project "$PROJECT"
   unstick_stale "$PROJECT"
   if [ "$LACHESIS_PICKUP_ON" = 1 ]; then
     lachesis_pick "$PROJECT"

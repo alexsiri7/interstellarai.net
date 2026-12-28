@@ -21,7 +21,8 @@ Run by lachesis-report.sh every 15 minutes, as asiri:
 
 2. Usage. Every archon workflow run that finished since the last report is read
    from archon.db: its repository, the issue or pull request its message names,
-   its kind of work (from the workflow), its tokens and its main model. Each is
+   its kind of work (from the workflow), its tokens and its main model (for a coding
+   run whose code an Antigravity model wrote, that model). Each is
    reported with report_usage, on the account the archon shim recorded for its
    launch in the run ledger (lib/quota-pause.sh quota_record_launch), or
    LACHESIS_RUN_ACCOUNT when the ledger names none. A run whose
@@ -40,6 +41,8 @@ Env:
   LACHESIS_FUEL_SOURCES   account=path[:path...][;account=...]
   LACHESIS_RUN_ACCOUNT    default factory: the account of a run the ledger does not name
   LACHESIS_RUN_LEDGER     default ~/.local/state/archon-cron/run-accounts.tsv
+  LACHESIS_MODEL_LEDGER   default ~/.local/state/archon-cron/run-models.tsv: the Antigravity
+                          model each coding run was given (lib/quota-pause.sh)
   LACHESIS_FUEL_MAX_AGE_HOURS  default 2: older plan-usage.json records are not reported
   LACHESIS_FUEL_REFRESH_MINUTES  default 25: older readings are refreshed by a fuel probe
   ARCHON_MAIN_ACCOUNT     on: main may be probed (lachesis-report.sh sets it from the owner's flag)
@@ -418,9 +421,12 @@ def _read_runs(db: str, since: str) -> Iterator[tuple[dict[str, Any], list[dict[
     conn.row_factory = sqlite3.Row
     try:
         runs = conn.execute(
-            """
+            r"""
             SELECT r.id, r.workflow_name, r.user_message, r.status, r.completed_at,
-                   r.started_at, c.name AS repo
+                   r.started_at, c.name AS repo,
+                   EXISTS (SELECT 1 FROM remote_agent_workflow_events e
+                           WHERE e.workflow_run_id = r.id
+                             AND e.step_name LIKE '%implement\_\_implement%' ESCAPE '\') AS coded
             FROM remote_agent_workflow_runs r
             LEFT JOIN remote_agent_codebases c ON c.id = r.codebase_id
             WHERE r.completed_at IS NOT NULL AND r.completed_at > ?
@@ -504,6 +510,14 @@ def run_account(run: dict[str, Any], ledger: list[tuple[int, str, str, str]], de
         if workflow == run.get("workflow_name") and text == message and start - 900 <= epoch <= start + 120:
             account = name
     return account
+
+
+def coding_model(run: dict[str, Any], models: list[tuple[int, str, str, str]]) -> dict[str, Any]:
+    """*run* with the Antigravity model that wrote its code, when it was given one and its
+    implement step started: the plan and the review are Claude's and use more tokens, but the
+    run is that model's to be judged on."""
+    given = run_account(run, models, "") if run.get("coded") else ""
+    return {**run, "model": given} if given else run
 
 
 def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:
@@ -607,7 +621,14 @@ def main(argv: list[str]) -> int:
         os.environ.get("LACHESIS_RUN_LEDGER")
         or str(Path.home() / ".local/state/archon-cron/run-accounts.tsv")
     )
-    runs = finished_runs(os.environ.get("ARCHON_DB", DEFAULT_DB), state["since"])
+    models = read_ledger(
+        os.environ.get("LACHESIS_MODEL_LEDGER")
+        or str(Path.home() / ".local/state/archon-cron/run-models.tsv")
+    )
+    runs = [
+        coding_model(run, models)
+        for run in finished_runs(os.environ.get("ARCHON_DB", DEFAULT_DB), state["since"])
+    ]
     calls, failed, since = plan_usage(
         runs, ledger, default_account, state.get("failed", {}), state["since"]
     )

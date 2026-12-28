@@ -62,6 +62,8 @@ source "$SCRIPT_DIR/lib/held-review.sh"
 source "$SCRIPT_DIR/lib/merge-precondition.sh"
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 LOG_PREFIX="[pr-maintenance]"
 # Same directory the crontab sends this script's own log to; survives a reboot
@@ -576,6 +578,31 @@ close_failed_run_pr() {
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
+}
+
+# trial_needs_repair <number> <headRefName> <headRefOid> <state> <correct> —
+# true when the PR is a trial's (lib/trials.sh) and what it needs is a change to
+# its code, which no other model makes: it is discarded once its review asks for
+# a correction, or its checks have failed on one head for TRIAL_RED_SECONDS. A
+# conflict with main is no repair, and goes to archon-pr-maintenance.
+TRIAL_RED_SECONDS="${TRIAL_RED_SECONDS:-3600}"
+trial_needs_repair() {
+  local pr="$1" head="$2" sha="$3" state="$4" correct="$5" checks
+  trial_branch "$PROJECT" "$head" || return 1
+  if [ "$correct" = 1 ]; then
+    trial_discard_request "$PROJECT" "$head" "its review asks for a correction"
+    log "$PROJECT: PR #$pr is a trial whose review asks for a correction — to be discarded"
+    return 0
+  fi
+  case "$state" in BEHIND|DIRTY) return 1 ;; esac
+  checks=$(failing_check_names "$pr") || return 0
+  if [ -z "$checks" ]; then
+    rm -f "$MAINTENANCE_STATE_DIR/${PROJECT}-${pr}.trial-red-seen"
+  elif [ "$(head_unchanged_for "$pr" "$sha" trial-red-seen)" -ge "$TRIAL_RED_SECONDS" ]; then
+    trial_discard_request "$PROJECT" "$head" "its checks fail: ${checks//$'\n'/, }"
+    log "$PROJECT: PR #$pr is a trial whose checks fail — to be discarded"
+  fi
+  return 0
 }
 
 # list_prs full|merge <jq select expression> — open PRs of the current repo
@@ -1139,6 +1166,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     while IFS=$'\t' read -r PR HEAD HOLD SHA _ _ BODY; do
       [ -n "$PR" ] || continue
       RUN=$(archon_branch_failed_run "$HEAD") || continue
+      # issue-pickup discards a failed trial (lib/trials.sh).
+      trial_branch "$PROJECT" "$HEAD" && continue
       pr_on_hold "$PR" "$HOLD" && continue
       failed_run_released "$PR" "$RUN" && continue
       REPORT_RC=0
@@ -1498,6 +1527,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       [ "$TRUST_RC" = 1 ] && deadline_mark untrusted "$PROJECT" "$PR" "$SHA" "$HEAD" "untrusted comments or reviews"
       continue
     fi
+    trial_needs_repair "$PR" "$HEAD" "$SHA" "$STATE" "$CORRECT" && continue
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
       ACTIONABLE_NEED="a review correction"

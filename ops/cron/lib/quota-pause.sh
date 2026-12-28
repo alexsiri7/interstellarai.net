@@ -88,6 +88,10 @@ quota_pause_until() {
 # for report_usage's account.
 QUOTA_LEDGER="${QUOTA_LEDGER:-$HOME/.local/state/archon-cron/run-accounts.tsv}"
 QUOTA_LEDGER_MAX="${QUOTA_LEDGER_MAX:-20000}"
+# The same record of which Antigravity model a coding run was given, with the
+# model where the account is: most of such a run's tokens are Claude's, so
+# lachesis_report.py cannot tell from them whose code it was.
+QUOTA_MODEL_LEDGER="${QUOTA_MODEL_LEDGER:-$HOME/.local/state/archon-cron/run-models.tsv}"
 
 # quota_run_message <args after the workflow name...> — the message of an
 # `archon workflow run`, as the CLI stores it: every argument that is neither a
@@ -163,9 +167,10 @@ quota_pause_until_account() {
 # for that account is the safety net when fuel is stale. QUOTA_RUN_SIZE, when
 # set, goes along as the run's size: route_run offers a model on trial only for
 # a sized run. QUOTA_RUN_REPO and QUOTA_RUN_ISSUE, set together, name the
-# issue, so a trial that failed on it is redone by a trusted model. A sized
-# ask that is refused, or that names an Antigravity model which cannot launch
-# here, is asked again without the size. Returns 0
+# issue, so a trial that failed on it is redone by a trusted model, and stand
+# in for the size: Lachesis then uses the one it has for the issue. An ask with
+# either that is refused, or that names an Antigravity model which cannot launch
+# here, is asked again without them. Returns 0
 # launch, 1 hold (one log line why), 2 route_run could not be read.
 quota_route_account() {
   local kind="${QUOTA_RUN_KIND:-implementation}" json via account reason until on
@@ -178,7 +183,7 @@ quota_route_account() {
      + (if $r != "" and $i != "" then {repo: $r, issue: ($i | tonumber)} else {} end)')
   if ! json=$(lachesis_call route_run "$args" 2>/dev/null) \
       || ! jq -e 'has("via")' <<<"$json" >/dev/null 2>&1; then
-    if [ -n "${QUOTA_RUN_SIZE:-}" ]; then
+    if [ -n "${QUOTA_RUN_SIZE:-}${QUOTA_RUN_ISSUE:-}" ]; then
       echo "$(date -Is) [lachesis-route] $1: route_run gave no answer for a sized $kind — asking without the size"
       QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
       return
@@ -192,7 +197,7 @@ quota_route_account() {
   # shellcheck source=lib/antigravity.sh
   source "$(dirname "${BASH_SOURCE[0]}")/antigravity.sh"
   # A sized ask may draw a Requesty trial, which nothing here can launch.
-  if [ -n "${QUOTA_RUN_SIZE:-}" ] && [ "$via" != allowance ] \
+  if [ -n "${QUOTA_RUN_SIZE:-}${QUOTA_RUN_ISSUE:-}" ] && [ "$via" != allowance ] \
       && [ "$via" != "$ANTIGRAVITY_PROVIDER_ID" ]; then
     QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
     return
@@ -200,12 +205,14 @@ quota_route_account() {
   if [ "$via" = "$ANTIGRAVITY_PROVIDER_ID" ]; then
     # An Antigravity model (lib/antigravity.sh, #358): its tiers go to agy, and
     # any node that pins Claude runs on the factory account, so the factory's
-    # hold applies.
-    mapfile -t model_args < <(antigravity_model_args "$json")
+    # hold applies. Coding work is planned and reviewed by Claude, on the
+    # account route_run names for it.
+    account="${account:-factory}"
+    mapfile -t model_args < <(antigravity_model_args "$json" "$kind")
     # The size is what drew a trial. Where agy cannot take it (switch off, the
     # factory account held), the run still goes to a Claude account.
-    if [ -n "${QUOTA_RUN_SIZE:-}" ] && { [ "${#model_args[@]}" -eq 0 ] \
-        || [ "$(quota_pause_until_account factory)" -gt 0 ]; }; then
+    if [ -n "${QUOTA_RUN_SIZE:-}${QUOTA_RUN_ISSUE:-}" ] && { [ "${#model_args[@]}" -eq 0 ] \
+        || [ "$(quota_pause_until_account "$account")" -gt 0 ]; }; then
       echo "$(date -Is) [lachesis-route] $1: Antigravity cannot take this $kind here — asking without the size"
       QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" quota_route_account "$1"
       return
@@ -214,8 +221,7 @@ quota_route_account() {
       echo "$(date -Is) [lachesis-route] $1: Lachesis names Antigravity for $kind, but it is off here, the factory does not run as archon, or the model is not usable — no launch"
       return 1
     fi
-    account=factory
-    on="antigravity/$(jq -r '.model' <<<"$json") on factory"
+    on="antigravity/$(jq -r '.model' <<<"$json") on $account"
   elif [ "$via" != allowance ] || [ -z "$account" ]; then
     echo "$(date -Is) [lachesis-route] $1: no Claude account for $kind — ${reason:-route_run named none}"
     return 1

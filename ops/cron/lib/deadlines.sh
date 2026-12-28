@@ -76,6 +76,9 @@ STALL_WINDOW_SECONDS="${STALL_WINDOW_SECONDS:-86400}"
 # Open PRs carrying these labels are parked on purpose and are not "work".
 STALL_IGNORE_LABELS="${STALL_IGNORE_LABELS:-hold needs-owner-review}"
 
+# shellcheck source=lib/trials.sh
+source "$(dirname "${BASH_SOURCE[0]}")/trials.sh"
+
 # deadline_now — the clock (DEADLINE_NOW overrides it for tests).
 deadline_now() { echo "${DEADLINE_NOW:-$(date +%s)}"; }
 
@@ -230,6 +233,11 @@ deadline_escalate() {
       continue
     fi
     if _deadline_protected "$project"; then
+      continue
+    fi
+    # No model repairs another's trial: it is discarded instead (lib/trials.sh).
+    if trial_discard_request "$project" "$branch" "it stood unmerged for a day: $reason"; then
+      log "deadline: $kind $project #$num is a trial — to be discarded, not salvaged"
       continue
     fi
     if [ "$launched" -ge "$DEADLINE_SALVAGE_MAX" ]; then

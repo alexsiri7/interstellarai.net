@@ -48,10 +48,24 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         # A triage run is 1 point of work on the issue its message names, in the
         # project the launcher stands in. Without a size Lachesis offers no
         # trial, so no new model would ever earn trust.
-        QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE=""
+        QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" run_branch=""
         if [ "$QUOTA_RUN_KIND" = triage ]; then
             if [[ "$run_message" =~ \#([0-9]+) ]]; then
                 QUOTA_RUN_SIZE=1 QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
+            fi
+        elif [[ "${3:-}" =~ ^archon-ship(-block)?$ && "$run_message" =~ ^fix\ \#([0-9]+)$ ]]; then
+            # A ship run names its issue, which Lachesis has the size of. Only
+            # one whose branch is known: lib/trials.sh finds the run by it. An
+            # issue a trial failed on goes to a trusted model whatever Lachesis
+            # has heard of the failure.
+            run_issue="${BASH_REMATCH[1]}"
+            run_args=("${@:4}")
+            for i in "${!run_args[@]}"; do
+                [ "${run_args[$i]}" = --branch ] && run_branch="${run_args[$((i + 1))]:-}"
+            done
+            if [ -n "$run_branch" ] && source "$shim_lib/trials.sh" 2>/dev/null \
+                    && ! trial_failed_before "${PWD##*/}" "$run_issue"; then
+                QUOTA_RUN_ISSUE="$run_issue" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
             fi
         fi
         export QUOTA_RUN_SIZE QUOTA_RUN_REPO QUOTA_RUN_ISSUE
@@ -67,7 +81,19 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         # main took it, or routed: its one log line.
         [ -n "$held" ] && echo "$held" >&2
         quota_record_launch "$QUOTA_ACCOUNT" "${3:-}" "$run_message"
-        # An Antigravity route's tier flags, right after the workflow name.
+        # Coding work on an Antigravity model is watched until it merges or is
+        # discarded (lib/trials.sh). One that cannot be put on record is not
+        # given to the model: Claude runs it.
+        if [ "$QUOTA_RUN_KIND" = implementation ] && [ "${#QUOTA_MODEL_ARGS[@]}" -gt 0 ]; then
+            run_model="${QUOTA_MODEL_ARGS[1]#*=}"
+            if [ -n "$QUOTA_RUN_ISSUE" ] && trial_record "${PWD##*/}" "$QUOTA_RUN_ISSUE" "$run_branch" "$run_model"; then
+                QUOTA_LEDGER="$QUOTA_MODEL_LEDGER" quota_record_launch "$run_model" "${3:-}" "$run_message"
+            else
+                echo "archon: could not record this run for $run_model — Claude runs all of it" >&2
+                QUOTA_MODEL_ARGS=()
+            fi
+        fi
+        # An Antigravity route's model flags, right after the workflow name.
         [ "${#QUOTA_MODEL_ARGS[@]}" -eq 0 ] || set -- "$1" "$2" "$3" "${QUOTA_MODEL_ARGS[@]}" "${@:4}"
         [ "$QUOTA_ACCOUNT" = factory ] || set -- --account "$QUOTA_ACCOUNT" "$@"
     fi

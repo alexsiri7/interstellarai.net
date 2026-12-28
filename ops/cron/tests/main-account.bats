@@ -457,6 +457,63 @@ antigravity_on() {
     export ROUTE_JSON='{"via": "antigravity", "model": "gemini-3.8-flash-medium", "trial": true, "reason": "trial"}'
 }
 
+# antigravity_code — what a coding run on that model needs too: the plugin
+# version that can run the implement step, and a place to record the trial.
+antigravity_code() {
+    antigravity_on
+    export ANTIGRAVITY_STATE_DIR="$T/agy" ANTIGRAVITY_PLUGIN=a/b@v2 TRIAL_DIR="$T/trials"
+    mkdir -p "$ANTIGRAVITY_STATE_DIR" "$T/proj"
+    echo a/b@v2 > "$ANTIGRAVITY_STATE_DIR/plugin-ready"
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv" QUOTA_MODEL_LEDGER="$T/models.tsv"
+    cd "$T/proj"
+}
+SHIP_BRANCH=archon/task-archon-ship-1
+ship() { ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship --branch "$SHIP_BRANCH" "fix #12"; }
+
+@test "route on: a ship run names its issue, and an Antigravity model gets the implement step alone, on record" {
+    route_on; antigravity_code
+    ship
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"implementation","repo":"alexsiri7/proj","issue":12}' "$LACHESIS_ARGV"
+    m=antigravity/gemini-3.8-flash-medium
+    grep -q "archon-as-archon workflow run archon-ship --model @implementer=$m --branch $SHIP_BRANCH fix #12$" "$T/argv"
+    run ! grep -qE -- '--model (small|medium|large)=' "$T/argv"
+    grep -qx "branch=$SHIP_BRANCH" "$T/trials/proj--12"
+    grep -qx "model=$m" "$T/trials/proj--12"
+    grep -qP "^\\d+\t$m\tarchon-ship\tfix #12$" "$T/models.tsv"
+    grep -qP '^\d+\tfactory\tarchon-ship\tfix #12$' "$T/ledger.tsv"
+}
+
+@test "route on: a trial's Claude work runs on the account Lachesis names" {
+    route_on; antigravity_code
+    export ROUTE_JSON='{"via": "antigravity", "model": "gemini-3.8-flash-medium", "account": "main", "trial": true, "reason": "trial"}'
+    usage "$T/main/plan-usage.json" 5 1 $((2 * DAY))
+    ship
+    [ "$status" -eq 0 ]
+    grep -qP '^\d+\tmain\tarchon-ship\tfix #12$' "$T/ledger.tsv"
+    [ -e "$T/trials/proj--12" ]
+}
+
+@test "route on: a trial that cannot be put on record is run by Claude alone" {
+    route_on; antigravity_code
+    : > "$T/file"; export TRIAL_DIR="$T/file/trials"
+    ship
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Claude runs all of it"* ]]
+    grep -q "archon-as-archon workflow run archon-ship --branch $SHIP_BRANCH fix #12$" "$T/argv"
+    [ ! -e "$T/models.tsv" ]
+}
+
+@test "route on: an issue a trial failed on is asked for without naming it, and gets no trial" {
+    route_on; antigravity_code
+    mkdir -p "$TRIAL_DIR"; echo "proj#12" > "$TRIAL_DIR/failed"
+    ship
+    grep -qx 'route_run {"kind":"implementation"}' "$LACHESIS_ARGV"
+    run ! grep -q '"issue"' "$LACHESIS_ARGV"
+    run ! grep -q -- --model "$T/argv"
+    [ ! -e "$TRIAL_DIR/proj--12" ]
+}
+
 @test "route on: an Antigravity model binds the tiers of any launcher's run, on factory" {
     route_on; antigravity_on
     export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
@@ -469,7 +526,7 @@ antigravity_on() {
 }
 
 @test "route on: an Antigravity model while the factory is held — refused" {
-    route_on; antigravity_on; hold_run factory
+    route_on; antigravity_code; hold_run factory
     ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship "fix #12"
     [ "$status" -eq 75 ]
     [[ "$output" == *"names antigravity/gemini-3.8-flash-medium on factory, but its last run hit the rate limit until"* ]]

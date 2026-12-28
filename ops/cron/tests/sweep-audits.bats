@@ -236,11 +236,11 @@ sqlite3.connect(sys.argv[1]).executescript("""
     CREATE TABLE remote_agent_codebases (id, name);
     CREATE TABLE remote_agent_workflow_runs (id, codebase_id, workflow_name, user_message,
         status, completed_at, started_at);
-    CREATE TABLE remote_agent_workflow_events (workflow_run_id, event_type, data);
+    CREATE TABLE remote_agent_workflow_events (workflow_run_id, event_type, data, step_name);
     INSERT INTO remote_agent_codebases VALUES ('c', 'alexsiri7/reli');
     INSERT INTO remote_agent_workflow_runs VALUES ('r', 'c', 'archon-security-audit', '',
         'completed', datetime('now', '+1 minute'), datetime('now'));
-    INSERT INTO remote_agent_workflow_events VALUES ('r', 'node_completed',
+    INSERT INTO remote_agent_workflow_events (workflow_run_id, event_type, data) VALUES ('r', 'node_completed',
         '{"tokens":{"input":100,"output":10},"model_usage":{"resolved":"claude-opus-4-8"}}');
 """)
 PY

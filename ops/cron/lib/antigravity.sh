@@ -55,7 +55,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/ship-breaker.sh"
 ANTIGRAVITY_FLAG="${ANTIGRAVITY_FLAG:-$HOME/.config/archon-cron/antigravity}"
 antigravity_enabled() { lachesis_flag_on "$ANTIGRAVITY_FLAG" ANTIGRAVITY; }
 
-ANTIGRAVITY_PLUGIN="${ANTIGRAVITY_PLUGIN:-alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.1.0}"
+ANTIGRAVITY_PLUGIN="${ANTIGRAVITY_PLUGIN:-alexsiri7/Archon/plugins/provider-antigravity@provider-antigravity-v0.2.0}"
 ANTIGRAVITY_PROVIDER_ID=antigravity
 ANTIGRAVITY_STATE_DIR="${ANTIGRAVITY_STATE_DIR:-$HOME/.archon/pipeline-health-state/antigravity}"
 ANTIGRAVITY_ISSUE_REPO="${ANTIGRAVITY_ISSUE_REPO:-alexsiri7/interstellarai.net}"
@@ -89,26 +89,41 @@ antigravity_login_cmd() {
   fi
 }
 
-# antigravity_plugin_ensure — install the provider plugin for the factory's
-# engine when it is missing. 0 installed or already there, 1 not (logged).
+# antigravity_plugin_ready — whether antigravity_plugin_ensure has seen the
+# pinned version installed. Coding work needs it: a plugin before 0.2.0 cannot
+# run the implement step, which returns structured output.
+antigravity_plugin_ready() {
+  [ "$(cat "$ANTIGRAVITY_STATE_DIR/plugin-ready" 2>/dev/null)" = "$ANTIGRAVITY_PLUGIN" ]
+}
+
+# antigravity_plugin_ensure — install the pinned provider plugin for the
+# factory's engine when it is missing, and update it when another version is
+# there. 0 installed or already there, 1 not (logged).
 # An engine older than the plugin's compatibility refuses the install until
 # archon-update moves it on, so a first failure is only logged; one still
 # failing on a later day sends an ntfy each day until the install succeeds.
 antigravity_plugin_ensure() {
-  local list out since failing="$ANTIGRAVITY_STATE_DIR/plugin.failing"
-  if list=$(antigravity_as_factory timeout 60 archon plugin list 2>/dev/null) \
-      && grep -q "provider-antigravity" <<<"$list"; then
+  local list line out since verb=add failing="$ANTIGRAVITY_STATE_DIR/plugin.failing"
+  antigravity_plugin_ready && return 0
+  # `plugin list` prints "<id>  <kind>  <tag>  <commit>  archon <range>"; `plugin
+  # add` refuses an id that is installed, whatever its version.
+  list=$(antigravity_as_factory timeout 60 archon plugin list 2>/dev/null) || list=""
+  line=$(grep -F "${ANTIGRAVITY_PLUGIN%@*} " <<<"$list") || line=""
+  [ -z "$line" ] || verb=update
+  mkdir -p "$ANTIGRAVITY_STATE_DIR"
+  if [[ " $line " == *" ${ANTIGRAVITY_PLUGIN##*@} "* ]]; then
     rm -f "$failing"
+    echo "$ANTIGRAVITY_PLUGIN" > "$ANTIGRAVITY_STATE_DIR/plugin-ready"
     return 0
   fi
-  if out=$(antigravity_as_factory timeout 300 archon plugin add "$ANTIGRAVITY_PLUGIN" 2>&1); then
+  if out=$(antigravity_as_factory timeout 300 archon plugin "$verb" "$ANTIGRAVITY_PLUGIN" 2>&1); then
     log "antigravity: installed $ANTIGRAVITY_PLUGIN for $(antigravity_account)"
     rm -f "$failing"
+    echo "$ANTIGRAVITY_PLUGIN" > "$ANTIGRAVITY_STATE_DIR/plugin-ready"
     return 0
   fi
   out=$(printf '%s\n' "$out" | tail -1)
   log "antigravity: plugin install not done yet: $out"
-  mkdir -p "$ANTIGRAVITY_STATE_DIR"
   [ -s "$failing" ] || date +%F > "$failing"
   since=$(cat "$failing")
   [ "$since" = "$(date +%F)" ] && return 1
@@ -217,9 +232,10 @@ antigravity_daily() {
   local stamp="$ANTIGRAVITY_STATE_DIR/last-check" today detail
   antigravity_enabled || return 0
   today=$(date +%F)
+  # Outside the daily stamp: a newly pinned version goes in at the next tick.
+  antigravity_plugin_ensure || true
   [ "$(cat "$stamp" 2>/dev/null)" = "$today" ] && return 0
   mkdir -p "$ANTIGRAVITY_STATE_DIR"
-  antigravity_plugin_ensure || true
   if detail=$(antigravity_probe); then
     log "antigravity: $(antigravity_account) login ok"
     antigravity_recovered
@@ -283,9 +299,13 @@ antigravity_quota_report() {
   return 0
 }
 
-# antigravity_model_args <route_run json> — print one flag per line for
+# antigravity_model_args <route_run json> [kind] — print one flag per line for
 # `archon workflow run` when route_run names an Antigravity model
-# (via "antigravity"); print nothing for any other route. The model must look
+# (via "antigravity"); print nothing for any other route. Coding work (kind
+# implementation) binds only the implement step's @implementer alias: the plan,
+# the review and every other step stay on Claude, so no model reviews code
+# written by itself (the owner's rule, 2026-12-28). It also needs the pinned
+# plugin (antigravity_plugin_ready). Any other kind binds every tier. The model must look
 # like an agy model id, so an unexpected value never reaches the command line.
 # Only under ARCHON_RUN_AS=archon: the archon shim is what puts these flags on
 # every launch, and agy is logged in for the archon user only.
@@ -296,6 +316,11 @@ antigravity_model_args() {
   [ "$via" = "$ANTIGRAVITY_PROVIDER_ID" ] || return 0
   model=$(jq -r '.model // empty' <<<"$1" 2>/dev/null)
   [[ "$model" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || return 0
+  if [ "${2:-}" = implementation ]; then
+    antigravity_plugin_ready || return 0
+    printf '%s\n' --model "@implementer=$ANTIGRAVITY_PROVIDER_ID/$model"
+    return 0
+  fi
   for tier in small medium large; do
     printf '%s\n' --model "$tier=$ANTIGRAVITY_PROVIDER_ID/$model"
   done
