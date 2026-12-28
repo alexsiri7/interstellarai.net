@@ -162,13 +162,14 @@ Either way, then remove the archon:in-progress label from that issue, so issue p
   printf '%s %s' "$what" "Otherwise leave one clear comment on it saying what is wrong and the exact decision a human must make, and change nothing else. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
 }
 
-# _deadline_launch <project> <prompt> <logfile> — archon-assist in the
+# _deadline_launch <project> <logfile> <workflow> <args...> — a run in the
 # project's clone, detached (the same launch check_pr_ci_retry makes).
 _deadline_launch() {
-  local repo_dir="$BASE_DIR/$1"
+  local repo_dir="$BASE_DIR/$1" logf="$2"
+  shift 2
   (
     cd "$repo_dir" || exit 1
-    CLAUDECODE=0 nohup archon workflow run archon-assist "$2" > "$3" 2>&1 &
+    CLAUDECODE=0 nohup archon workflow run "$@" > "$logf" 2>&1 &
     disown
   )
 }
@@ -179,7 +180,7 @@ deadline_escalate() {
   [ -d "$DEADLINE_STATE_DIR" ] || return 0
   local now f kind project num first last sha branch reason notified salvaged salvaged_at age
   local -a batch=() batch_files=()
-  local launched=0 gate="" ckind rc logf   # gate: "" unchecked, ok, or why launches are held
+  local launched=0 gate="" ckind rc logf run   # gate: "" unchecked, ok, or why launches are held
   now=$(deadline_now)
   for f in "$DEADLINE_STATE_DIR"/*--*--*; do
     [ -f "$f" ] || continue
@@ -235,11 +236,14 @@ deadline_escalate() {
     if _deadline_protected "$project"; then
       continue
     fi
-    # No model repairs another's trial: it is discarded instead (lib/trials.sh).
-    if trial_discard_request "$project" "$branch" "it stood unmerged for a day: $reason"; then
-      log "deadline: $kind $project #$num is a trial — to be discarded, not salvaged"
-      continue
-    fi
+    # The model on trial fixes its own PR, and Claude reviews it (lib/trials.sh).
+    rc=0; trial_fix_run "$project" "$branch" "$num" "unmerged for a day: $reason" || rc=$?
+    case "$rc" in
+      0) run=("${TRIAL_FIX_RUN[@]}") ;;
+      1) run=(archon-assist "$(deadline_prompt "$kind" "$project" "$num" "$reason")") ;;
+      *) log "deadline: $kind $project #$num is a trial with no fix run to launch now"
+         continue ;;
+    esac
     if [ "$launched" -ge "$DEADLINE_SALVAGE_MAX" ]; then
       log "deadline: $kind $project #$num due for salvage — $DEADLINE_SALVAGE_MAX already launched this tick"
       continue
@@ -274,8 +278,9 @@ deadline_escalate() {
     fi
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     logf="$LOG_DIR/deadline-salvage-$project-$num-$(date +%Y%m%d-%H%M%S).log"
-    log "deadline: $kind $project #$num parked $((age / 3600))h — firing archon-assist salvage (log $logf)"
-    _deadline_launch "$project" "$(deadline_prompt "$kind" "$project" "$num" "$reason")" "$logf"
+    log "deadline: $kind $project #$num parked $((age / 3600))h — firing ${run[0]} salvage (log $logf)"
+    [ "${run[0]}" = archon-assist ] || trial_fix_started "$project" "$branch" || continue
+    _deadline_launch "$project" "$logf" "${run[@]}"
     launched=$((launched + 1))
   done
 

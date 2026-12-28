@@ -372,6 +372,19 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(lr.coding_model(coded, given)["model"], "antigravity/gemini-4-neon-high")
         self.assertEqual(lr.coding_model(coded, [])["model"], "claude-sonnet-5")
 
+    def test_a_run_that_gave_up_is_rework_for_any_model_but_a_question_is_not(self) -> None:
+        run = {"repo": "a/b", "user_message": "fix #6", "workflow_name": "archon-ship",
+               "status": "completed", "completed_at": "2026-10-06 09:00:00", "started_at": None,
+               "model": "claude-sonnet-5", "tokens_in": 1, "tokens_out": 1}
+        for reason, outcomes in (("round_cap", ["rework"]), ("implement_blocked", ["rework"]),
+                                 ("ask", []), ("delivered", [])):
+            with self.subTest(reason=reason):
+                ended = {**run, "result": json.dumps({"reason": reason})}
+                calls, _, _ = lr.plan_usage([ended], [], "factory", {}, "")
+                self.assertEqual([a["outcome"] for t, a in calls if t == "report_run_outcome"], outcomes)
+        trial = {**run, "result": json.dumps({"reason": "round_cap"}), "trial": True}
+        self.assertEqual([t for t, _ in lr.plan_usage([trial], [], "factory", {}, "")[0]], ["report_usage"])
+
     def test_the_antigravity_provider_id_matches_the_routing_side(self) -> None:
         shell = (Path(__file__).parent.parent / "lib/antigravity.sh").read_text()
         [declared] = re.findall(r"^ANTIGRAVITY_PROVIDER_ID=(\S+)$", shell, re.M)

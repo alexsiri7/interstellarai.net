@@ -96,6 +96,11 @@ KINDS = {
     "archon-architect-sweep": "spec work",
 }
 
+# How an implementation run ends when the model gave up or its rounds of review and fixes
+# ran out (ship-verdict.sh, SHIP_DELIVERY_REASONS). A fix round inside a run that then
+# delivers is no failure, whichever model it is.
+GAVE_UP = {"implement_blocked", "round_cap"}
+
 # Archon's provider id for Antigravity runs (ANTIGRAVITY_PROVIDER_ID in lib/antigravity.sh).
 ANTIGRAVITY_PROVIDER = "antigravity"
 
@@ -426,7 +431,13 @@ def _read_runs(db: str, since: str) -> Iterator[tuple[dict[str, Any], list[dict[
                    r.started_at, c.name AS repo,
                    EXISTS (SELECT 1 FROM remote_agent_workflow_events e
                            WHERE e.workflow_run_id = r.id
-                             AND e.step_name LIKE '%implement\_\_implement%' ESCAPE '\') AS coded
+                             AND e.step_name LIKE '%implement\_\_implement%' ESCAPE '\') AS coded,
+                   (SELECT json_extract(e.data, '$.node_output')
+                    FROM remote_agent_workflow_events e
+                    WHERE e.workflow_run_id = r.id AND e.event_type = 'node_completed'
+                      AND e.step_name IN ('build__report', 'build__deliver__report')
+                      AND json_valid(e.data)
+                    ORDER BY e.rowid DESC LIMIT 1) AS result
             FROM remote_agent_workflow_runs r
             LEFT JOIN remote_agent_codebases c ON c.id = r.codebase_id
             WHERE r.completed_at IS NOT NULL AND r.completed_at > ?
@@ -517,7 +528,19 @@ def coding_model(run: dict[str, Any], models: list[tuple[int, str, str, str]]) -
     implement step started: the plan and the review are Claude's and use more tokens, but the
     run is that model's to be judged on."""
     given = run_account(run, models, "") if run.get("coded") else ""
-    return {**run, "model": given} if given else run
+    return {**run, "model": given, "trial": True} if given else run
+
+
+def gave_up(run: dict[str, Any]) -> bool:
+    """Whether *run* ended without work its review passed, by its own fault. A run of a model
+    on trial is reported by lib/trials.sh, which decides what happens to its work."""
+    if run.get("trial") or run["status"] != "completed":
+        return False
+    try:
+        result = json.loads(run.get("result") or "{}")
+    except ValueError:
+        return False
+    return isinstance(result, dict) and result.get("reason") in GAVE_UP
 
 
 def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:
@@ -566,6 +589,8 @@ def plan_usage(
         if failed.get(key):
             calls.append(("report_run_outcome", retry))
         calls.append(("report_usage", report))
+        if report["kind"] == "implementation" and gave_up(run):
+            calls.append(("report_run_outcome", {**retry, "outcome": "rework"}))
         failed[key] = run["status"] == "failed"
         # A triage may be a trial, which Lachesis gives to a trusted model only
         # once the failure is recorded: say so now, before the retry is routed.

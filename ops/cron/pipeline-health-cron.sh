@@ -2908,7 +2908,7 @@ check_pr_ci_retry() {
       continue
     fi
 
-    # pr-maintenance has a red trial discarded, not repaired (lib/trials.sh).
+    # pr-maintenance has the model on trial fix its own PR (lib/trials.sh).
     if trial_branch "$project" "$pr_head"; then
       log "$project: PR #$pr_num CI red but it is a trial — not firing archon-assist"
       continue
@@ -3034,7 +3034,7 @@ check_stuck_prs() {
     esac
 
     # A conflict with main is archon-pr-maintenance's to resolve on any PR; a
-    # trial whose code needs work is discarded instead (lib/trials.sh).
+    # trial whose code needs work is fixed by its own model (lib/trials.sh).
     if [ "$merge_state" != DIRTY ] && [ "$merge_state" != BEHIND ] \
         && trial_branch "$project" "$(jq -r --argjson n "$pr_num" '.[] | select(.number == $n) | .headRefName' <<<"$open_prs" 2>/dev/null)"; then
       log "$project: PR #$pr_num stuck ($merge_state) but it is a trial — not firing archon-pr-maintenance"
