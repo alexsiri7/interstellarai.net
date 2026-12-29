@@ -137,13 +137,12 @@ NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not read
     tick 0
     marked review-not-ready 51
     [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
-    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: needs_human), reviewed 0h ago" ]
+    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: needs_human)" ]
     grep -q '^branch=archon/task-archon-ship-block-1$' "$D/review-not-ready--proj--51"
     grep -q '^sha=sha51$' "$D/review-not-ready--proj--51"
     [[ "$output" == *"draft PR #51 — its run finished, its review says not ready (action: needs_human)"* ]]
     tick $((6 * H))
     [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
-    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: needs_human), reviewed 6h ago" ]
 }
 
 @test "the replan and correct actions are read through markdown bold and backticks" {
@@ -224,16 +223,16 @@ NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not read
 
     tick $((11 * H)); escalate $((11 * H))
     [ ! -s "$T/notified" ]
-    ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
 
     tick $((12 * H)); escalate $((12 * H))
     grep -q 'proj review-not-ready #51, 12h: .*(action: ask)' "$T/notified"
-    ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
 
     # Another rebase an hour before the 24h deadline still does not delay salvage.
     export GH_PR_LIST="[$(draft 51 archon/task-a sha-rebased-2)]"
     tick $((23 * H)); escalate $((23 * H))
-    ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
 
     tick $((24 * H)); escalate $((24 * H))
     for _ in 1 2 3 4 5; do grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV" && break; sleep 0.2; done
@@ -250,7 +249,7 @@ NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not read
     # An active run holds the branch long enough for deadline_escalate to prune the record (>6h).
     ARCHON_LIVE_RUNS=$(live_run running archon/task-a) tick $((1 * H))
     escalate $((8 * H))
-    ! marked review-not-ready 51
+    run ! marked review-not-ready 51
 
     # Run finishes with a rebased head; the mark restores first_seen from the review.
     export GH_PR_LIST="[$(draft 51 archon/task-a sha-after-run)]"

@@ -44,7 +44,10 @@
 # so a push does not restart the clock. An item is current while last_seen is within
 # DEADLINE_FRESH_SECONDS (both crons tick every 30 min under the throttle);
 # only current items are escalated, so a PR that merged is never chased. An
-# item unseen for DEADLINE_GONE_SECONDS is resolved and removed.
+# item unseen for DEADLINE_GONE_SECONDS is resolved and removed, except that a
+# review-not-ready record keeps an active daily ntfy or recorded salvage for up
+# to 30 days unseen (still never escalated when stale), because its first_seen
+# is restored from the review on re-mark.
 #
 # Escalation (deadline_escalate, needs notify_checked and log from the caller):
 #   >= DEADLINE_NOTIFY_SECONDS (12h): one batched ntfy for every such item,
@@ -156,7 +159,7 @@ _deadline_protected() { # <project> — a repo whose PRs need a human merge
 deadline_prompt() {
   local kind="$1" project="$2" num="$3" reason="$4" what
   if [ "$kind" = review-not-ready ]; then
-    printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason), and no run has touched it since. \
+    printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
 Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every finding that report leaves open. \
 A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser: open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
@@ -199,6 +202,16 @@ deadline_escalate() {
     first=$(deadline_get "$f" first_seen); last=$(deadline_get "$f" last_seen)
     [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$num" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
     if [ $((now - last)) -ge "$DEADLINE_GONE_SECONDS" ]; then
+      if [ "$kind" = review-not-ready ] && [ $((now - last)) -lt 2592000 ]; then
+        notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
+        salvaged=$(deadline_get "$f" salvaged)
+        salvaged_at=$(deadline_get "$f" salvaged_at); [[ "$salvaged_at" =~ ^[0-9]+$ ]] || salvaged_at=0
+        if [ -n "$salvaged" ] \
+           || { [ "$notified" -gt 0 ] && [ $((now - notified)) -lt "$DEADLINE_RENOTIFY_SECONDS" ]; } \
+           || { [ "$salvaged_at" -gt 0 ] && [ $((now - salvaged_at)) -lt "$DEADLINE_SALVAGE_SECONDS" ]; }; then
+          continue
+        fi
+      fi
       log "deadline: $kind $project #$num not seen for $(( (now - last) / 3600 ))h — resolved"
       rm -f "$f"; continue
     fi
@@ -384,7 +397,7 @@ deadline_kind_note() {
     reason=$(deadline_get "$f" reason)
     action=""
     [[ "$reason" =~ action:\ ([a-z_]+) ]] && action="${BASH_REMATCH[1]}, "
-    out+="#$num (${action}$(( (now > first ? now - first : 0) / 3600 ))h) "
+    out+="#$num (${action}$(( (now - first) / 3600 ))h) "
   done
   printf '%s' "${out% }"
 }
