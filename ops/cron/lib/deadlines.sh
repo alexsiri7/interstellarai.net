@@ -8,7 +8,7 @@
 # stays parked.
 #
 #   source "$SCRIPT_DIR/lib/deadlines.sh"
-#   deadline_mark <kind> <project> <number> <sha> <branch> <reason>   # seen this tick
+#   deadline_mark <kind> <project> <number> <sha> <branch> <reason> [<since>]  # seen this tick
 #   deadline_escalate          # pipeline-health: ntfy after 12h, salvage after 24h
 #   stall_check <project>      # pipeline-health: 0 merged PRs in 24h with open work
 #   stall_note <project>       # pipeline-status: "" or the repo's stall line
@@ -27,19 +27,21 @@
 #   untrusted     pr-maintenance: a PR with a stranger's comment or review.
 #   needs-author  pipeline-health: a trusted issue labelled needs-author.
 #   review-not-ready  pr-maintenance: a draft PR on an archon branch whose run
-#                 finished (none running, paused or failed holds the branch),
-#                 whose latest trusted review report says not ready, and whose
-#                 head has not moved for REVIEW_NOT_READY_SECONDS (6h). The
+#                 finished (none running, paused or failed holds the branch)
+#                 and whose latest trusted review report says not ready. The
 #                 run completed, so nothing corrects it, and its issue keeps
 #                 archon:in-progress, which holds issue pickup on the repo.
-#                 The reason carries the review's "action: <value>".
+#                 first_seen is the report's updated_at epoch, so a
+#                 maintenance rebase or a skip while a run holds the branch
+#                 does not reset the clock. The reason carries the review's
+#                 "action: <value>".
 #
 # One file per item in DEADLINE_STATE_DIR, "<kind>--<project>--<number>", of
 # key=value lines: first_seen, last_seen (epochs), sha, branch, reason,
 # notified (epoch of the last ntfy), salvaged (the sha it was last salvaged
 # or commented at) and salvaged_at (when). Written via tmp+mv; two crons write here. A mark keeps
-# first_seen, notified and salvaged, so a salvage that pushes a new head does
-# not restart the clock. An item is current while last_seen is within
+# first_seen (unless an explicit <since> epoch is given), notified and salvaged,
+# so a push does not restart the clock. An item is current while last_seen is within
 # DEADLINE_FRESH_SECONDS (both crons tick every 30 min under the throttle);
 # only current items are escalated, so a PR that merged is never chased. An
 # item unseen for DEADLINE_GONE_SECONDS is resolved and removed.
@@ -100,10 +102,12 @@ _deadline_write() {
   return 1
 }
 
-# deadline_mark <kind> <project> <number> <sha> <branch> <reason> — record that
-# the item is parked this tick. Never fails the caller.
+# deadline_mark <kind> <project> <number> <sha> <branch> <reason> [<since>] —
+# record that the item is parked this tick. Never fails the caller. When
+# <since> is an epoch, it sets first_seen, so the clock counts from that event
+# rather than when the mark was first written (and survives pruning).
 deadline_mark() {
-  local kind="$1" project="$2" num="$3" sha="${4:--}" branch="${5:-}" reason
+  local kind="$1" project="$2" num="$3" sha="${4:--}" branch="${5:-}" reason since="${7:-}"
   reason=$(_deadline_clean "${6:-}")
   case "$kind" in failed-run|ops-merge|untrusted|needs-author|review-not-ready) ;; *) return 0 ;; esac
   [[ "$num" =~ ^[0-9]+$ && "$project" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
@@ -111,7 +115,11 @@ deadline_mark() {
   local f="$DEADLINE_STATE_DIR/$kind--$project--$num" now first notified salvaged salvaged_at
   now=$(deadline_now)
   salvaged_at=$(deadline_get "$f" salvaged_at); [[ "$salvaged_at" =~ ^[0-9]+$ ]] || salvaged_at=0
-  first=$(deadline_get "$f" first_seen); [[ "$first" =~ ^[0-9]+$ ]] || first="$now"
+  if [[ "$since" =~ ^[0-9]+$ ]]; then
+    first="$since"
+  else
+    first=$(deadline_get "$f" first_seen); [[ "$first" =~ ^[0-9]+$ ]] || first="$now"
+  fi
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   salvaged=$(deadline_get "$f" salvaged)
   _deadline_write "$f" "kind=$kind" "project=$project" "number=$num" \
@@ -376,7 +384,7 @@ deadline_kind_note() {
     reason=$(deadline_get "$f" reason)
     action=""
     [[ "$reason" =~ action:\ ([a-z_]+) ]] && action="${BASH_REMATCH[1]}, "
-    out+="#$num (${action}$(( (now - first) / 3600 ))h) "
+    out+="#$num (${action}$(( (now > first ? now - first : 0) / 3600 ))h) "
   done
   printf '%s' "${out% }"
 }

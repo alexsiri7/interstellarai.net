@@ -114,11 +114,6 @@ CORRECTION_RETRY_MAX="${CORRECTION_RETRY_MAX:-2}"
 # is closed and its issue released for a fresh run. The grace leaves a run
 # that just failed to the operator to resume first.
 FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
-# A finished run's draft whose review said not ready is marked review-not-ready
-# (lib/deadlines.sh) once its head has not moved for this long. The head's age
-# is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
-# commit's dates say when it was made, not when it was pushed.
-REVIEW_NOT_READY_SECONDS="${REVIEW_NOT_READY_SECONDS:-21600}"
 # A dependabot PR whose checks have failed on one head this long gets an
 # upgrade issue (Phase 1c).
 DEPENDABOT_RED_SECONDS=86400
@@ -482,6 +477,27 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
+# report_action <base64 body> — the action word (correct, replan, ask, ...;
+# unknown when it names none) from a review report's base64 body.
+report_action() {
+  local action
+  action=$(printf '%s' "$1" | base64 -d 2>/dev/null | tr -d '*`' \
+    | grep -oiE 'action: *[a-z_]+' | head -1 \
+    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
+  echo "${action:-unknown}"
+}
+
+# review_not_ready_report <number> — print "<action>\t<updated_at>" of the PR's
+# latest_review_report when that report says not ready. Exit 1 otherwise.
+review_not_ready_report() {
+  local report rest verdict updated
+  report=$(latest_review_report "$1") || return 1
+  rest="${report#*$'\t'}"; verdict="${rest%%$'\t'*}"
+  [ "$verdict" = not-ready ] || return 1
+  rest="${rest#*$'\t'}"; rest="${rest#*$'\t'}"; updated="${rest%%$'\t'*}"
+  printf '%s\t%s\n' "$(report_action "${report##*$'\t'}")" "$updated"
+}
+
 # review_not_ready_action <number> [<headRefOid>] — print the action word
 # (correct, replan, ask, ...; unknown when it names none) of the PR's
 # latest_review_report when that report says not ready. Exit 1, printing
@@ -489,15 +505,12 @@ head_unchanged_for() {
 # Given a head, also exit 1 unless the report reviewed that head: a report on an
 # earlier head is stale.
 review_not_ready_action() {
-  local report reviewed verdict action
+  local report reviewed verdict
   report=$(latest_review_report "$1") || return 1
   IFS=$'\t' read -r reviewed verdict _ <<<"$report"
   [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
   [ "$verdict" = not-ready ] || return 1
-  action=$(printf '%s' "${report##*$'\t'}" | base64 -d | tr -d '*`' \
-    | grep -oiE 'action: *[a-z_]+' | head -1 \
-    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-  echo "${action:-unknown}"
+  report_action "${report##*$'\t'}"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -1236,20 +1249,22 @@ for PROJECT in "${PROJECTS[@]}"; do
   # saying ready: false, whatever the action. The PR stays a draft nothing will
   # correct, and its issue keeps archon:in-progress, so issue pickup starts
   # nothing else on the repo (2026-10-26: punland #50, #51). Mark it
-  # review-not-ready for lib/deadlines.sh: ntfy after 12h, an archon-assist
-  # salvage after 24h. Marking only, so it runs under QUOTA_HELD too. Every
+  # review-not-ready for lib/deadlines.sh, anchored to the review's own
+  # updated_at so a maintenance rebase or a skip while a run holds the branch
+  # does not reset the clock: ntfy 12h after the review, an archon-assist
+  # salvage 24h after it. Marking only, so it runs under QUOTA_HELD too. Every
   # check fails closed: no snapshot, no mark.
   if archon_runs_known && archon_failed_runs_known; then
     DRAFT_PRS=$(list_prs full '.isDraft == true and (.headRefName | startswith("archon/task-"))')
     while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
       [ -n "$PR" ] || continue
-      AGE=$(head_unchanged_for "$PR" "$SHA")
       pr_on_hold "$PR" "$HOLD" && continue
       # A failed run's PR is the failed-run kind's.
       archon_branch_failed_run "$HEAD" >/dev/null && continue
       archon_branch_active_run "$HEAD" >/dev/null && continue
-      [ "$AGE" -ge "$REVIEW_NOT_READY_SECONDS" ] || continue
-      ACTION=$(review_not_ready_action "$PR") || continue
+      INFO=$(review_not_ready_report "$PR") || continue
+      ACTION="${INFO%%$'\t'*}"
+      REVIEW_UPDATED="${INFO#*$'\t'}"
       TRUST_RC=0
       trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
       if [ "$TRUST_RC" = 1 ]; then
@@ -1257,9 +1272,21 @@ for PROJECT in "${PROJECTS[@]}"; do
         continue
       fi
       [ "$TRUST_RC" = 0 ] || continue
-      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+      REVIEW_AT=""
+      if [ -n "$REVIEW_UPDATED" ]; then
+        REVIEW_AT=$(date -d "$REVIEW_UPDATED" +%s 2>/dev/null) || REVIEW_AT=""
+      fi
+      if [[ "$REVIEW_AT" =~ ^[0-9]+$ ]]; then
+        REVIEW_AGE=$(( $(deadline_now) - REVIEW_AT ))
+        [ "$REVIEW_AGE" -ge 0 ] || REVIEW_AGE=0
+        AGE_NOTE="reviewed $((REVIEW_AGE / 3600))h ago"
+      else
+        REVIEW_AT=""
+        AGE_NOTE="review time unknown"
+      fi
+      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION), $AGE_NOTE"
       deadline_mark review-not-ready "$PROJECT" "$PR" "$SHA" "$HEAD" \
-        "draft left not ready by its review (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+        "draft left not ready by its review (action: $ACTION), $AGE_NOTE" "$REVIEW_AT"
     done <<< "$DRAFT_PRS"
   fi
 

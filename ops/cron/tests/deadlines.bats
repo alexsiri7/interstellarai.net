@@ -78,6 +78,31 @@ keep() {
     [ "$(field failed-run--proj--7 notified)" = 0 ]
 }
 
+@test "a mark with an explicit since sets first_seen, preserves notified and salvaged, and survives pruning" {
+    local rev=$((T0 - 6 * H))
+    at 0; deadline_mark review-not-ready proj 51 sha1 archon/task-a "r" "$rev"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    # Non-numeric since falls back to the existing first_seen.
+    at $((1 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "r" "not-an-epoch"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    # Escalation records notified; a later mark with the same since keeps it.
+    at $((6 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "r" "$rev"
+    deadline_escalate
+    [ "$(field review-not-ready--proj--51 notified)" = $((T0 + 6 * H)) ]
+    at $((7 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    [ "$(field review-not-ready--proj--51 notified)" = $((T0 + 6 * H)) ]
+    # Even after pruning (>6h unseen), marking with since restores first_seen.
+    at $((14 * H)); deadline_escalate
+    [ ! -e "$(item review-not-ready--proj--51)" ]
+    at $((15 * H)); deadline_mark review-not-ready proj 51 sha4 archon/task-a "r" "$rev"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    # A newer explicit since updates first_seen.
+    local rev2=$((T0 + 10 * H))
+    at $((16 * H)); deadline_mark review-not-ready proj 51 sha4 archon/task-a "r" "$rev2"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev2" ]
+}
+
 @test "unknown kinds and malformed numbers or projects are not marked" {
     at 0
     deadline_mark bogus proj 7 s b r
