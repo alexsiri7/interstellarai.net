@@ -891,21 +891,35 @@ The factory cannot confirm it is met. Remove the \`$HOLD_LABEL\` label once it i
   return 1
 }
 
-# held_review_merge_gate <number> <headRefOid> — what held-pr-review.sh's
-# record (lib/held-review.sh) lets Phase 1 do with an unlabelled PR it lists.
-# Sets HELD_APPROVED=1 when the review approved this very head: the merge
-# skips the scope check and is pinned to that head. Exit 1, with a log line,
-# when the PR must not merge this tick: the review blocked this head (Phase 2
-# corrects it), or the head moved since the review, so the PR is held again for
-# the next one. No record, or the owner handed back a PR the review left to
-# them: exit 0, and Phase 1 goes on as for any PR.
+# held_review_merge_gate <number> <headRefOid> <view-json> — what
+# held-pr-review.sh's record (lib/held-review.sh) lets Phase 1 do with an
+# unlabelled PR it lists. Sets HELD_APPROVED=1 when the review approved this
+# very head: the merge skips the scope check and is pinned to that head. Exit
+# 1, with a log line, when the PR must not merge this tick: the review blocked
+# this head (Phase 2 corrects it), or the head moved since the review. A moved
+# head is held again for another review unless its checks other than
+# unsafe-change failed or are absent: held-pr-review.sh cannot review that head
+# and would drop needs-owner-review again, while the label keeps Phase 2 and
+# pipeline-health from fixing it. No record, or the owner handed back a PR the
+# review left to them: exit 0, and Phase 1 goes on as for any PR.
 held_review_merge_gate() {
-  local rec sha verdict label
+  local rec sha verdict label checks
   local -a edit
   HELD_APPROVED=0
   rec=$(held_review_get "$PROJECT" "$1") || return 0
   read -r sha verdict label <<<"$rec"
   if [ "$sha" != "$2" ]; then
+    checks=$(checks_but_scope "${3:-}")
+    case "$checks" in
+      failed|none)
+        log "$PROJECT: PR #$1 moved since held-pr-review's $verdict at ${sha:0:7}, checks $checks — leaving it unheld to be fixed, not merging"
+        if [ "$verdict" = approve ] \
+           && jq -e --arg l "$TRUST_APPROVED_LABEL" '(.labels // []) | any(.name == $l)' <<<"${3:-}" >/dev/null 2>&1; then
+          gh pr edit "$1" --remove-label "$TRUST_APPROVED_LABEL" >/dev/null 2>&1 \
+            || log "$PROJECT: PR #$1 — could not remove $TRUST_APPROVED_LABEL, retrying next tick"
+        fi
+        return 1 ;;
+    esac
     log "$PROJECT: PR #$1 moved since held-pr-review's $verdict at ${sha:0:7} — holding it ($label) for another review"
     edit=(--add-label "$label")
     [ "$verdict" != approve ] || edit+=(--remove-label "$TRUST_APPROVED_LABEL")
@@ -1364,7 +1378,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
       continue
     fi
-    held_review_merge_gate "$PR" "$SHA" || continue
+    held_review_merge_gate "$PR" "$SHA" "$MERGE_JSON" || continue
     [ "$STATE" = CLEAN ] || [ "$HELD_APPROVED" = 1 ] || continue
     log "$PROJECT: PR #$PR is $STATE — merging directly"
     # A PR built from an issue only automated screening vetted merges only
