@@ -556,9 +556,9 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
 
 # held-pr-review.sh's record (lib/held-review.sh) on PR 700, whose head is $SHA700.
 SHA700=7777777777777777777777777777777777777777
-held_record() { # held_record <sha> <verdict>
+held_record() { # held_record <sha> <verdict> [label]
     mkdir -p "$HOME/.archon/state/held-review"
-    echo "$1 $2 needs-owner-review" > "$HOME/.archon/state/held-review/proj-700"
+    echo "$1 $2 ${3:-needs-owner-review}" > "$HOME/.archon/state/held-review/proj-700"
 }
 scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head $SHA700
     scoped_pr "$@"
@@ -652,6 +652,129 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     [[ "$output" == *"PR #700 — held-pr-review returned it for correction at 7777777, not merging"* ]]
     ! gh_called '^pr merge'
     ! gh_called '^pr edit'
+}
+
+@test "scope: a PR held-pr-review returned for a failing check on a new head gets maintenance, and is re-held once green (#609)" {
+    local old_sha new_sha
+    old_sha=$(printf '6%.0s' {1..40})
+    new_sha=$(printf '8%.0s' {1..40})
+    held_record "$old_sha" owner
+
+    # New head SHA700 carries needs-owner-review from the older owner verdict,
+    # with a failing non-scope check (UNSTABLE).
+    scoped_pr_at SUCCESS UNSTABLE
+    GH_PR_LIST=$(jq -c '.[0].labels = [{"name":"needs-owner-review"}]' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c --arg s "$SHA700" '
+        . + {number: 700, state: "OPEN", headRefOid: $s, headRefName: "archon/task-x",
+             mergeStateStatus: "UNSTABLE", labels: [{"name":"needs-owner-review"}]}
+        | .statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/lachesis"
+    printf '#!/usr/bin/env bash\nexit 99\n' > "$STUB_BIN/claude"
+    chmod +x "$T/lachesis" "$STUB_BIN/claude"
+
+    # 1. held-pr-review.sh drops needs-owner-review and returns the PR to the factory.
+    LACHESIS_CALL_CMD="$T/lachesis" LACHESIS_FACTORY_TOKEN=t OWNER_DIGEST_STATE="$T/digest" \
+        run "$CRON_DIR/held-pr-review.sh" proj
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --repo alexsiri7/proj --remove-label needs-owner-review$'
+
+    # 2. Label is now off: pr-maintenance must not re-hold or merge it, and Phase 2 launches maintenance.
+    : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+    GH_PR_LIST=$(jq -c '.[0].labels = []' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c '.labels = []' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+    grep -q '^workflow run archon-pr-maintenance .*PR #700$' "$STUB_ARCHON_ARGV"
+
+    # 3. Same head turning green (re-run) must still be re-held, never merged without a review.
+    : > "$STUB_GH_ARGV"
+    GH_PR_LIST=$(jq -c '.[0].mergeStateStatus = "CLEAN"' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c '.mergeStateStatus = "CLEAN" | .statusCheckRollup[1].conclusion = "SUCCESS"' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --add-label needs-owner-review$'
+    run ! gh_called '^pr merge'
+
+    # 4. A newer head pushed by maintenance that turns green must also be re-held, never merged.
+    : > "$STUB_GH_ARGV"
+    GH_PR_LIST=$(jq -c --arg s "$new_sha" '.[0].headRefOid = $s' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c --arg s "$new_sha" '.headRefOid = $s' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --add-label needs-owner-review$'
+    run ! gh_called '^pr merge'
+}
+
+@test "scope: a moved held PR with failing or absent non-scope checks is not re-held in BLOCKED/UNSTABLE, and drops stale archon:approved (#609)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+
+    # BLOCKED PR (like punland#1070): stays unheld so pipeline-health can fix it.
+    scoped_pr_at SUCCESS BLOCKED
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" owner
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+
+    # Old approve at another head whose new checks failed: drops archon:approved, does not re-hold or merge.
+    : > "$STUB_GH_ARGV"
+    GH_PR_VIEW=$(jq -c '.labels = [{"name":"archon:approved"}]' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" approve
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --remove-label archon:approved$'
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+
+    # No checks other than unsafe-change: also not re-held (held-pr-review would drop it again).
+    : > "$STUB_GH_ARGV"
+    scoped_pr_at FAILURE UNSTABLE
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"FAILURE"}]' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" owner
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+}
+
+@test "scope: a moved PR recorded under hold is still re-held when its checks fail (#609)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+    scoped_pr_at SUCCESS UNSTABLE
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" approve hold
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --add-label hold --remove-label archon:approved$'
+    run ! gh_called '^pr merge'
+}
+
+@test "scope: a CLEAN moved held PR left unheld by the gate still never merges (#609)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+    # CLEAN with only a passing unsafe-change (checks_but_scope=none) and a
+    # non-screened issue: if held_review_merge_gate returned 0, Phase 1 would
+    # pass both the CLEAN check and pr_scope_decision and merge.
+    scoped_pr_at SUCCESS CLEAN
+    echo '["bug"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"SUCCESS"}]' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" owner
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+
+    # Same for CLEAN with a failing optional check (checks_but_scope=failed).
+    : > "$STUB_GH_ARGV"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"SUCCESS"},{"name":"optional","conclusion":"FAILURE"}]' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
 }
 
 @test "scope: a pending check waits; a repo with no policy holds (fail closed)" {
