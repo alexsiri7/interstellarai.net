@@ -114,11 +114,6 @@ CORRECTION_RETRY_MAX="${CORRECTION_RETRY_MAX:-2}"
 # is closed and its issue released for a fresh run. The grace leaves a run
 # that just failed to the operator to resume first.
 FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
-# A finished run's draft whose review said not ready is marked review-not-ready
-# (lib/deadlines.sh) once its head has not moved for this long. The head's age
-# is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
-# commit's dates say when it was made, not when it was pushed.
-REVIEW_NOT_READY_SECONDS="${REVIEW_NOT_READY_SECONDS:-21600}"
 # A dependabot PR whose checks have failed on one head this long gets an
 # upgrade issue (Phase 1c).
 DEPENDABOT_RED_SECONDS=86400
@@ -468,11 +463,11 @@ review_retry_blocked() {
   return 1
 }
 
-# head_unchanged_for <number> <headRefOid> [<marker>] — seconds since this
-# cron first saw the PR at this head (with <marker>, first saw what that marker
-# tracks at this head). A new head restarts the count from now.
+# head_unchanged_for <number> <headRefOid> <marker> — seconds since this cron
+# first saw what <marker> tracks for the PR at this head. A new head restarts
+# the count from now.
 head_unchanged_for() {
-  local f="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.${3:-head-seen}" now sha since
+  local f="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.$3" now sha since
   now=$(deadline_now)
   read -r sha since 2>/dev/null < "$f" || true
   if [ "${sha:-}" != "$2" ] || ! [[ "${since:-}" =~ ^[0-9]+$ ]]; then
@@ -482,22 +477,23 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
-# review_not_ready_action <number> [<headRefOid>] — print the action word
-# (correct, replan, ask, ...; unknown when it names none) of the PR's
+# review_not_ready_action <number> [<headRefOid>] — print "<action> <updated_at>"
+# (action is correct, replan, ask, ...; unknown when it names none) of the PR's
 # latest_review_report when that report says not ready. Exit 1, printing
 # nothing, when it does not, there is none, or the comments cannot be read.
 # Given a head, also exit 1 unless the report reviewed that head: a report on an
 # earlier head is stale.
 review_not_ready_action() {
-  local report reviewed verdict action
+  local report reviewed verdict updated action
   report=$(latest_review_report "$1") || return 1
   IFS=$'\t' read -r reviewed verdict _ <<<"$report"
   [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
   [ "$verdict" = not-ready ] || return 1
-  action=$(printf '%s' "${report##*$'\t'}" | base64 -d | tr -d '*`' \
+  updated=$(cut -f4 <<<"$report")
+  action=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '*`' \
     | grep -oiE 'action: *[a-z_]+' | head -1 \
     | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-  echo "${action:-unknown}"
+  printf '%s %s\n' "${action:-unknown}" "$updated"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -1248,20 +1244,21 @@ for PROJECT in "${PROJECTS[@]}"; do
   # saying ready: false, whatever the action. The PR stays a draft nothing will
   # correct, and its issue keeps archon:in-progress, so issue pickup starts
   # nothing else on the repo (2026-10-26: punland #50, #51). Mark it
-  # review-not-ready for lib/deadlines.sh: ntfy after 12h, an archon-assist
-  # salvage after 24h. Marking only, so it runs under QUOTA_HELD too. Every
+  # review-not-ready for lib/deadlines.sh, anchored to the review's own
+  # updated_at so a maintenance rebase or a skip while a run holds the branch
+  # does not reset the clock: ntfy 12h after the review, an archon-assist
+  # salvage 24h after it. Marking only, so it runs under QUOTA_HELD too. Every
   # check fails closed: no snapshot, no mark.
   if archon_runs_known && archon_failed_runs_known; then
     DRAFT_PRS=$(list_prs full '.isDraft == true and (.headRefName | startswith("archon/task-"))')
     while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
       [ -n "$PR" ] || continue
-      AGE=$(head_unchanged_for "$PR" "$SHA")
       pr_on_hold "$PR" "$HOLD" && continue
       # A failed run's PR is the failed-run kind's.
       archon_branch_failed_run "$HEAD" >/dev/null && continue
       archon_branch_active_run "$HEAD" >/dev/null && continue
-      [ "$AGE" -ge "$REVIEW_NOT_READY_SECONDS" ] || continue
-      ACTION=$(review_not_ready_action "$PR") || continue
+      INFO=$(review_not_ready_action "$PR") || continue
+      read -r ACTION REVIEW_UPDATED <<<"$INFO"
       TRUST_RC=0
       trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
       if [ "$TRUST_RC" = 1 ]; then
@@ -1269,9 +1266,10 @@ for PROJECT in "${PROJECTS[@]}"; do
         continue
       fi
       [ "$TRUST_RC" = 0 ] || continue
-      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+      [ -n "$REVIEW_UPDATED" ] && REVIEW_AT=$(date -d "$REVIEW_UPDATED" +%s 2>/dev/null) || continue
+      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION)"
       deadline_mark review-not-ready "$PROJECT" "$PR" "$SHA" "$HEAD" \
-        "draft left not ready by its review (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+        "draft left not ready by its review (action: $ACTION)" "$REVIEW_AT"
     done <<< "$DRAFT_PRS"
   fi
 
@@ -1550,7 +1548,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # under the run, and its resume can no longer push.
     pr_left_by_failed_run "$PR" "$HEAD" && continue
     if [ "$CORRECT" = 1 ]; then
-      [ "$(review_not_ready_action "$PR" "$SHA")" = correct ] || continue
+      [[ "$(review_not_ready_action "$PR" "$SHA")" == "correct "* ]] || continue
     fi
     TRUST_RC=0
     trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?

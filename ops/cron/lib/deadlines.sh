@@ -8,7 +8,7 @@
 # stays parked.
 #
 #   source "$SCRIPT_DIR/lib/deadlines.sh"
-#   deadline_mark <kind> <project> <number> <sha> <branch> <reason>   # seen this tick
+#   deadline_mark <kind> <project> <number> <sha> <branch> <reason> [<since>]  # seen this tick
 #   deadline_escalate          # pipeline-health: ntfy after 12h, salvage after 24h
 #   stall_check <project>      # pipeline-health: 0 merged PRs in 24h with open work
 #   stall_note <project>       # pipeline-status: "" or the repo's stall line
@@ -27,22 +27,27 @@
 #   untrusted     pr-maintenance: a PR with a stranger's comment or review.
 #   needs-author  pipeline-health: a trusted issue labelled needs-author.
 #   review-not-ready  pr-maintenance: a draft PR on an archon branch whose run
-#                 finished (none running, paused or failed holds the branch),
-#                 whose latest trusted review report says not ready, and whose
-#                 head has not moved for REVIEW_NOT_READY_SECONDS (6h). The
+#                 finished (none running, paused or failed holds the branch)
+#                 and whose latest trusted review report says not ready. The
 #                 run completed, so nothing corrects it, and its issue keeps
 #                 archon:in-progress, which holds issue pickup on the repo.
-#                 The reason carries the review's "action: <value>".
+#                 first_seen is the report's updated_at epoch, so a
+#                 maintenance rebase or a skip while a run holds the branch
+#                 does not reset the clock. The reason carries the review's
+#                 "action: <value>".
 #
 # One file per item in DEADLINE_STATE_DIR, "<kind>--<project>--<number>", of
 # key=value lines: first_seen, last_seen (epochs), sha, branch, reason,
 # notified (epoch of the last ntfy), salvaged (the sha it was last salvaged
 # or commented at) and salvaged_at (when). Written via tmp+mv; two crons write here. A mark keeps
-# first_seen, notified and salvaged, so a salvage that pushes a new head does
-# not restart the clock. An item is current while last_seen is within
+# first_seen (unless an explicit <since> epoch is given), notified and salvaged,
+# so a push does not restart the clock. An item is current while last_seen is within
 # DEADLINE_FRESH_SECONDS (both crons tick every 30 min under the throttle);
 # only current items are escalated, so a PR that merged is never chased. An
-# item unseen for DEADLINE_GONE_SECONDS is resolved and removed.
+# item unseen for DEADLINE_GONE_SECONDS is resolved and removed, except that a
+# review-not-ready record is kept for 30 days unseen (still never escalated
+# when stale), so a pause or hold does not repeat the daily ntfy or salvage the
+# same head again.
 #
 # Escalation (deadline_escalate, needs notify_checked and log from the caller):
 #   >= DEADLINE_NOTIFY_SECONDS (12h): one batched ntfy for every such item,
@@ -100,10 +105,12 @@ _deadline_write() {
   return 1
 }
 
-# deadline_mark <kind> <project> <number> <sha> <branch> <reason> — record that
-# the item is parked this tick. Never fails the caller.
+# deadline_mark <kind> <project> <number> <sha> <branch> <reason> [<since>] —
+# record that the item is parked this tick. Never fails the caller. When
+# <since> is an epoch, it sets first_seen, so the clock counts from that event
+# rather than when the mark was first written (and survives pruning).
 deadline_mark() {
-  local kind="$1" project="$2" num="$3" sha="${4:--}" branch="${5:-}" reason
+  local kind="$1" project="$2" num="$3" sha="${4:--}" branch="${5:-}" reason since="${7:-}"
   reason=$(_deadline_clean "${6:-}")
   case "$kind" in failed-run|ops-merge|untrusted|needs-author|review-not-ready) ;; *) return 0 ;; esac
   [[ "$num" =~ ^[0-9]+$ && "$project" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
@@ -111,7 +118,11 @@ deadline_mark() {
   local f="$DEADLINE_STATE_DIR/$kind--$project--$num" now first notified salvaged salvaged_at
   now=$(deadline_now)
   salvaged_at=$(deadline_get "$f" salvaged_at); [[ "$salvaged_at" =~ ^[0-9]+$ ]] || salvaged_at=0
-  first=$(deadline_get "$f" first_seen); [[ "$first" =~ ^[0-9]+$ ]] || first="$now"
+  if [[ "$since" =~ ^[0-9]+$ ]]; then
+    first="$since"
+  else
+    first=$(deadline_get "$f" first_seen); [[ "$first" =~ ^[0-9]+$ ]] || first="$now"
+  fi
   notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
   salvaged=$(deadline_get "$f" salvaged)
   _deadline_write "$f" "kind=$kind" "project=$project" "number=$num" \
@@ -148,7 +159,7 @@ _deadline_protected() { # <project> — a repo whose PRs need a human merge
 deadline_prompt() {
   local kind="$1" project="$2" num="$3" reason="$4" what
   if [ "$kind" = review-not-ready ]; then
-    printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason), and no run has touched it since. \
+    printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
 Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every finding that report leaves open. \
 A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser: open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
@@ -191,6 +202,7 @@ deadline_escalate() {
     first=$(deadline_get "$f" first_seen); last=$(deadline_get "$f" last_seen)
     [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$num" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
     if [ $((now - last)) -ge "$DEADLINE_GONE_SECONDS" ]; then
+      [ "$kind" = review-not-ready ] && [ $((now - last)) -lt 2592000 ] && continue
       log "deadline: $kind $project #$num not seen for $(( (now - last) / 3600 ))h — resolved"
       rm -f "$f"; continue
     fi

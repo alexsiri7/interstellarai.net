@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
 # Tests for pr-maintenance-cron.sh's review-not-ready marks: a draft PR on an
 # archon branch whose run finished (none running, paused or failed holds the
-# branch), whose latest trusted review report says not ready, and whose head
-# has not moved for 6h, is marked review-not-ready for lib/deadlines.sh, with
-# the review's action in the reason (2026-10-26: punland #50 replan, #51
-# needs_human). For Phase 0, which leaves a green draft its latest review calls
-# not ready a draft (#597). And for archon_branch_active_run in
-# lib/archon-active-runs.sh.
+# branch) and whose latest trusted review report says not ready is marked
+# review-not-ready for lib/deadlines.sh, anchored to the report's updated_at
+# with the review's action in the reason (2026-10-26: punland #50 replan, #51
+# needs_human; #610: maintenance rebases do not reset the clock). For Phase 0,
+# which leaves a green draft its latest review calls not ready a draft (#597).
+# And for archon_branch_active_run in lib/archon-active-runs.sh.
 #
 # Same harness as pr-maintenance-review-retry.bats: the real script end to
 # end, with `gh` and `archon` stubbed in $HOME/.local/bin under a temp HOME.
@@ -34,7 +34,7 @@ setup() {
     export ARCHON_PROJECTS_FILE="$T/projects.txt"
     echo "proj" > "$ARCHON_PROJECTS_FILE"
     printf 'NTFY_TOPIC=test-topic\n' > "$HOME/.config/archon-cron/secrets.env"
-    unset NTFY_TOPIC _ARCHON_TRUST_SH _ARCHON_DEADLINES_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS REVIEW_NOT_READY_SECONDS DEADLINE_STATE_DIR
+    unset NTFY_TOPIC _ARCHON_TRUST_SH _ARCHON_DEADLINES_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS TRUSTED_COMMENT_BOTS TRUST_STATE_DIR ARCHON_CRON_TRUST_FILE ARCHON_CRON_SECRETS DEADLINE_STATE_DIR
 
     export STUB_GH_ARGV="$T/gh-argv" STUB_ARCHON_ARGV="$T/archon-argv"
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
@@ -100,27 +100,49 @@ live_run() { # live_run <status> <branch> — a run snapshot row that holds <bra
     printf '{"runs": [{"id": "run-live", "workflow_name": "archon-ship-block", "status": "%s", "user_message": "fix #30", "working_path": "/w/archon/worktrees/proj/%s", "metadata": {"wait": {"resumeAt": "2099-01-01T00:00:00Z"}}}], "total": 1}' "$1" "$2"
 }
 
+iso() { date -u -d "@$((T0 + $1))" +%FT%TZ; } # iso <seconds after T0>
 tick() { DEADLINE_NOW=$((T0 + $1)) run "$CRON_DIR/pr-maintenance-cron.sh"; } # tick <seconds after T0>
 marked() { [ -f "$D/$1--proj--$2" ]; }
-reason() { awk 'index($0, "reason=") == 1 { print substr($0, 8) }' "$D/$1--proj--$2"; }
+field() { awk -v k="$3" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$D/$1--proj--$2"; }
+reason() { field "$1" "$2" reason; }
 
-NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**ready: false** — **action: needs_human**"; }
+# escalate <seconds after T0> — run pipeline-health's deadline_escalate against
+# the marks pr-maintenance wrote, recording ntfys in $T/notified and salvage
+# launches in $STUB_ARCHON_ARGV.
+escalate() {
+    DEADLINE_NOW=$((T0 + $1)) DEADLINE_STATE_DIR="$D" LOG_DIR="$T/logs" \
+    CRON_DIR="$CRON_DIR" T="$T" bash -c '
+        mkdir -p "$LOG_DIR"
+        log() { echo "$*" >> "$T/escalate.log"; }
+        notify_checked() { printf "%s|%s\n" "$1" "$2" >> "$T/notified"; }
+        quota_may_launch() { return 0; }
+        gh_factory_may_launch() { return 0; }
+        trust_comments_ok() { return 0; }
+        archon_runs_known() { return 0; }
+        archon_branch_running_run() { return 1; }
+        source "$CRON_DIR/lib/deadlines.sh"
+        deadline_escalate
+    '
+    # _deadline_launch runs archon in a detached subshell; let a fast stub finish.
+    sleep 0.1
+}
+
+NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not ready" "**ready: false** — **action: needs_human**"; }
 
 # ── positive ─────────────────────────────────────────────────────────────────
 
-@test "a finished draft its review left not ready, head unchanged 6h, is marked review-not-ready with the action" {
+@test "a finished draft its review left not ready is marked review-not-ready with the action and review time" {
     export GH_PR_LIST="[$(draft 51 archon/task-archon-ship-block-1)]"
-    comments 51 "$(NEEDS_HUMAN)"
+    comments 51 "$(NEEDS_HUMAN "$(iso 0)")"
     tick 0
-    ! marked review-not-ready 51
-    tick $((5 * H))
-    ! marked review-not-ready 51
-    tick $((6 * H))
     marked review-not-ready 51
-    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: needs_human), head sha51 unchanged 6h" ]
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: needs_human)" ]
     grep -q '^branch=archon/task-archon-ship-block-1$' "$D/review-not-ready--proj--51"
     grep -q '^sha=sha51$' "$D/review-not-ready--proj--51"
     [[ "$output" == *"draft PR #51 — its run finished, its review says not ready (action: needs_human)"* ]]
+    tick $((6 * H))
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
 }
 
 @test "the replan and correct actions are read through markdown bold and backticks" {
@@ -185,17 +207,75 @@ NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**re
     [[ "$(reason review-not-ready 54)" == *"(action: unknown)"* ]]
 }
 
-@test "a recent push: the 6h restart from the new head" {
-    export GH_PR_LIST="[$(draft 51 archon/task-a sha-old)]"
-    comments 51 "$(NEEDS_HUMAN)"
+@test "a not-ready review, then a rebase: notice at 12h and salvage at 24h after the review" {
+    export GH_PR_LIST="[$(draft 51 archon/task-a sha-reviewed)]"
+    comments 51 "$(report alexsiri7 "$(iso 0)" "Verdict: not ready" '**Not ready. Action: `ask`.**')"
     tick 0
-    export GH_PR_LIST="[$(draft 51 archon/task-a sha-new)]"
-    tick $((5 * H))
-    tick $((7 * H))
-    ! marked review-not-ready 51
-    tick $((11 * H))
     marked review-not-ready 51
-    [[ "$(reason review-not-ready 51)" == *"head sha-new unchanged 6h"* ]]
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+
+    # Maintenance rebases onto main: new head SHA does not reset the clock.
+    export GH_PR_LIST="[$(draft 51 archon/task-a sha-rebased-1)]"
+    tick $((10 * H))
+    marked review-not-ready 51
+    [ "$(field review-not-ready 51 sha)" = sha-rebased-1 ]
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+
+    tick $((11 * H)); escalate $((11 * H))
+    [ ! -s "$T/notified" ]
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+
+    tick $((12 * H)); escalate $((12 * H))
+    grep -q 'proj review-not-ready #51, 12h: .*(action: ask)' "$T/notified"
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+
+    # Another rebase an hour before the 24h deadline still does not delay salvage.
+    export GH_PR_LIST="[$(draft 51 archon/task-a sha-rebased-2)]"
+    tick $((23 * H)); escalate $((23 * H))
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+
+    tick $((24 * H)); escalate $((24 * H))
+    for _ in 1 2 3 4 5; do grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV" && break; sleep 0.2; done
+    grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+    [ "$(field review-not-ready 51 salvaged)" = sha-rebased-2 ]
+}
+
+@test "a skip while a run holds the branch past 6h still counts from the review" {
+    export GH_PR_LIST="[$(draft 51 archon/task-a sha-old)]"
+    comments 51 "$(NEEDS_HUMAN "$(iso 0)")"
+    tick 0
+    marked review-not-ready 51
+
+    # An active run holds the branch past the 6h window and past 12h: stale, so
+    # nothing is sent or launched while held.
+    ARCHON_LIVE_RUNS=$(live_run running archon/task-a) tick $((1 * H))
+    escalate $((13 * H))
+    [ ! -s "$T/notified" ]
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+
+    # Run finishes with a rebased head; the age still counts from the review.
+    export GH_PR_LIST="[$(draft 51 archon/task-a sha-after-run)]"
+    tick $((14 * H))
+    marked review-not-ready 51
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+    escalate $((14 * H))
+    grep -q 'proj review-not-ready #51, 14h:' "$T/notified"
+
+    tick $((24 * H)); escalate $((24 * H))
+    for _ in 1 2 3 4 5; do grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV" && break; sleep 0.2; done
+    grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
+    [ "$(field review-not-ready 51 salvaged)" = sha-after-run ]
+}
+
+@test "a newer not-ready review moves first_seen to the newer review" {
+    export GH_PR_LIST="[$(draft 51 archon/task-a)]"
+    comments 51 "$(NEEDS_HUMAN "$(iso 0)")"
+    tick 0
+    [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+
+    comments 51 "$(NEEDS_HUMAN "$(iso $((10 * H)))")"
+    tick $((11 * H))
+    [ "$(field review-not-ready 51 first_seen)" = $((T0 + 10 * H)) ]
 }
 
 @test "untrusted comments: marked untrusted, never review-not-ready; a stranger's report is not read" {
@@ -217,8 +297,7 @@ NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**re
 @test "unreadable comments: nothing marked" {
     export GH_PR_LIST="[$(draft 51 archon/task-a)]"
     comments 51 "$(NEEDS_HUMAN)"
-    tick 0
-    GH_COMMENTS_FAIL=1 tick $((7 * H))
+    GH_COMMENTS_FAIL=1 tick 0
     [ -z "$(ls -A "$D" 2>/dev/null)" ]
 }
 
@@ -232,8 +311,7 @@ NEEDS_HUMAN() { report alexsiri7 2026-10-26T21:11:13Z "Verdict: not ready" "**re
 @test "no run snapshot this tick: nothing marked" {
     export GH_PR_LIST="[$(draft 51 archon/task-a)]"
     comments 51 "$(NEEDS_HUMAN)"
-    tick 0
-    ARCHON_PAUSED_RUNS='{"ok": false, "error": "db locked"}' tick $((7 * H))
+    ARCHON_PAUSED_RUNS='{"ok": false, "error": "db locked"}' tick 0
     ! marked review-not-ready 51
 }
 
