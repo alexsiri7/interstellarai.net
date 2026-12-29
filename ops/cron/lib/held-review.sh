@@ -4,7 +4,9 @@
 # held-pr-review.sh reviews a PR held by `hold` or needs-owner-review and,
 # before it hands the PR back to the factory, records what it decided at which
 # head. pr-maintenance Phase 1 merges a handed-back PR only at the head an
-# `approve` names (held_review_merge_gate), and re-holds one that moved since;
+# `approve` names (held_review_merge_gate), and re-holds one that moved since
+# — except a $TRUST_HELD_LABEL record whose non-scope checks failed or are
+# absent, which stays unheld (still not merging) until those checks recover;
 # pr-review-cron.sh fires no archon-review at a head that has a record, so its
 # report never lands over this reviewer's. The records live in the owner's
 # ~/.archon/state, which the sandboxed archon user cannot write: a label an
@@ -19,7 +21,8 @@
 # One file per PR in HELD_REVIEW_STATE, "<project>-<pr>", holding one line:
 # a 40-hex head sha; the verdict, approve, block or owner; and the label the
 # PR was held by, `hold` or $TRUST_HELD_LABEL, which Phase 1 puts back when the
-# head moves. Anything else in the file is no record.
+# head moves (for $TRUST_HELD_LABEL, once non-scope checks are not failing or
+# absent). Anything else in the file is no record.
 
 [ -n "${_HELD_REVIEW_SH:-}" ] && return 0
 _HELD_REVIEW_SH=1

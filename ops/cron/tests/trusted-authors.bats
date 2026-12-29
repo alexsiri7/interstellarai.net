@@ -556,9 +556,9 @@ scoped_pr() { # scoped_pr <check-state or none> [mergeState]: closes #44, launch
 
 # held-pr-review.sh's record (lib/held-review.sh) on PR 700, whose head is $SHA700.
 SHA700=7777777777777777777777777777777777777777
-held_record() { # held_record <sha> <verdict>
+held_record() { # held_record <sha> <verdict> [label]
     mkdir -p "$HOME/.archon/state/held-review"
-    echo "$1 $2 needs-owner-review" > "$HOME/.archon/state/held-review/proj-700"
+    echo "$1 $2 ${3:-needs-owner-review}" > "$HOME/.archon/state/held-review/proj-700"
 }
 scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head $SHA700
     scoped_pr "$@"
@@ -735,6 +735,42 @@ scoped_pr_at() { # scoped_pr_at <check-state> [mergeState]: scoped_pr, its head 
     scoped_pr_at FAILURE UNSTABLE
     GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"FAILURE"}]' <<<"$GH_PR_VIEW")
     held_record "$old_sha" owner
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+}
+
+@test "scope: a moved PR recorded under hold is still re-held when its checks fail (#609)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+    scoped_pr_at SUCCESS UNSTABLE
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" approve hold
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --add-label hold --remove-label archon:approved$'
+    run ! gh_called '^pr merge'
+}
+
+@test "scope: a CLEAN moved held PR left unheld by the gate still never merges (#609)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+    # CLEAN with only a passing unsafe-change (checks_but_scope=none) and a
+    # non-screened issue: if held_review_merge_gate returned 0, Phase 1 would
+    # pass both the CLEAN check and pr_scope_decision and merge.
+    scoped_pr_at SUCCESS CLEAN
+    echo '["bug"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"SUCCESS"}]' <<<"$GH_PR_VIEW")
+    held_record "$old_sha" owner
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    run ! gh_called '^pr merge'
+
+    # Same for CLEAN with a failing optional check (checks_but_scope=failed).
+    : > "$STUB_GH_ARGV"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"unsafe-change","conclusion":"SUCCESS"},{"name":"optional","conclusion":"FAILURE"}]' <<<"$GH_PR_VIEW")
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     run ! gh_called '^pr edit 700 --add-label needs-owner-review'
