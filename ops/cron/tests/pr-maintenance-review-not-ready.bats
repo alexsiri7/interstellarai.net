@@ -240,22 +240,26 @@ NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not read
     [ "$(field review-not-ready 51 salvaged)" = sha-rebased-2 ]
 }
 
-@test "a skip while a run holds the branch past record expiry still counts from the review" {
+@test "a skip while a run holds the branch past 6h still counts from the review" {
     export GH_PR_LIST="[$(draft 51 archon/task-a sha-old)]"
     comments 51 "$(NEEDS_HUMAN "$(iso 0)")"
     tick 0
     marked review-not-ready 51
 
-    # An active run holds the branch long enough for deadline_escalate to prune the record (>6h).
+    # An active run holds the branch past the 6h window and past 12h: stale, so
+    # nothing is sent or launched while held.
     ARCHON_LIVE_RUNS=$(live_run running archon/task-a) tick $((1 * H))
-    escalate $((8 * H))
-    run ! marked review-not-ready 51
+    escalate $((13 * H))
+    [ ! -s "$T/notified" ]
+    run ! grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV"
 
-    # Run finishes with a rebased head; the mark restores first_seen from the review.
+    # Run finishes with a rebased head; the age still counts from the review.
     export GH_PR_LIST="[$(draft 51 archon/task-a sha-after-run)]"
-    tick $((10 * H))
+    tick $((14 * H))
     marked review-not-ready 51
     [ "$(field review-not-ready 51 first_seen)" = "$T0" ]
+    escalate $((14 * H))
+    grep -q 'proj review-not-ready #51, 14h:' "$T/notified"
 
     tick $((24 * H)); escalate $((24 * H))
     for _ in 1 2 3 4 5; do grep -q 'workflow run archon-assist' "$STUB_ARCHON_ARGV" && break; sleep 0.2; done

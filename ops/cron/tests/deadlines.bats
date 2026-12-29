@@ -85,13 +85,9 @@ keep() {
     # Non-numeric since falls back to the existing first_seen.
     at $((1 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "r" "not-an-epoch"
     [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
-    # Unseen >6h before any escalation: pruned, and a later mark with since restores first_seen.
-    at $((8 * H)); deadline_escalate
-    [ ! -e "$(item review-not-ready--proj--51)" ]
-    at $((9 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "r" "$rev"
-    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
     # Escalation records notified; a later mark with the same since keeps it.
-    at $((9 * H)); deadline_escalate
+    at $((9 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "r" "$rev"
+    deadline_escalate
     [ "$(field review-not-ready--proj--51 notified)" = $((T0 + 9 * H)) ]
     at $((10 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev"
     [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
@@ -99,6 +95,11 @@ keep() {
     # A newer explicit since updates first_seen.
     local rev2=$((T0 + 10 * H))
     at $((11 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev2"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev2" ]
+    # Pruned after 30 days unseen; a later mark with since restores first_seen.
+    at $((11 * H + 30 * 24 * H)); deadline_escalate
+    [ ! -e "$(item review-not-ready--proj--51)" ]
+    at $((12 * H + 30 * 24 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev2"
     [ "$(field review-not-ready--proj--51 first_seen)" = "$rev2" ]
 }
 
@@ -425,18 +426,25 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     sleep 0.1
     [ "$(salvages)" -eq 1 ]
 
-    # After 24h from the first salvage: sha1 is still skipped, sha2 is salvaged.
-    at $((48 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
-    deadline_escalate
+    # Unseen >24h after both the salvage and the last ntfy (<30d): still not
+    # pruned, not escalated while stale, and re-marking the same SHA does not
+    # launch a second salvage; a new SHA does.
+    at $((60 * H)); deadline_escalate
     sleep 0.1
     [ "$(salvages)" -eq 1 ]
-    at $((48 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "$RNR" "$T0"
+    [ "$(ntfys)" -eq 1 ]
+    at $((61 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    sleep 0.2
+    [ "$(salvages)" -eq 1 ]
+    [ "$(field review-not-ready--proj--51 salvaged_at)" = $((T0 + 24 * H)) ]
+    at $((61 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "$RNR" "$T0"
     deadline_escalate
     for _ in 1 2 3 4 5; do [ "$(salvages)" -ge 2 ] && break; sleep 0.1; done
     [ "$(salvages)" -eq 2 ]
 
     # Eventually pruned after 30 days unseen.
-    at $((48 * H + 30 * 24 * H)); deadline_escalate
+    at $((61 * H + 30 * 24 * H)); deadline_escalate
     [ ! -e "$(item review-not-ready--proj--51)" ]
 }
 

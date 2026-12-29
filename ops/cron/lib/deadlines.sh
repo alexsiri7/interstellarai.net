@@ -45,9 +45,9 @@
 # DEADLINE_FRESH_SECONDS (both crons tick every 30 min under the throttle);
 # only current items are escalated, so a PR that merged is never chased. An
 # item unseen for DEADLINE_GONE_SECONDS is resolved and removed, except that a
-# review-not-ready record keeps an active daily ntfy or recorded salvage for up
-# to 30 days unseen (still never escalated when stale), because its first_seen
-# is restored from the review on re-mark.
+# review-not-ready record is kept for 30 days unseen (still never escalated
+# when stale), so a pause or hold does not repeat the daily ntfy or salvage the
+# same head again.
 #
 # Escalation (deadline_escalate, needs notify_checked and log from the caller):
 #   >= DEADLINE_NOTIFY_SECONDS (12h): one batched ntfy for every such item,
@@ -202,16 +202,7 @@ deadline_escalate() {
     first=$(deadline_get "$f" first_seen); last=$(deadline_get "$f" last_seen)
     [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$num" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
     if [ $((now - last)) -ge "$DEADLINE_GONE_SECONDS" ]; then
-      if [ "$kind" = review-not-ready ] && [ $((now - last)) -lt 2592000 ]; then
-        notified=$(deadline_get "$f" notified); [[ "$notified" =~ ^[0-9]+$ ]] || notified=0
-        salvaged=$(deadline_get "$f" salvaged)
-        salvaged_at=$(deadline_get "$f" salvaged_at); [[ "$salvaged_at" =~ ^[0-9]+$ ]] || salvaged_at=0
-        if [ -n "$salvaged" ] \
-           || { [ "$notified" -gt 0 ] && [ $((now - notified)) -lt "$DEADLINE_RENOTIFY_SECONDS" ]; } \
-           || { [ "$salvaged_at" -gt 0 ] && [ $((now - salvaged_at)) -lt "$DEADLINE_SALVAGE_SECONDS" ]; }; then
-          continue
-        fi
-      fi
+      [ "$kind" = review-not-ready ] && [ $((now - last)) -lt 2592000 ] && continue
       log "deadline: $kind $project #$num not seen for $(( (now - last) / 3600 ))h — resolved"
       rm -f "$f"; continue
     fi
