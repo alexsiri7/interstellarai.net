@@ -1074,7 +1074,7 @@ fire_ship() {
   # lachesis_handoff_lines strip every other "#"), so the guards' "#<issue>"
   # matchers still see one issue per run.
   # The branch is this side's choice, on record before the run starts: it is how
-  # pr-maintenance ties the run's PR to this issue (trust_launch_issue).
+  # pr-maintenance ties the run's PR to this issue (trust_launch_issues).
   CLAUDECODE=0 SETTLE_SCRIPT="$SCRIPT_DIR/lib/settle-ship-outcome.sh" SETTLE_PROJECT="$project" \
     SHIP_WF="$(ship_workflow)" SHIP_BRANCH="$branch" nohup bash -c '
       n="$1" logf="$2"; shift 2

@@ -403,17 +403,20 @@ for PROJECT in "${PROJECTS[@]}"; do
       skip "could not read a linked issue, or its restatement is not on record"; continue
     fi
     # Text from a public form must not decide who has access, whatever a review
-    # says of the result. The issue its run was launched for counts as a linked one.
+    # says of the result. The issues it may have been launched for count as linked ones.
     if [ -n "$HITS" ]; then
       SCREENED="" SOURCE_READ=ok
-      for K in $ISSUES $(trust_launch_issue "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')"); do
+      # 3 is a branch no launch on record used: judged on its links alone.
+      LAUNCHED=$(trust_launch_issues "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')") \
+        || [ "$?" = 3 ] || SOURCE_READ=failed
+      for K in $ISSUES $LAUNCHED; do
         case "$(trust_issue_screened_only "$PROJECT" "$K")" in
           true) SCREENED="$K" ;;
           false) ;;
           *) SOURCE_READ=failed ;;
         esac
       done
-      if [ "$SOURCE_READ" != ok ]; then skip "could not read the label history of a linked issue"; continue; fi
+      if [ "$SOURCE_READ" != ok ]; then skip "could not read a linked issue's label history, or which issue its run was launched for"; continue; fi
       if [ -n "$SCREENED" ]; then
         if hold_for_owner "it is built from text nobody vetted (issue #$SCREENED came through a public form) and touches $HITS"; then
           N_OWNER=$((N_OWNER + 1))

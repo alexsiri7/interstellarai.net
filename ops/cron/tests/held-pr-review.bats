@@ -306,6 +306,18 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     grep -q "issue #44 came through a public form" "$T/comments"
 }
 
+@test "access: a PR whose launch issue is not readable is not judged on its links alone" {
+    held catscape 22 "$SHA1" hold
+    files 22 .github/CODEOWNERS
+    view_set 22 '.headRefName = "archon/task-archon-ship-a"'
+    mkdir -p "$TRUST_LAUNCH_DIR"; printf '1\tx\tarchon/task-archon-ship-a\n' > "$TRUST_LAUNCH_DIR/catscape"
+    verdict approve; access safe
+    review
+    [ "$(calls claude)" -eq 0 ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-22" ]
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+}
+
 @test "size: recorded test data is left out of a diff too large with it, code never is" {
     held catscape 22 "$SHA1" hold
     { printf 'diff --git a/tests/fixtures/p.html b/tests/fixtures/p.html\nnew file mode 100644\n--- /dev/null\n+++ b/tests/fixtures/p.html\n@@ -0,0 +1,2000 @@\n'

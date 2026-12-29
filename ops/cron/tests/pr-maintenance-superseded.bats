@@ -179,13 +179,12 @@ CASES
     [ "$(closes)" = 1 ]
 }
 
-@test "a launch record that names the branch but not its issue keeps the PR open and unread" {
+@test "the issue of a launch that came between the run and its PR must be done too, or it keeps the PR open and unread" {
     source "$CRON_DIR/lib/trust.sh"
     mkdir -p "$TRUST_LAUNCH_DIR"
-    # A later launch, of another branch, came before the PR was opened.
     printf '1766300000\t530\t%s\n1766300060\t531\tarchon/task-archon-ship-other\n' "$BRANCH" > "$TRUST_LAUNCH_DIR/proj"
-    echo '{"state": "OPEN", "stateReason": ""}' > "$G/issue-530.json"
-    edit pr-539 '.body = "Refs #530. Closes #538"'
+    echo '{"state": "CLOSED", "stateReason": "COMPLETED"}' > "$G/issue-530.json"
+    echo '{"state": "OPEN", "stateReason": ""}' > "$G/issue-531.json"
     tick
     [ "$(closes)" = 0 ]
     [ "$(reads)" = 0 ]
@@ -193,6 +192,15 @@ CASES
     sed -i 1d "$TRUST_LAUNCH_DIR/proj"
     tick
     [ "$(closes)" = 1 ]
+}
+
+@test "a launch record that names the branch but no readable issue keeps the PR open and unread" {
+    source "$CRON_DIR/lib/trust.sh"
+    mkdir -p "$TRUST_LAUNCH_DIR"
+    printf '1766300000\tx\t%s\n' "$BRANCH" > "$TRUST_LAUNCH_DIR/proj"
+    tick
+    [ "$(closes)" = 0 ]
+    [ "$(reads)" = 0 ]
 }
 
 @test "a repo that requires no checks: closed when all of main's are green" {
