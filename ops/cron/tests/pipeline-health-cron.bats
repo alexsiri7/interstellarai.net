@@ -452,6 +452,65 @@ stub_gh_for_alert_closes() {
     grep -qx "notify: Staging down: test-project" "$STATE_DIR/notified"
 }
 
+@test "check_staging_deploy_http tolerates a slow first answer without alerting" {
+    stub_file="$STATE_DIR/staging-curl-calls"
+    printf '0' > "$stub_file"
+    curl() {
+        local max_time="" prev=""
+        for arg in "$@"; do
+            if [ "$prev" = "--max-time" ]; then
+                max_time="$arg"
+            fi
+            prev="$arg"
+        done
+        printf '%s\n' "$max_time" >> "$STATE_DIR/staging-max-times"
+
+        local n; n=$(cat "$stub_file")
+        n=$((n + 1)); printf '%s' "$n" > "$stub_file"
+        if [ "$n" -eq 1 ]; then
+            printf '000'; return 28
+        fi
+        printf '200'; return 0
+    }
+    export -f curl
+    export stub_file
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ ! -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    [ ! -e "$STATE_DIR/notified" ]
+    [ "$(cat "$stub_file")" -eq 2 ]
+    while IFS= read -r mt; do
+        [ "$mt" -ge 30 ]
+    done < "$STATE_DIR/staging-max-times"
+}
+
+@test "check_staging_deploy_http alerts when the staging site stays down" {
+    stub_file="$STATE_DIR/staging-curl-calls-down"
+    printf '0' > "$stub_file"
+    curl() {
+        local n; n=$(cat "$stub_file")
+        n=$((n + 1)); printf '%s' "$n" > "$stub_file"
+        printf '000'; return 28
+    }
+    export -f curl
+    export stub_file
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    grep -qx "notify: Staging down: test-project" "$STATE_DIR/notified"
+    [ "$(cat "$stub_file")" -eq 2 ]
+}
+
 
 # ── find_tracked_issue: the #75 dedup predicate ──────────────────────────────
 # Relabelling an auto-filed "Main CI" issue `human-needed` used to slip past the
