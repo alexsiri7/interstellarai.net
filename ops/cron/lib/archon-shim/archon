@@ -51,7 +51,7 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
         QUOTA_RUN_SIZE="" QUOTA_RUN_REPO="" QUOTA_RUN_ISSUE="" run_branch=""
         if [ "$QUOTA_RUN_KIND" = triage ]; then
             if [[ "$run_message" =~ \#([0-9]+) ]]; then
-                QUOTA_RUN_SIZE=1 QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
+                QUOTA_RUN_SIZE=1 QUOTA_RUN_ISSUE="${BASH_REMATCH[1]}" QUOTA_RUN_REPO=$(project_repo "${PWD##*/}")
             fi
         elif [[ "${3:-}" =~ ^archon-ship(-block)?$ && "$run_message" =~ ^fix\ \#([0-9]+)$ ]]; then
             # A ship run names its issue, which Lachesis has the size of. Only
@@ -65,7 +65,7 @@ if [ "$mode" = archon ] && [ "${1:-}" = workflow ] && [ "${2:-}" = run ] \
             done
             if [ -n "$run_branch" ] && source "$shim_lib/trials.sh" 2>/dev/null \
                     && ! trial_failed_before "${PWD##*/}" "$run_issue"; then
-                QUOTA_RUN_ISSUE="$run_issue" QUOTA_RUN_REPO="alexsiri7/${PWD##*/}"
+                QUOTA_RUN_ISSUE="$run_issue" QUOTA_RUN_REPO=$(project_repo "${PWD##*/}")
             fi
         fi
         export QUOTA_RUN_SIZE QUOTA_RUN_REPO QUOTA_RUN_ISSUE

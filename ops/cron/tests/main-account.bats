@@ -316,6 +316,16 @@ hold_run() {
     grep -qx 'route_run {"kind":"triage","size":1,"repo":"alexsiri7/reli","issue":12}' "$LACHESIS_ARGV"
 }
 
+@test "route on: a triage run in an Alex-Siri-ltd project names that owner" {
+    route_on; routes factory
+    export ARCHON_DB="$T/missing.db" QUOTA_LEDGER="$T/ledger.tsv"
+    export ARCHON_PROJECTS_FILE="$T/projects"; echo "Alex-Siri-ltd/reli" > "$ARCHON_PROJECTS_FILE"
+    mkdir -p "$T/reli" && cd "$T/reli"
+    ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-triage-issue --no-worktree "triage #12"
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"triage","size":1,"repo":"Alex-Siri-ltd/reli","issue":12}' "$LACHESIS_ARGV"
+}
+
 # sized_trial [sized-answer] — route_run answers a sized ask with an Antigravity
 # trial (or runs the given shell), and an unsized one with main.
 sized_trial() {
@@ -482,6 +492,14 @@ ship() { ARCHON_RUN_AS=archon run "$SHIM" workflow run archon-ship --branch "$SH
     grep -qx "model=$m" "$T/trials/proj--12"
     grep -qP "^\\d+\t$m\tarchon-ship\tfix #12$" "$T/models.tsv"
     grep -qP '^\d+\tfactory\tarchon-ship\tfix #12$' "$T/ledger.tsv"
+}
+
+@test "route on: a ship run in an Alex-Siri-ltd project names that owner" {
+    route_on; antigravity_code
+    export ARCHON_PROJECTS_FILE="$T/projects"; echo "Alex-Siri-ltd/proj" > "$ARCHON_PROJECTS_FILE"
+    ship
+    [ "$status" -eq 0 ]
+    grep -qx 'route_run {"kind":"implementation","repo":"Alex-Siri-ltd/proj","issue":12}' "$LACHESIS_ARGV"
 }
 
 @test "route on: a trial's Claude work runs on the account Lachesis names" {
