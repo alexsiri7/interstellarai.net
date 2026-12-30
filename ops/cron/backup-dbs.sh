@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Backup Annie, Reli, FilmDuel, Kindred (+ its Supabase Auth users), Lachesis,
-# Muse & Mingle, Kith, Punland (pg_dump, one schema per entry of PG_BACKUP_PROJECTS)
+# Muse & Mingle, Kith, Punland, gut-tracker (pg_dump, one schema per entry of
+# PG_BACKUP_PROJECTS)
 # - Local: /mnt/steam-slow/backups/<project>/ (7-day rotation)
 # - Remote: Google Drive via rclone (if configured) — only the age-encrypted
 #   copy (<archive>.age) and the .meta sidecar, never the plaintext
@@ -17,7 +18,9 @@
 # count of that table must succeed. Anything else is a FAILED backup: the
 # artifact is deleted, the project is reported in the exit status / log /
 # ntfy, and the status file read by pipeline-health-cron.sh records the
-# failure. A verified archive gets a `<archive>.meta` sidecar (rows=, table=)
+# failure. Every pg_dump and psql check has a time limit (lib/pg-backup.sh); one
+# that hangs is a FAILED backup and the run goes on to the next project.
+# A verified archive gets a `<archive>.meta` sidecar (rows=, table=)
 # that restore-test.sh (weekly) checks a restore of the archive against.
 #
 # pg_dump comes from the user-level PostgreSQL 17 client in
@@ -45,6 +48,8 @@ CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # archives are encrypted to (+ optional NTFY_TOPIC), from Doppler factory/prd.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+. "$CRON_DIR/lib/ntfy.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
 secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 
@@ -61,6 +66,10 @@ STATUS_FILE="$DB_BACKUP_STATE_DIR/db-backup-status"
 # project | URL variable | schema | sanity table — PG_BACKUP_PROJECTS in
 # lib/pg-backup.sh, shared with restore-test.sh.
 PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
+
+# Seconds after which an earlier run counts as stuck: just under the 3 hours
+# between two runs in ops/cron/crontab, so the next run already reports it.
+BACKUP_RUN_LIMIT_S="${BACKUP_RUN_LIMIT_S:-10200}"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -106,15 +115,18 @@ backup_due() {
     [ "$age_min" -ge $(( every * 60 - 30 )) ]
 }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if [ -z "${NTFY_TOPIC:-}" ]; then
-        log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
-        return 0
-    fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null || true
+notify() { ntfy_alert "$@" || true; }
+
+# report_stuck_runs — log and ntfy the earlier runs of this script that are
+# still going past BACKUP_RUN_LIMIT_S. This run then backs up as usual. The
+# pattern leaves out cron's `/bin/sh -c` wrapper, which is part of the same run.
+report_stuck_runs() {
+    local stuck
+    stuck=$(pgrep -d ', ' -f -O "$BACKUP_RUN_LIMIT_S" -- '^bash [^ ]*ops/cron/backup-dbs\.sh( |$)') || return 0
+    log "WARNING: an earlier backup run is still running after ${BACKUP_RUN_LIMIT_S}s: pid $stuck — it holds up the host's reboot until it is ended"
+    notify "DB backup run stuck: pid $stuck" \
+        "An earlier backup-dbs.sh on $(hostname) is still running after ${BACKUP_RUN_LIMIT_S}s: pid $stuck. The nightly reboot waits for it. How to end it: ops/cron/README.md, A backup that hangs." \
+        high floppy_disk
 }
 
 rotate_backups() {
@@ -160,21 +172,21 @@ backup_project() {
         fail "$url_var is not a parseable postgresql:// URL ($(scrub < "$errfile"))"; return 1
     fi
 
-    if ! server_major=$(pg_server_major) || [ -z "$server_major" ]; then
-        fail "cannot reach the server or read its version"; return 1
+    if ! server_major=$(pg_server_major 2>"$errfile") || [ -z "$server_major" ]; then
+        fail "cannot reach the server or read its version ($(scrub < "$errfile" | head -1))"; return 1
     fi
     if ! client_major=$(pg_check_client "$server_major" 2>"$errfile"); then
         fail "no usable pg_dump for a v$server_major server: $(scrub < "$errfile" | tr '\n' ' ')"; return 1
     fi
 
-    found=$(psql -X -Atq -c \
+    found=$(pg_query \
         "SELECT 1 FROM information_schema.schemata WHERE schema_name = '$schema'" 2>"$errfile") || found=""
     if [ "$found" != "1" ]; then
         fail "schema '$schema' not found on the server ($(scrub < "$errfile" | head -1))"; return 1
     fi
 
-    if ! pg_dump --no-owner --no-acl --schema="$schema" 2>"$errfile" | gzip > "$out"; then
-        fail "pg_dump (v$client_major client, v$server_major server) exited non-zero: $(scrub < "$errfile" | head -2 | tr '\n' ' ')"; return 1
+    if ! pg_dump_schema "$schema" 2>"$errfile" | gzip > "$out"; then
+        fail "pg_dump (v$client_major client, v$server_major server) exited non-zero: $(scrub < "$errfile" | tr '\n' ' ')"; return 1
     fi
     if [ -s "$errfile" ]; then
         log "WARNING: $name pg_dump stderr: $(scrub < "$errfile" | head -3 | tr '\n' ' ')"
@@ -187,7 +199,7 @@ backup_project() {
         fail "archive does not contain ${schema}.${table} — wrong schema or truncated dump"; return 1
     fi
 
-    rows=$(psql -X -Atq -c "SELECT count(*) FROM ${schema}.${table}" 2>"$errfile") || rows=""
+    rows=$(pg_query "SELECT count(*) FROM ${schema}.${table}" 2>"$errfile") || rows=""
     if ! [[ "$rows" =~ ^[0-9]+$ ]]; then
         fail "row-count query on ${schema}.${table} failed ($(scrub < "$errfile" | head -1))"; return 1
     fi
@@ -216,6 +228,8 @@ backup_project() {
     pg_clear_env
     return 0
 }
+
+report_stuck_runs
 
 for entry in "${PROJECTS[@]}"; do
     IFS='|' read -r name url_var schema table <<< "$entry"

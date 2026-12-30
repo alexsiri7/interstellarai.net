@@ -78,6 +78,31 @@ keep() {
     [ "$(field failed-run--proj--7 notified)" = 0 ]
 }
 
+@test "a mark with an explicit since sets first_seen, preserves notified and salvaged, and survives pruning" {
+    local rev=$((T0 - 6 * H))
+    at 0; deadline_mark review-not-ready proj 51 sha1 archon/task-a "r" "$rev"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    # Non-numeric since falls back to the existing first_seen.
+    at $((1 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "r" "not-an-epoch"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    # Escalation records notified; a later mark with the same since keeps it.
+    at $((9 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "r" "$rev"
+    deadline_escalate
+    [ "$(field review-not-ready--proj--51 notified)" = $((T0 + 9 * H)) ]
+    at $((10 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev" ]
+    [ "$(field review-not-ready--proj--51 notified)" = $((T0 + 9 * H)) ]
+    # A newer explicit since updates first_seen.
+    local rev2=$((T0 + 10 * H))
+    at $((11 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev2"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev2" ]
+    # Pruned after 30 days unseen; a later mark with since restores first_seen.
+    at $((11 * H + 30 * 24 * H)); deadline_escalate
+    [ ! -e "$(item review-not-ready--proj--51)" ]
+    at $((12 * H + 30 * 24 * H)); deadline_mark review-not-ready proj 51 sha3 archon/task-a "r" "$rev2"
+    [ "$(field review-not-ready--proj--51 first_seen)" = "$rev2" ]
+}
+
 @test "unknown kinds and malformed numbers or projects are not marked" {
     at 0
     deadline_mark bogus proj 7 s b r
@@ -174,6 +199,7 @@ keep() {
     trust_filter_issues() { cat; }
     stall_check() { :; }
     deadline_escalate() { :; }
+    declare -A CI_REFUSED_PROJECTS=()
     REPOS=(proj)
     at 0
     echo '[{"number": 3, "title": "Fix it", "labels": [{"name": "needs-author"}]},
@@ -244,6 +270,37 @@ keep() {
     TRUST_RC=2 deadline_escalate
     [ "$(salvages)" -eq 0 ]
     [ "$(grep -c 'comments untrusted or unreadable, ntfy only' "$T/log")" -eq 4 ]
+}
+
+@test "a trial's PR is salvaged by a fix run of its own model, never by archon-assist" {
+    trial_fix_run() { [ "$2" = b1 ] || return 1; TRIAL_FIX_RUN=(archon-deliver --adopt r1 "PR #$3"); }
+    trial_fix_started() { echo "$1 $2" >> "$T/fix-started"; }
+    keep review-not-ready proj 1 s b1 r 24
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ -s "$ARCHON_ARGV" ] && break; sleep 0.2; done
+    grep -qx 'workflow run archon-deliver --adopt r1 PR #1' "$ARCHON_ARGV"
+    [ "$(salvages)" -eq 0 ]
+    grep -qx 'proj b1' "$T/fix-started"
+}
+
+@test "a trial's salvage whose fix run never started is refunded and launched again before 24h" {
+    trial_fix_run() { [ "$2" = b1 ] || return 1; TRIAL_FIX_RUN=(archon-deliver --adopt r1 "PR #$3"); }
+    trial_fix_started() { echo "$1 $2" >> "$T/fix-started"; }
+    trial_fix_lost() { [ "${LOST:-0}" = 1 ]; }
+    keep review-not-ready proj 1 s1 b1 r 24
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ -s "$ARCHON_ARGV" ] && break; sleep 0.2; done
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 1 ]
+    [ "$(field review-not-ready--proj--1 salvaged_at)" = $((T0 + 24 * H)) ]
+
+    at $((25 * H)); deadline_mark review-not-ready proj 1 s1 b1 r
+    LOST=0 deadline_escalate
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 1 ]
+
+    LOST=1 deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -ge 2 ] && break; sleep 0.2; done
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 2 ]
+    [ "$(field review-not-ready--proj--1 salvaged_at)" = $((T0 + 25 * H)) ]
 }
 
 @test "at most DEADLINE_SALVAGE_MAX salvages per tick" {
@@ -332,22 +389,83 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     [ "$(salvages)" -eq 1 ]
     [ "$(field review-not-ready--proj--51 salvaged)" = s1 ]
     grep -q 'PR #51 on alexsiri7/proj is a draft whose archon review left it not ready (draft left not ready by its review (action: needs_human)' "$ARCHON_ARGV"
-    grep -q 'Read its latest review report: the newest PR comment containing <!-- archon-review-report -->' "$ARCHON_ARGV"
+    grep -q 'Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines' "$ARCHON_ARGV"
     grep -q 'fix every finding that report leaves open' "$ARCHON_ARGV"
     grep -q 'only reflects a limit of the factory itself' "$ARCHON_ARGV"
     grep -q 'commit the artifacts (screenshots, logs, reports) to the branch and link them' "$ARCHON_ARGV"
+    grep -q 'if this host has a headless browser' "$ARCHON_ARGV"
     grep -q 'Never resolve a finding by weakening, skipping or deleting tests or assertions' "$ARCHON_ARGV"
     grep -q 'If your own review passes and every check is green, mark the PR ready, squash-merge it' "$ARCHON_ARGV"
     grep -q 'remove the archon:in-progress label from that issue' "$ARCHON_ARGV"
     grep -q 'Never write to, migrate or delete production data. Do not touch ops/ or .github/.' "$ARCHON_ARGV"
-    # Not the shared tail, whose "change nothing else" would forbid the relabel.
-    ! grep -q 'change nothing else' "$ARCHON_ARGV"
+    # Not the shared tail, whose "change nothing else" would forbid the relabel,
+    # and never claiming no run has touched the branch since the review.
+    run ! grep -q 'change nothing else' "$ARCHON_ARGV"
+    run ! grep -q 'no run has touched it since' "$ARCHON_ARGV"
     at $((30 * H)); deadline_mark review-not-ready proj 51 s1 archon/task-a "$RNR"; deadline_escalate
     [ "$(salvages)" -eq 1 ]
     at $((40 * H)); deadline_mark review-not-ready proj 51 s2 archon/task-a "$RNR"; deadline_escalate
     [ "$(salvages)" -eq 1 ]
     at $((48 * H)); deadline_mark review-not-ready proj 51 s2 archon/task-a "$RNR"; deadline_escalate
     [ "$(salvages)" -eq 2 ]
+}
+
+@test "review-not-ready: a gap past 6h keeps ntfy and salvage history across expiry" {
+    at $((12 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    [ "$(ntfys)" -eq 1 ]
+    [ "$(salvages)" -eq 0 ]
+
+    # Unseen >6h after ntfy: stale record is not escalated, and re-marking does not re-ntfy.
+    at $((19 * H)); deadline_escalate
+    [ "$(ntfys)" -eq 1 ]
+    at $((20 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    [ "$(ntfys)" -eq 1 ]
+
+    # Salvage at 24h on sha1, then an 8h gap (>6h) with escalate running in between.
+    at $((24 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(salvages)" -ge 1 ] && break; sleep 0.1; done
+    [ "$(salvages)" -eq 1 ]
+    at $((31 * H)); deadline_escalate
+    sleep 0.1
+    [ "$(salvages)" -eq 1 ]
+    [ "$(ntfys)" -eq 1 ]
+
+    # Re-marked at 32h on the same SHA: neither a second salvage nor a second ntfy.
+    at $((32 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    sleep 0.1
+    [ "$(salvages)" -eq 1 ]
+    [ "$(ntfys)" -eq 1 ]
+
+    # Re-marked at 32h on a new SHA: still no second salvage within 24h of the first.
+    at $((32 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    sleep 0.1
+    [ "$(salvages)" -eq 1 ]
+
+    # Unseen >24h after both the salvage and the last ntfy (<30d): still not
+    # pruned, not escalated while stale, and re-marking the same SHA does not
+    # launch a second salvage; a new SHA does.
+    at $((60 * H)); deadline_escalate
+    sleep 0.1
+    [ "$(salvages)" -eq 1 ]
+    [ "$(ntfys)" -eq 1 ]
+    at $((61 * H)); deadline_mark review-not-ready proj 51 sha1 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    sleep 0.2
+    [ "$(salvages)" -eq 1 ]
+    [ "$(field review-not-ready--proj--51 salvaged_at)" = $((T0 + 24 * H)) ]
+    at $((61 * H)); deadline_mark review-not-ready proj 51 sha2 archon/task-a "$RNR" "$T0"
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(salvages)" -ge 2 ] && break; sleep 0.1; done
+    [ "$(salvages)" -eq 2 ]
+
+    # Eventually pruned after 30 days unseen.
+    at $((61 * H + 30 * 24 * H)); deadline_escalate
+    [ ! -e "$(item review-not-ready--proj--51)" ]
 }
 
 @test "review-not-ready: the salvage is held by quota, factory identity, untrusted comments and protected repos" {

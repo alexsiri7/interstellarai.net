@@ -104,6 +104,10 @@ source "$SCRIPT_DIR/lib/lachesis.sh"
 source "$SCRIPT_DIR/lib/severity.sh"
 # shellcheck source=lib/owner-conditions.sh
 source "$SCRIPT_DIR/lib/owner-conditions.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
+# shellcheck source=lib/issue-size.sh
+source "$SCRIPT_DIR/lib/issue-size.sh"
 LACHESIS_PICKUP_ON=0
 lachesis_pickup_enabled && LACHESIS_PICKUP_ON=1
 
@@ -944,9 +948,8 @@ ship_extra_ok() {
     EXTRA_WHY="$total runs on the host"; return 1
   fi
   if [ -z "$EXTRA_FUEL" ]; then
-    if lachesis_call read_fuel '{}' 2>/dev/null | jq -e '
-        any(.accounts[]?; .current == true and .paused == false
-                          and .within_pace == true and .only_reserve_left == false)' >/dev/null 2>&1; then
+    if lachesis_call read_fuel '{}' 2>/dev/null | jq -e \
+        "$LACHESIS_ACCOUNT_USABLE_JQ"'any(.accounts[]?; account_usable)' >/dev/null 2>&1; then
       EXTRA_FUEL=ok
     else
       EXTRA_FUEL="no Claude account has usage left for today, or it could not be read"
@@ -1072,7 +1075,7 @@ fire_ship() {
   # lachesis_handoff_lines strip every other "#"), so the guards' "#<issue>"
   # matchers still see one issue per run.
   # The branch is this side's choice, on record before the run starts: it is how
-  # pr-maintenance ties the run's PR to this issue (trust_launch_issue).
+  # pr-maintenance ties the run's PR to this issue (trust_launch_issues).
   CLAUDECODE=0 SETTLE_SCRIPT="$SCRIPT_DIR/lib/settle-ship-outcome.sh" SETTLE_PROJECT="$project" \
     SHIP_WF="$(ship_workflow)" SHIP_BRANCH="$branch" nohup bash -c '
       n="$1" logf="$2"; shift 2
@@ -1472,17 +1475,30 @@ lachesis_hold_untrusted() {
   fi
 }
 
+# lachesis_claim_ok <project> <issue> — claim_ok with lachesis_try's codes: 2
+# when <issue> is reserved for the owner (CLAIM_RESERVED_LABEL), 3 when it is
+# refused otherwise.
+lachesis_claim_ok() {
+  claim_ok "$1" "$2" && return
+  SUMMARY_NOTE="#$2 not claimed: $CLAIM_REFUSED"
+  [ -n "$CLAIM_RESERVED_LABEL" ] && return 2
+  return 3
+}
+
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
 # when it launched or a check held it, 2 when claim_ok refused it as reserved
 # for the owner (CLAIM_RESERVED_LABEL) or its triage archon:skipped could not
-# be removed (read again next tick), 3 when it was refused otherwise.
+# be removed (read again next tick), 3 when it was refused otherwise or waits
+# for screening.
 lachesis_try() {
   local project="$1" issue="$2" view rc
 
   # The issue itself: a stranger's, or a bridge's with a legacy
   # needs-owner-review hold, waits for the owner to vet it (archon:approved
   # releases it); a bridge issue not yet screened waits for lib/screen.sh,
-  # which runs every tick and never holds for the owner.
+  # which runs every tick and never holds for the owner. Screening leaves
+  # human-intent labels alone, so an unscreened issue reserved for the owner is
+  # passed over here: it would wait forever (#592).
   if ! view=$(gh issue view "$issue" --repo "$(project_repo "$project")" \
       --json number,author,labels,title,body 2>/dev/null); then
     log "$project: #$issue — could not read the issue; not starting archon this tick"
@@ -1494,10 +1510,12 @@ lachesis_try() {
       lachesis_hold_untrusted "$project" "$issue" untrusted-issue "untrusted or held issue" \
         "The factory will not start archon on #$issue: it was filed by an author outside the trusted list, or carries a needs-owner-review hold from before screening stopped holding issues. Vet it, label it archon:approved if it is safe to work, or close it; then answer this question." \
         "Untrusted text is never handed to archon (prompt injection), whatever Lachesis's order says."
-    else
-      log "$project: #$issue — waiting for screening before archon may start on it"
+      return
     fi
-    return
+    lachesis_claim_ok "$project" "$issue" || return
+    log "$project: #$issue — waiting for screening before archon may start on it"
+    SUMMARY_NOTE="#$issue waits for screening"
+    return 3
   fi
 
   rc=0; trust_comments_ok "$project" issue "$issue" || rc=$?
@@ -1548,17 +1566,14 @@ lachesis_try() {
   # human-intent label sends pickup on down the backlog
   # (lachesis_fall_through); the factory triage's archon:skipped is removed
   # and the issue claimed (#451).
-  if ! claim_ok "$project" "$issue"; then
-    SUMMARY_NOTE="#$issue not claimed: $CLAIM_REFUSED"
-    [ -n "$CLAIM_RESERVED_LABEL" ] && return 2
-    return 3
-  fi
+  lachesis_claim_ok "$project" "$issue" || return
   if [ -n "$CLAIM_TRIAGE_SKIP" ] && ! claim_release_triage_skip "$project" "$issue"; then
     log "$project: #$issue — not claimed: its archon:skipped from the factory's triage could not be removed"
     SUMMARY_NOTE="#$issue not claimed: its triage archon:skipped could not be removed"
     CLAIM_RESERVED_LABEL="archon:skipped"
     return 2
   fi
+  issue_size_ensure "$project" "$issue" <<<"$view"
   fire_ship "$project" "$issue"
 }
 
@@ -1782,6 +1797,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   dedupe_sentry "$PROJECT"
   settle_parked "$PROJECT"
   screen_bridge_issues "$PROJECT"
+  trials_settle_project "$PROJECT"
   unstick_stale "$PROJECT"
   if [ "$LACHESIS_PICKUP_ON" = 1 ]; then
     lachesis_pick "$PROJECT"

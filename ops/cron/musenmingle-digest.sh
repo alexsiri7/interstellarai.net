@@ -54,6 +54,8 @@ done
 CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+. "$CRON_DIR/lib/ntfy.sh"
 secrets_load NTFY_TOPIC MUSENMINGLE_DB_URL THALEIA_DB_URL
 # shellcheck source=lib/pg-backup.sh
 . "$CRON_DIR/lib/pg-backup.sh"
@@ -76,12 +78,10 @@ log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 # bytes STRING — length in bytes (the lines carry multi-byte → and —).
 bytes() { local LC_ALL=C; echo "${#1}"; }
 
-# Same convention as tool-freshness.sh: --fail so a 5xx counts as undelivered.
+# notify_checked <title> <message> [click-url] [priority] [tags] — 0 only when it went out.
 notify_checked() {
     local title="$1" msg="$2" click="${3:-}" priority="${4:-default}" tags="${5:-performing_arts}"
-    local args=(-s --fail -o /dev/null -m 30 -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags")
-    [ -n "$click" ] && args+=(-H "Click: $click")
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") "${args[@]}" -d "$msg" 2>/dev/null
+    ntfy_send -c "$click" "$title" "$msg" "$priority" "$tags"
 }
 
 # fail REASON — log, ntfy once per day, exit 1. The state file is untouched,
@@ -288,5 +288,5 @@ if notify_checked "$title" "$body" "$click"; then
     echo "$NOW" > "$WINDOW_FILE"
     log "ntfy delivered ($n item(s), $(bytes "$body") bytes); window advanced"
 else
-    fail "digest ntfy undelivered (curl exit $?)"
+    fail "digest ntfy undelivered"
 fi

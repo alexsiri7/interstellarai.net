@@ -44,8 +44,13 @@ setup() {
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
-if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[]}'; fi
+if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"b","statusCheckRollup":[%s]}' "${GH_CHECKS:-}"; fi
 [ "$1 $2" = "pr merge" ] && exit 1
+[ "$1 $2" = "pr ready" ] && echo "$3" >> "$T/readied"
+case "$1 $2" in
+  "api "*/jobs*) printf '{"jobs":[{"id":1,"name":"tests","status":"completed","conclusion":"failure","steps":[],"runner_id":0}]}' ;;
+  "api "*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
+esac
 if [ "$1 $2" = "api --paginate" ]; then
   key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
   json=$(cat "$GH_COMMENTS_DIR/$key.json" 2>/dev/null || echo '[]')
@@ -83,7 +88,7 @@ pr() { # pr <number> <sha> [mergeState] — an owner's ready archon-branch PR
 
 report() { # report <number> <reviewed sha> <verdict line> <ready/action line> — the PR's one review-report comment
     jq -nc --arg sha "$2" --arg v "$3" --arg a "$4" \
-      '[{user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+      '[{user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
          body: ("<!-- archon-review-report -->\nReviewed commit: `" + $sha + "`\n" + $v + "\n\n# Review report\n\n## 1. Verdict\n\n" + $a + "\n")}]' \
       > "$GH_COMMENTS_DIR/issues-$1-comments.json"
 }
@@ -140,9 +145,9 @@ launches() { grep -c "^workflow run " "$STUB_ARCHON_ARGV" || true; }
 @test "a PR carrying the factory's review report and a newer ops block report from the owner is corrected from the owner's (#471)" {
     export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
     jq -nc '[
-      {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+      {user: {login: "alex-siri-ltd-factory[bot]", type: "Bot"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
        body: "<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: ready\nContract: complete\n\n# Review report\n"},
-      {user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T01:00:00Z", updated_at: "2026-10-26T01:00:00Z",
+      {user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T01:00:00Z", updated_at: "2026-10-26T01:00:00Z", html_url: "https://github.com/alexsiri7/proj/pull/600#issuecomment-1",
        body: "# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n<!-- archon-review-report -->\nReviewed commit: `aaaaaaa1`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n"}
     ]' > "$GH_COMMENTS_DIR/issues-600-comments.json"
     tick
@@ -357,4 +362,110 @@ ended_run() { # ended_run <id> <status> <number> [<started_at>] — one archon-a
     ARCHON_FAILED_RUNS='{"ok": false, "error": "db locked"}'
     tick
     [ "$(launches)" -eq 1 ]
+}
+
+# --- Coding trials (lib/trials.sh): the model that wrote the code fixes it ---
+
+trial_on() { # trial_on <pr number> — its branch was written by a model on trial, in run t1
+    export TRIAL_DIR="$T/trials" ARCHON_DB="$T/trial.db"; mkdir -p "$TRIAL_DIR"
+    printf 'at=1\nbranch=archon/task-archon-ship-block-%s\nmodel=antigravity/m\n' "$1" > "$TRIAL_DIR/proj--30"
+    sqlite3 "$ARCHON_DB" "
+      CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, working_path TEXT, started_at TEXT, completed_at TEXT);
+      CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, data TEXT);
+      INSERT INTO remote_agent_workflow_runs VALUES ('t1', 'archon-ship', 'completed', '/wt/archon/task-archon-ship-block-$1', '2026-01-01', '2026-01-01');"
+}
+
+@test "a trial's PR its review says to correct is fixed in a run that adopts the trial's, once" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1)]"
+    correct 600 aaaaaaa1
+    tick
+    tick
+    [ "$(launches)" -eq 1 ]
+    grep -q "^workflow run archon-deliver --cwd $BASE_DIR/proj --adopt t1 --input pull_request=600 --input work=Finish PR #600" "$STUB_ARCHON_ARGV"
+    grep -q '^fix_at=[0-9]\+$' "$TRIAL_DIR/proj--30"
+}
+
+@test "a trial's PR in conflict with main is still brought up to date by archon-pr-maintenance" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    tick
+    grep -q '^workflow run archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+    ! grep -q 'archon-deliver' "$STUB_ARCHON_ARGV"
+}
+
+@test "a conflicting trial PR whose fix launch is pending gets no maintenance run and no marker" {
+    trial_on 600
+    printf 'fix_at=%s\n' "$(date +%s)" >> "$TRIAL_DIR/proj--30"
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    tick
+    [ "$(launches)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.launched" ]
+}
+
+@test "a conflicting trial PR whose fix_at is written mid-tick gets no maintenance run and no marker" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    mv "$STUB_BIN/gh" "$STUB_BIN/gh.real"
+    cat > "$STUB_BIN/gh" <<STUB
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr list" ]; then
+  echo x >> "$T/pr-list-n"
+  # 2nd pr list is after the release loop: simulate pipeline-health recording a fix launch mid-tick.
+  if [ "\$(wc -l < "$T/pr-list-n")" -eq 2 ]; then
+    printf 'fix_at=%s\n' "\$(date +%s)" >> "$TRIAL_DIR/proj--30"
+  fi
+fi
+exec "$STUB_BIN/gh.real" "\$@"
+STUB
+    chmod +x "$STUB_BIN/gh"
+    tick
+    [ "$(launches)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.launched" ]
+}
+
+red='{"name":"tests","conclusion":"FAILURE"}'
+gate='{"name":"unsafe-change","conclusion":"FAILURE"}'
+
+@test "a trial's red draft is fixed by its model once its review had passed it, and only then" {
+    for state in UNSTABLE BLOCKED; do
+        rm -rf "$T/trials" "$T/trial.db" "$HOME/.archon"; : > "$STUB_ARCHON_ARGV"
+        trial_on 600
+        export TRIAL_RED_SECONDS=0 GH_CHECKS="$red,$gate"
+        export GH_PR_LIST="[$(pr 600 aaaaaaa1 "$state" | jq -c '.isDraft = true')]"
+        tick
+        run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+        echo passed=t1 >> "$TRIAL_DIR/proj--30"
+        tick
+        grep -q '^workflow run archon-deliver .*--adopt t1 .*its checks fail: tests\.' "$STUB_ARCHON_ARGV"
+        [ ! -e "$T/readied" ]
+    done
+}
+
+@test "a trial's PR blocked by a failed required check is fixed by its model" {
+    trial_on 600
+    export TRIAL_RED_SECONDS=0 GH_CHECKS="$red"
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED)]"
+    tick
+    grep -q '^workflow run archon-deliver .*--adopt t1 ' "$STUB_ARCHON_ARGV"
+    run ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's PR whose checks GitHub refused to start over billing is not fixed" {
+    trial_on 600
+    export TRIAL_RED_SECONDS=0
+    export GH_CHECKS='{"name":"tests","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/5/job/1"}'
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED)]"
+    tick
+    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+}
+
+@test "a trial's draft with only the owner's gate red is marked ready for the owner, not fixed" {
+    trial_on 600; echo passed=t1 >> "$TRIAL_DIR/proj--30"
+    export TRIAL_RED_SECONDS=0 GH_CHECKS="{\"name\":\"tests\",\"conclusion\":\"SUCCESS\"},$gate"
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 BLOCKED | jq -c '.isDraft = true')]"
+    tick
+    [ "$(cat "$T/readied")" = 600 ]
+    run ! grep -q '^workflow run ' "$STUB_ARCHON_ARGV"
+    run ! grep -q '^discard=' "$TRIAL_DIR/proj--30"
 }

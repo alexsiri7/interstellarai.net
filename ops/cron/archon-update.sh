@@ -158,7 +158,7 @@ PROJECT_ROOT="${ARCHON_UPDATE_PROJECT_ROOT:-/mnt/ext-fast}"
 # What the ops crons launch (issue-pickup, pr-review, pr-maintenance,
 # pipeline-health, sweep-audits), archon-user/install.sh + verify.sh run, and
 # archon-update's own forge check.
-REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect-sweep archon-security-audit archon-test-audit archon-clean-code-audit archon-requirements-audit archon-forge-check}"
+REQUIRED_WORKFLOWS="${ARCHON_UPDATE_REQUIRED_WORKFLOWS-archon-ship archon-ship-block archon-deliver archon-review archon-triage-issue archon-pr-maintenance archon-assist archon-architect-sweep archon-security-audit archon-test-audit archon-clean-code-audit archon-requirements-audit archon-forge-check}"
 # The plugins the bundled workflows need, installed at the engine's tag: from
 # v0.14.0 the engine reaches GitHub only through forge-github (#339).
 REQUIRED_PLUGINS="${ARCHON_UPDATE_REQUIRED_PLUGINS-coleam00/Archon/plugins/forge-github}"
@@ -189,6 +189,8 @@ fi
 
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 secrets_load NTFY_TOPIC
 : "${NTFY_TOPIC:?NTFY_TOPIC not set — add it to Doppler factory/prd}"
 
@@ -201,14 +203,7 @@ source "$SCRIPT_DIR/lib/ship-breaker.sh"
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if ! curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -o /dev/null --max-time 20 \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null; then
-        log "WARNING: ntfy undelivered: $title"
-    fi
-}
+notify() { ntfy_alert "$@" || true; }
 
 # --- state -----------------------------------------------------------------
 CURRENT=""; LATEST=""; TAG=""; BRANCH=""; WORKTREE=""; LIVE_BRANCH=""; LIVE_SHA=""

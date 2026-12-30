@@ -176,6 +176,19 @@ STUB
     [ "$(pg_archive_count_tables "$T/good.sql.gz" public.other)" -eq 0 ]
 }
 
+# ── time limits ──────────────────────────────────────────────────────────────
+
+@test "a command that ignores TERM at its time limit is killed, and says so (#585)" {
+    printf '#!/usr/bin/env bash\ntrap "" TERM\nexec sleep 5\n' | tee "$T/bin/psql" > "$T/bin/pg_dump"
+    chmod +x "$T/bin/psql" "$T/bin/pg_dump"
+    PG_BACKUP_QUERY_TIMEOUT_S=1 PG_BACKUP_DUMP_TIMEOUT_S=1 PG_BACKUP_KILL_AFTER_S=1
+    for cmd in pg_query pg_dump_schema; do
+        run "$cmd" x
+        [ "$status" -eq 137 ]
+        [[ "$output" == *"timeout: sending signal KILL"* ]]
+    done
+}
+
 # ── PG_BACKUP_PROJECTS ───────────────────────────────────────────────────────
 
 @test "PG_BACKUP_PROJECTS: four fields per entry, unique names, musenmingle and kindred-auth present" {

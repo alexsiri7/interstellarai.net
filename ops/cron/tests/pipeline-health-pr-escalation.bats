@@ -15,6 +15,7 @@ setup() {
     sleep() { :; }
     add_to_project() { :; }
     notify() { :; }
+    ci_pr_refused() { return 1; }
     archon() { :; }
     nohup() { :; }
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown

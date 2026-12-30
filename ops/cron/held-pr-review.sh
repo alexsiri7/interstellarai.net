@@ -63,6 +63,8 @@ source "$SCRIPT_DIR/lib/run-as.sh"
 source "$SCRIPT_DIR/lib/archon-projects.sh"
 # shellcheck source=lib/check-runs.sh
 source "$SCRIPT_DIR/lib/check-runs.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$SCRIPT_DIR/lib/ci-refused.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
 # shellcheck source=lib/screen.sh
@@ -163,10 +165,12 @@ held_review_owner_hits() {
 
 # unreviewable — why the PR the main loop is on cannot be reviewed at this
 # head for as long as it stays held, or nothing when it can. Fails while it
-# may still become reviewable on its own (checks running, state not computed).
+# may still become reviewable on its own (checks running, refused over billing
+# or failed for a reason that cannot be read, state not computed).
 # GitHub reports a PR whose unsafe-change check failed as UNSTABLE, or BLOCKED
 # when that check is required, never CLEAN.
 unreviewable() {
+  local rc=0
   case "$(field '.mergeStateStatus')" in
     CLEAN|UNSTABLE|BLOCKED) ;;
     BEHIND|DIRTY) echo "it is $(field '.mergeStateStatus'), and the factory does not update a held PR"; return 0 ;;
@@ -174,7 +178,10 @@ unreviewable() {
   esac
   case "$(checks_but_scope "$VIEW")" in
     green) ;;
-    failed) echo "a check other than unsafe-change failed" ;;
+    failed)
+      ci_view_refused "$REPO" "$VIEW" || rc=$?
+      [ "$rc" = 1 ] || return 1
+      echo "a check other than unsafe-change failed" ;;
     none) echo "it has no checks other than unsafe-change" ;;
     *) return 1 ;;
   esac
@@ -279,7 +286,8 @@ EOF
 # review_not_ready_action (pr-maintenance-cron.sh) reads as action: correct.
 # The marker is not its first line: archon-review's comment.upsert takes a
 # comment whose first line is the marker as its own and refuses to publish
-# when there are two (#471); review_not_ready_action matches on containment.
+# when there are two (#471). It must start one of the first three lines:
+# newest_review_report (lib/prior-review.sh) looks there.
 block_report() {
   # shellcheck disable=SC2016  # literal backticks: markdown
   printf '# Held-PR review (held-pr-review.sh)\n\n<!-- archon-review-report -->\nReviewed commit: `%s`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n\n' "$1"
@@ -395,17 +403,20 @@ for PROJECT in "${PROJECTS[@]}"; do
       skip "could not read a linked issue, or its restatement is not on record"; continue
     fi
     # Text from a public form must not decide who has access, whatever a review
-    # says of the result. The issue its run was launched for counts as a linked one.
+    # says of the result. The issues it may have been launched for count as linked ones.
     if [ -n "$HITS" ]; then
       SCREENED="" SOURCE_READ=ok
-      for K in $ISSUES $(trust_launch_issue "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')"); do
+      # 3 is a branch no launch on record used: judged on its links alone.
+      LAUNCHED=$(trust_launch_issues "$PROJECT" "$(field '.headRefName // ""')" "$(field '.createdAt // ""')") \
+        || [ "$?" = 3 ] || SOURCE_READ=failed
+      for K in $ISSUES $LAUNCHED; do
         case "$(trust_issue_screened_only "$PROJECT" "$K")" in
           true) SCREENED="$K" ;;
           false) ;;
           *) SOURCE_READ=failed ;;
         esac
       done
-      if [ "$SOURCE_READ" != ok ]; then skip "could not read the label history of a linked issue"; continue; fi
+      if [ "$SOURCE_READ" != ok ]; then skip "could not read a linked issue's label history, or which issue its run was launched for"; continue; fi
       if [ -n "$SCREENED" ]; then
         if hold_for_owner "it is built from text nobody vetted (issue #$SCREENED came through a public form) and touches $HITS"; then
           N_OWNER=$((N_OWNER + 1))

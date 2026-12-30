@@ -179,6 +179,13 @@ else
   from_label="archon:in-progress"
   close_note="Run log: \`${run_log}\`"
 fi
+# Coding work by an Antigravity model is settled by lib/trials.sh: a run that
+# did not finish is discarded and redone by a trusted model, never parked.
+if [ "$recheck" = 0 ]; then
+  # shellcheck source=lib/trials.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/trials.sh"
+  trial_settle "$project" "$issue" && exit 0
+fi
 [ -r "$run_log" ] || exit 1
 
 # The two ship outcome reports that end without a PR (see the ship workflow's

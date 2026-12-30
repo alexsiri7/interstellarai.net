@@ -294,7 +294,7 @@ class UsageTest(unittest.TestCase):
             CREATE TABLE remote_agent_workflow_runs (id TEXT, codebase_id TEXT, workflow_name TEXT,
                 user_message TEXT, status TEXT, completed_at TEXT, started_at TEXT);
             CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT,
-                data TEXT);
+                data TEXT, step_name TEXT);
             INSERT INTO remote_agent_codebases VALUES ('c1', 'alexsiri7/kith');
             INSERT INTO remote_agent_workflow_runs VALUES
                 ('r1', 'c1', 'archon-ship', 'fix #6', 'completed', '2026-10-06 10:00:00',
@@ -308,7 +308,7 @@ class UsageTest(unittest.TestCase):
             {"tokens": {"input": 5, "output": 1}, "model_usage": {"resolved": "claude-haiku-4-5"}},
         ]
         conn.executemany(
-            "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', ?)",
+            "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', ?, 'plan')",
             [(json.dumps(e),) for e in events],
         )
         conn.commit()
@@ -337,7 +337,7 @@ class UsageTest(unittest.TestCase):
             path = self._db(d)
             conn = sqlite3.connect(path)
             conn.execute(
-                "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', ?)",
+                "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', ?, 'plan')",
                 (
                     json.dumps(
                         {
@@ -353,6 +353,57 @@ class UsageTest(unittest.TestCase):
             [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
         self.assertEqual(run["model"], "antigravity/gemini-3.8-flash-low")
         self.assertEqual(run["tokens_in"], 1105)
+
+    def test_a_run_an_antigravity_model_coded_is_that_models(self) -> None:
+        start = int(datetime(2026, 10, 6, 9, tzinfo=UTC).timestamp())
+        given = [(start - 5, "antigravity/gemini-4-neon-high", "archon-ship", "fix #6")]
+        with tempfile.TemporaryDirectory() as d:
+            path = self._db(d)
+            [planned] = lr.finished_runs(path, "2026-10-05 00:00:00")
+            conn = sqlite3.connect(path)
+            conn.execute(
+                "INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_failed', '{}', "
+                "'build__deliver__rounds.implement__implement')"
+            )
+            conn.commit()
+            conn.close()
+            [coded] = lr.finished_runs(path, "2026-10-05 00:00:00")
+        self.assertEqual(lr.coding_model(planned, given)["model"], "claude-sonnet-5")
+        self.assertEqual(lr.coding_model(coded, given)["model"], "antigravity/gemini-4-neon-high")
+        self.assertEqual(lr.coding_model(coded, [])["model"], "claude-sonnet-5")
+
+    def test_a_run_that_gave_up_is_rework_for_any_model_but_a_question_is_not(self) -> None:
+        run = {"repo": "a/b", "user_message": "fix #6", "workflow_name": "archon-ship",
+               "status": "completed", "completed_at": "2026-10-06 09:00:00", "started_at": None,
+               "model": "claude-sonnet-5", "tokens_in": 1, "tokens_out": 1}
+        for reason, last, outcomes in (
+            ("round_cap", "review_open", ["rework"]), ("round_cap", "ci_pr_caused", []),
+            ("implement_blocked", "implement_blocked", ["rework"]),
+            ("ask", "ask", []), ("delivered", "delivered", []),
+        ):
+            with self.subTest(reason=reason, last=last):
+                ended = {**run, "result": json.dumps({"reason": reason}),
+                         "last_round": json.dumps({"reason": last})}
+                calls, _, _ = lr.plan_usage([ended], [], "factory", {}, "")
+                self.assertEqual([a["outcome"] for t, a in calls if t == "report_run_outcome"], outcomes)
+        trial = {**run, "result": json.dumps({"reason": "round_cap"}), "trial": True}
+        self.assertEqual([t for t, _ in lr.plan_usage([trial], [], "factory", {}, "")[0]], ["report_usage"])
+
+    def test_the_last_round_is_the_newest_one_in_the_run_db(self) -> None:
+        for rounds, last in ((("review_open", "ci_pr_caused"), "ci_pr_caused"),
+                             (("ci_pr_caused", "review_open"), "review_open")):
+            with self.subTest(last=last), tempfile.TemporaryDirectory() as d:
+                path = self._db(d)
+                conn = sqlite3.connect(path)
+                conn.executemany(
+                    "INSERT INTO remote_agent_workflow_events VALUES "
+                    "('r1', 'node_completed', ?, 'build__deliver__rounds.round')",
+                    [(json.dumps({"node_output": json.dumps({"reason": r})}),) for r in rounds],
+                )
+                conn.commit()
+                conn.close()
+                [run] = lr.finished_runs(path, "2026-10-05 00:00:00")
+                self.assertEqual(json.loads(run["last_round"]), {"reason": last})
 
     def test_the_antigravity_provider_id_matches_the_routing_side(self) -> None:
         shell = (Path(__file__).parent.parent / "lib/antigravity.sh").read_text()

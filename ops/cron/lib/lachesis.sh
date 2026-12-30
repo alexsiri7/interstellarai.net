@@ -36,6 +36,13 @@ LACHESIS_PICKUP_FLAG="${LACHESIS_PICKUP_FLAG:-$HOME/.config/archon-cron/lachesis
 LACHESIS_ROUTE_FLAG="${LACHESIS_ROUTE_FLAG:-$HOME/.config/archon-cron/lachesis-route}"
 LACHESIS_STATE_DIR="${LACHESIS_STATE_DIR:-$HOME/.local/state/archon-cron/lachesis}"
 
+# jq: account_usable — a read_fuel account that may take ordinary work now:
+# current, not paused, within its pace and not down to its reserve. Shared by
+# issue-pickup's second runs and the spare audit sweep.
+# shellcheck disable=SC2034  # read by the sourcing scripts
+LACHESIS_ACCOUNT_USABLE_JQ='def account_usable: .current == true and .paused == false
+  and .within_pace == true and .only_reserve_left == false;'
+
 # lachesis_flag_on <file> <VAR> — true when <file>'s last VAR= line says on.
 # Under bats the host's files are ignored unless the test sets LACHESIS_FLAG_TEST.
 lachesis_flag_on() {
@@ -297,9 +304,10 @@ lachesis_next_failing() {
 }
 
 # Each repo's Lachesis pickup outcomes (lachesis_pickup_record), so that a repo
-# whose ticks keep ending on a refused claim while eligible work may remain is
-# a visible fault: interstellarai.net launched nothing from 2026-12-11 to
-# 2026-12-17, every tick refusing the one issue next_issue offered it (#428).
+# whose ticks keep ending on a refused claim, or on an issue waiting for
+# screening (#592), while eligible work may remain is a visible fault:
+# interstellarai.net launched nothing from 2026-12-11 to 2026-12-17, every tick
+# refusing the one issue next_issue offered it (#428).
 #   $LACHESIS_STATE_DIR/pickup-<project>
 #   refused_since=<epoch the streak began, 0 for none>
 #   refusals=<ticks in the streak>   last_refused=<epoch of the last one>
@@ -310,8 +318,8 @@ LACHESIS_PICKUP_STALL_H="${LACHESIS_PICKUP_STALL_H:-24}"
 
 # lachesis_pickup_record <project> picked|idle|refused [reason] — this tick's
 # pickup on <project>: it launched, there was nothing eligible to launch, or
-# the tick ended on a refused claim. A launch or nothing to launch ends a
-# streak. Best effort, as lachesis_next_record.
+# the tick ended on a refused claim or a wait for screening. A launch or
+# nothing to launch ends a streak. Best effort, as lachesis_next_record.
 lachesis_pickup_record() {
   local file="$LACHESIS_STATE_DIR/pickup-$1" now since=0 refusals=0 last=0 reason=""
   now=$(date +%s)
@@ -328,7 +336,7 @@ lachesis_pickup_record() {
 
 # shellcheck disable=SC2034  # LACHESIS_PICKUP_PROBLEM is read by its callers
 # lachesis_pickup_stalled <status-file> — true when the file's repo has had no
-# launch for LACHESIS_PICKUP_STALL_H hours because every tick refused a claim,
+# launch for LACHESIS_PICKUP_STALL_H hours because every tick was refused,
 # and its last tick (within 2 hours) still did. A streak left behind by a
 # switch turned off or a project dropped is not one. Sets
 # LACHESIS_PICKUP_PROBLEM to say so.
@@ -342,6 +350,6 @@ lachesis_pickup_stalled() {
     && [ $(( now - since )) -ge $(( LACHESIS_PICKUP_STALL_H * 3600 )) ] \
     && [ $(( now - ${last:-0} )) -le 7200 ] || return 1
   refusals=$(lachesis_status_get "$1" refusals)
-  LACHESIS_PICKUP_PROBLEM="$project: no issue picked up for $(( (now - since) / 3600 ))h: ${refusals:-?} ticks in a row ended on a refused claim (last: $(lachesis_status_get "$1" reason))"
+  LACHESIS_PICKUP_PROBLEM="$project: no issue picked up for $(( (now - since) / 3600 ))h: ${refusals:-?} ticks in a row ended on an issue it could not start (last: $(lachesis_status_get "$1" reason))"
   return 0
 }

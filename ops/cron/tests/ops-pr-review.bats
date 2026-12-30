@@ -637,6 +637,17 @@ answer() { # the PR's comments: one before the block report, the report, a stran
     [[ "$output" == *"head moved since pr-maintenance last checked it"* ]]
 }
 
+@test "a merge whose commit cannot be read is announced through the queue when ntfy refuses it (#599)" {
+    mark 500 "$SHA1"; pr 500 "$SHA1"
+    verdict merge
+    export NTFY_QUEUE_DIR="$T/queue"
+    printf '#!/usr/bin/env bash\nexit 22\n' > "$STUB_BIN/curl"
+    sed -i 's/^      \*mergeCommit\*) .*/      *mergeCommit*) exit 1 ;;/' "$STUB_BIN/gh"
+    review
+    [ "$(calls 'gh pr merge')" -eq 1 ]
+    grep -qx "Ops merge not live" "$T/queue"/*
+}
+
 @test "a refused approval stops further merges until it passes" {
     mark 500 "$SHA1"; pr 500 "$SHA1"
     mark 501 "$SHA2"; pr 501 "$SHA2"

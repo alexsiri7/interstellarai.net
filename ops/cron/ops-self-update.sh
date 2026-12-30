@@ -54,6 +54,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/secrets.sh
 source "$SCRIPT_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 REPO="${OPS_CHECKOUT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 APPROVED_FILE="${OPS_APPROVED_FILE:-$HOME/.config/archon-cron/ops-approved}"
 STATE="${OPS_SELF_UPDATE_STATE:-$HOME/.local/state/archon-cron/ops-self-update}"
@@ -79,13 +81,13 @@ esac
 
 log() { echo "$(date -Is) [ops-self-update] $*"; }
 
-# notify <title> <tags> <message> — one high-priority ntfy to NTFY_TOPIC, if set.
+# notify <title> <tags> <message> — one high-priority ntfy, queued when it fails:
+# a held commit is announced once.
 notify() {
-  local topic
-  topic=$(secret_get NTFY_TOPIC)
-  [ -n "$topic" ] || return 0
-  curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$topic") -fsS -m 15 -H "Title: $1" -H "Priority: high" -H "Tags: $2" -d "$3" >/dev/null 2>&1 \
-    || log "ntfy failed"
+  # shellcheck disable=SC2034  # read by ntfy_alert
+  local NTFY_TOPIC
+  NTFY_TOPIC=$(secret_get NTFY_TOPIC)
+  ntfy_alert "$1" "$3" high "$2" || true
 }
 
 # The cron tick's heartbeat (pipeline-health's check_cron_heartbeats): a

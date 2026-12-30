@@ -36,6 +36,8 @@ set -uo pipefail
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 # shellcheck source=lib/run-as.sh
 source "$SCRIPT_DIR/lib/run-as.sh"
 # shellcheck source=lib/archon-projects.sh
@@ -102,9 +104,7 @@ flush_outbox() {
     [ -f "$f" ] || continue
     title=$(head -n 1 "$f") message=$(tail -n +2 "$f")
     if [ "$DRY_RUN" = 1 ]; then log "would send: $title — $message"; continue; fi
-    if [ -n "${NTFY_TOPIC:-}" ] \
-        && curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -m 20 -o /dev/null \
-             -H "Title: $title" -H "Priority: high" -H "Tags: factory" -d "$message"; then
+    if ntfy_send "$title" "$message" high factory; then
       rm -f "$f"
     else
       log "ntfy not delivered, retrying next tick: $title"

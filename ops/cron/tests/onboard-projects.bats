@@ -48,7 +48,7 @@ esac'
     # a limit that is reached: any allowance is one second here
     stub timeout 'shift; exec "$REAL_TIMEOUT" 1 "$@"'
     stub curl '[ ! -e "$T/fail/ntfy" ] || exit 22
-while [ $# -gt 0 ]; do case "$1" in -H) case "$2" in Title:*) t="$2" ;; esac; shift ;; -d) d="$2"; shift ;; esac; shift; done
+while [ $# -gt 0 ]; do case "$1" in -H) case "$2" in Title:*) t="$2" ;; esac; shift ;; --data-raw) d="$2"; shift ;; esac; shift; done
 echo "$t | $d" >> "$T/ntfy"'
     : > "$T/ntfy"
     export PATH="$T/bin:$PATH"

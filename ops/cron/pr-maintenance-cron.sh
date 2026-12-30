@@ -39,6 +39,8 @@ quota_may_launch "pr-maintenance" || QUOTA_HELD=1
 source "$SCRIPT_DIR/lib/ci-skip.sh"
 # shellcheck source=lib/check-runs.sh
 source "$SCRIPT_DIR/lib/check-runs.sh"
+# shellcheck source=lib/ci-refused.sh
+source "$SCRIPT_DIR/lib/ci-refused.sh"
 # shellcheck source=lib/superseded.sh
 source "$SCRIPT_DIR/lib/superseded.sh"
 # shellcheck source=lib/archon-active-runs.sh
@@ -49,6 +51,8 @@ archon_failed_runs_snapshot
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/prior-review.sh
+source "$SCRIPT_DIR/lib/prior-review.sh"
 # Parked items get a clock; pipeline-health escalates them (lib/deadlines.sh).
 # shellcheck source=lib/deadlines.sh
 source "$SCRIPT_DIR/lib/deadlines.sh"
@@ -58,6 +62,8 @@ source "$SCRIPT_DIR/lib/held-review.sh"
 source "$SCRIPT_DIR/lib/merge-precondition.sh"
 # shellcheck source=lib/lachesis.sh
 source "$SCRIPT_DIR/lib/lachesis.sh"
+# shellcheck source=lib/trials.sh
+source "$SCRIPT_DIR/lib/trials.sh"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 LOG_PREFIX="[pr-maintenance]"
 # Same directory the crontab sends this script's own log to; survives a reboot
@@ -108,12 +114,6 @@ CORRECTION_RETRY_MAX="${CORRECTION_RETRY_MAX:-2}"
 # is closed and its issue released for a fresh run. The grace leaves a run
 # that just failed to the operator to resume first.
 FAILED_RUN_CLOSE_SECONDS="${FAILED_RUN_CLOSE_SECONDS:-21600}"
-# A finished run's draft whose review said not ready is marked review-not-ready
-# (lib/deadlines.sh) once its head has not moved for this long. The head's age
-# is this cron's own record (<project>-<PR>.head-seen: "<sha> <epoch>"): a
-# commit's dates say when it was made, not when it was pushed.
-REVIEW_NOT_READY_SECONDS="${REVIEW_NOT_READY_SECONDS:-21600}"
-REVIEW_REPORT_MARKER='<!-- archon-review-report -->'
 # A dependabot PR whose checks have failed on one head this long gets an
 # upgrade issue (Phase 1c).
 DEPENDABOT_RED_SECONDS=86400
@@ -228,8 +228,24 @@ under_live_review() {
 # correction_prompt <number> — the prompt for a review correction.
 correction_prompt() {
   printf '%s' "$(archon_correction_prefix "$PROJECT" "$1") ready: false, action: correct. \
-Read that report: the newest PR comment containing $REVIEW_REPORT_MARKER. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+Read that report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every blocking finding it leaves open, or answer it in a PR comment with the evidence that it is not a finding. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Run the checks that cover what you changed, commit, and push to the PR's branch. Never merge the PR, enable auto-merge, or mark it ready: pr-review-cron re-reviews the new head. Never write to, migrate or delete production data."
+}
+
+# ci_refusal_holds <number> <marker suffix> — true (with a log line) when the
+# PR's checks failed only because GitHub refused to start them over billing
+# (lib/ci-refused.sh, #590), or when why they failed cannot be read: neither is
+# a red build to act on this tick. A refusal also drops the PR's marker of that
+# suffix, so what it dates or dedups starts over once CI has really run.
+ci_refusal_holds() {
+  local rc=0
+  ci_pr_refused "$PROJECT" "$1" || rc=$?
+  case "$rc" in
+    0) rm -f "$MAINTENANCE_STATE_DIR/${PROJECT}-$1.$2"
+       log "$PROJECT: PR #$1's CI was refused over billing, not red — leaving it until its jobs start" ;;
+    1) return 1 ;;
+    *) log "$PROJECT: PR #$1 — could not read why its checks failed, retrying next tick" ;;
+  esac
 }
 
 # rebase_requested_for <number> <headRefOid> — true (with a log line) when
@@ -350,6 +366,8 @@ pr_owned_by_live_run() {
     log "$PROJECT: PR #$pr ($head) — no archon run snapshot this tick, treating as owned by a live run"
     return 0
   fi
+  # A trial's fix run (lib/trials.sh) is on the branch, not a ship run.
+  if trial_branch "$PROJECT" "$head" && archon_branch_active_run "$head" >/dev/null; then return 0; fi
   issue=$(pr_closing_issue "$body")
   if [ -n "$issue" ]; then
     archon_run_active "$REPO_DIR" "$PROJECT" "$wf" "#${issue}([^0-9]|$)"
@@ -445,11 +463,11 @@ review_retry_blocked() {
   return 1
 }
 
-# head_unchanged_for <number> <headRefOid> [<marker>] — seconds since this
-# cron first saw the PR at this head (with <marker>, first saw what that marker
-# tracks at this head). A new head restarts the count from now.
+# head_unchanged_for <number> <headRefOid> <marker> — seconds since this cron
+# first saw what <marker> tracks for the PR at this head. A new head restarts
+# the count from now.
 head_unchanged_for() {
-  local f="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.${3:-head-seen}" now sha since
+  local f="$MAINTENANCE_STATE_DIR/${PROJECT}-$1.$3" now sha since
   now=$(deadline_now)
   read -r sha since 2>/dev/null < "$f" || true
   if [ "${sha:-}" != "$2" ] || ! [[ "${since:-}" =~ ^[0-9]+$ ]]; then
@@ -459,37 +477,23 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
-# review_not_ready_action <number> [<headRefOid>] — print the action (correct,
-# replan or needs_human) of the PR's latest review report, the newest trusted
-# comment (by updated_at: the run rewrites one comment each round) carrying
-# $REVIEW_REPORT_MARKER, when that report says not ready. Exit 1, printing
-# nothing, when it says ready, there is none, it names no such action, or the
-# comments cannot be read. Given a head, also exit 1 unless the report's
-# "Reviewed commit:" is that head: a report on an earlier head is stale.
+# review_not_ready_action <number> [<headRefOid>] — print "<action> <updated_at>"
+# (action is correct, replan, ask, ...; unknown when it names none) of the PR's
+# latest_review_report when that report says not ready. Exit 1, printing
+# nothing, when it does not, there is none, or the comments cannot be read.
+# Given a head, also exit 1 unless the report reviewed that head: a report on an
+# earlier head is stale.
 review_not_ready_action() {
-  local rows login type b64 body action reviewed
-  rows=$(gh api --paginate "repos/$(project_repo "$PROJECT")/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 1
-  [ -n "$rows" ] || return 1
-  while IFS=$'\t' read -r _ login type b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 1
-    if [ -n "${2:-}" ]; then
-      reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-        | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-      [ "$reviewed" = "$2" ] || return 1
-    fi
-    [ "$(report_verdict "$body")" = not-ready ] || return 1
-    action=$(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
-      | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-    case "$action" in
-      correct|replan|needs_human) echo "$action"; return 0 ;;
-    esac
-    return 1
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report reviewed verdict updated action
+  report=$(latest_review_report "$1") || return 1
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
+  [ "$verdict" = not-ready ] || return 1
+  updated=$(cut -f4 <<<"$report")
+  action=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '*`' \
+    | grep -oiE 'action: *[a-z_]+' | head -1 \
+    | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
+  printf '%s %s\n' "${action:-unknown}" "$updated"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -509,25 +513,37 @@ report_verdict() {
 }
 
 # latest_review_report <number> — print "<reviewed sha>\t<verdict>\t<url>\t
-# <updated_at>\t<base64 body>" for the PR's newest trusted review report, chosen
-# as review_not_ready_action chooses it; the verdict is report_verdict's. Exit 1
-# when there is none, 2 when the comments cannot be read.
+# <updated_at>\t<base64 body>" for the PR's newest_review_report
+# (lib/prior-review.sh); the verdict is report_verdict's. Exit 1 when there is
+# none, 2 when the comments cannot be read.
 latest_review_report() {
-  local rows updated login type url b64 body reviewed
-  rows=$(gh api --paginate "repos/$(project_repo "$PROJECT")/issues/$1/comments" \
-    --jq ".[] | select((.body // \"\") | contains(\"$REVIEW_REPORT_MARKER\")) | [(.updated_at // .created_at // \"\"), (.user.login // \"\"), (.user.type // \"\"), (.html_url // \"\"), (.body | @base64)] | @tsv" \
-    2>/dev/null) || return 2
-  while IFS=$'\t' read -r updated login type url b64; do
-    [ -n "$b64" ] || continue
-    trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
-    reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
-      | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
-    # "-" for a report naming no commit: read's tab IFS would drop an empty field.
-    printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
-    return 0
-  done < <(printf '%s\n' "$rows" | sort -r)
-  return 1
+  local report updated url b64 body reviewed
+  report=$(newest_review_report "$PROJECT" "$1") || return
+  IFS=$'\t' read -r updated b64 url <<<"$report"
+  body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '*`') || return 2
+  reviewed=$(printf '%s\n' "$body" | grep -iE -m1 '^reviewed commit:' \
+    | sed -E 's/^[^:]*: *//; s/[[:space:]].*$//' || true)
+  # "-" for a report naming no commit: read's tab IFS would drop an empty field.
+  printf '%s\t%s\t%s\t%s\t%s\n' "${reviewed:--}" "$(report_verdict "$body")" "$url" "$updated" "$b64"
+}
+
+# draft_review_blocks <number> <headRefOid> — true, with a log line, when the
+# draft may not be promoted: its latest trusted review report says not ready, or
+# its comments cannot be read this tick. The report counts whichever head it
+# reviewed (#597): a new head may be only a rebase, and nothing reviews a draft
+# again. A newer ready report releases the draft, or someone marking it ready.
+draft_review_blocks() {
+  local report reviewed verdict rc=0
+  report=$(latest_review_report "$1") || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 1 ;;
+    *) log "$PROJECT: draft PR #$1 — could not read its comments for a review verdict, not promoting it this tick"
+       return 0 ;;
+  esac
+  IFS=$'\t' read -r reviewed verdict _ <<<"$report"
+  [ "$verdict" = not-ready ] || return 1
+  log "$PROJECT: draft PR #$1 — its latest review (of ${reviewed:0:7}, head ${2:0:7}) says not ready, not promoting it"
 }
 
 # close_failed_run_pr <number> <run_id> <reason> <sha> <body> <report url> —
@@ -560,6 +576,40 @@ close_failed_run_pr() {
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$PROJECT: #$issue — could not comment on the release after closing PR #$pr"
+}
+
+# trial_fix_due <number> <headRefName> <headRefOid> <correct> — true, with the
+# launch in TRIAL_FIX_RUN, when a trial's PR (lib/trials.sh) needs its code
+# changed: its review asks for a correction, or its checks have failed on one
+# head for TRIAL_RED_SECONDS, so that a check main broke has time to recover.
+# The owner's gate is not one of them: its failure is the owner's to judge.
+# The model that wrote it makes the change, never another.
+TRIAL_RED_SECONDS="${TRIAL_RED_SECONDS:-3600}"
+trial_fix_due() {
+  local pr="$1" head="$2" sha="$3" correct="$4" checks need="its review asks for a correction"
+  if [ "$correct" != 1 ]; then
+    checks=$(failing_check_names "$pr") || return 1
+    checks=$(grep -vxE '(un)?safe-change' <<<"$checks") || true
+    if [ -z "$checks" ]; then
+      rm -f "${MAINTENANCE_STATE_DIR:?}/${PROJECT:?}-${pr:?}.trial-red-seen"
+      return 1
+    fi
+    [ "$(head_unchanged_for "$pr" "$sha" trial-red-seen)" -ge "$TRIAL_RED_SECONDS" ] || return 1
+    need="its checks fail: ${checks//$'\n'/, }"
+  fi
+  trial_fix_run "$PROJECT" "$head" "$pr" "$need"
+}
+
+# trial_left_drafts — list_prs rows of the trial drafts whose review passed the
+# code (trial_left_draft) and that GitHub does not call CLEAN. The run that
+# opened one is over, so no other path finishes it.
+trial_left_drafts() {
+  local row head
+  compgen -G "$TRIAL_DIR/$PROJECT--*" >/dev/null || return 0
+  while IFS= read -r row; do
+    head=$(cut -f2 <<<"$row")
+    if [ -n "$head" ] && trial_left_draft "$PROJECT" "$head"; then printf '%s\n' "$row"; fi
+  done < <(list_prs full '.isDraft == true and (.mergeStateStatus | IN("UNSTABLE", "BLOCKED"))')
 }
 
 # list_prs full|merge <jq select expression> — open PRs of the current repo
@@ -649,8 +699,8 @@ unsafe_change_fresh() {
   echo wait
 }
 
-# pr_source_issue_numbers <launched issue> <linked issues> <body> — the numbers
-# of the issues a PR came from, one per line: the one its run was launched for,
+# pr_source_issue_numbers <launched issues> <linked issues> <body> — the numbers
+# of the issues a PR came from, one per line: trust_launch_issues' for its run,
 # those it links, and those its body closes with a keyword.
 pr_source_issue_numbers() {
   printf '%s\n%s\n%s\n' "$1" "$2" \
@@ -661,8 +711,8 @@ pr_source_issue_numbers() {
 # pr_screened_issues <number> <view-json> <author> <headRefName> — prints "ok"
 # followed by the PR's screened-only source issues (" #44 #45", or nothing), or
 # hold <why> when they cannot be established. The issues are those the PR links,
-# plus, for a factory PR, the one its run was launched for: the run writes the
-# links, so they can add an issue but never stand in for that one, and a factory
+# plus, for a factory PR, those trust_launch_issues prints: the run writes the
+# links, so they can add an issue but never stand in for those, and a factory
 # PR with no launch on record is held (#462). JSON goes to jq through printf
 # pipes, never here-strings, which need a temp file on a full disk.
 pr_screened_issues() {
@@ -675,7 +725,7 @@ pr_screened_issues() {
   fi
   if trust_is_factory_pr "$author" "$head"; then
     factory=1
-    if ! launched=$(trust_launch_issue "$PROJECT" "$head" "$created"); then
+    if ! launched=$(trust_launch_issues "$PROJECT" "$head" "$created"); then
       echo "hold factory PR #$pr has no launch record: its source issue is unknown"; return
     fi
   fi
@@ -702,23 +752,37 @@ pr_screened_issues() {
 # wait or hold <why>. ok: the PR has no screened-only source issue
 # (pr_screened_issues), or its unsafe-change check passed after the labels it
 # reads last changed (unsafe_change_fresh). wait: the check is still
-# running, or a stale pass was just re-run. hold: the check failed, or the repo
+# running, was refused over billing (or why it failed cannot be read), or a
+# stale pass was just re-run. hold: the check failed, or the repo
 # has no unsafe-change policy, or the source issues or anything here could not
 # be established. Every step fails closed: this decision is what keeps a PR
 # built from a screened public issue from merging something on the denylist.
 pr_scope_decision() {
-  local pr="$1" view="$2" screened state factory=0
+  local pr="$1" view="$2" screened checks entry rc kept="" state factory=0
   screened=$(pr_screened_issues "$@")
   case "$screened" in ok|"hold "*) echo "$screened"; return ;; esac
   screened="${screened#ok}"
-  # Every rollup entry of that name must pass: another workflow can publish a
-  # job called unsafe-change too.
-  if ! state=$(printf '%s' "$view" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '
-        [.statusCheckRollup[]? | select((.name // .context) == $c) | ((.conclusion // .state // "") | ascii_upcase)]
-        | if length == 0 then "MISSING"
-          elif all(. == "SUCCESS") then "SUCCESS"
-          elif any(IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","STALE","SKIPPED","NEUTRAL")) then "FAILURE"
-          else "PENDING" end' 2>/dev/null); then
+  if ! checks=$(printf '%s' "$view" | jq -ce --arg c "$UNSAFE_CHANGE_CHECK" \
+        '{statusCheckRollup: [.statusCheckRollup[]? | select((.name // .context) == $c)]}' 2>/dev/null); then
+    echo "hold could not parse the checks of PR #$pr"; return
+  fi
+  rc=0
+  ci_view_refused "$(project_repo "$PROJECT")" "$checks" || rc=$?
+  [ "$rc" = 1 ] || { echo wait; return; }
+  # The newest run says something, so an older one that was refused says nothing.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    rc=0
+    ci_view_refused "$(project_repo "$PROJECT")" "{\"statusCheckRollup\":[$entry]}" || rc=$?
+    case "$rc" in 0) ;; 1) kept+="$entry"$'\n' ;; *) echo wait; return ;; esac
+  done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
+  # Every other rollup entry of that name must pass: another workflow can publish
+  # a job called unsafe-change too.
+  if ! state=$(printf '%s' "$kept" | jq -ser "$_NEWEST_CHECK_RUNS_JQ"'
+        if length == 0 then "MISSING"
+        elif all(outcome == "SUCCESS") then "SUCCESS"
+        elif any(failed_outcome or (outcome | IN("SKIPPED", "NEUTRAL"))) then "FAILURE"
+        else "PENDING" end' 2>/dev/null); then
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in
@@ -764,13 +828,20 @@ sync_source_vetted_label() {
 # release_finished_run_branch <headRefName> — let a later run check out the PR
 # branch of a ship run that has completed. The engine keeps the worktree of a run
 # launched with --branch, and git refuses a branch another worktree holds. A
-# running, paused or failed run keeps its branch: it may still work or be
-# resumed there. Not when this tick cannot tell.
+# running, paused or failed run keeps its branch, and so does a trial whose fix
+# launch is still pending (pipeline-health's run snapshot can predate it): it
+# may still work, be resumed, or be adopted there (recorded in TRIAL_FIX_HELD
+# so Phase 2 honours the same answer this tick even if the window ends before
+# Phase 2 runs). Not when this tick cannot tell.
 release_finished_run_branch() {
   local out
   case "$1" in archon/task-archon-ship-*) ;; *) return 0 ;; esac
   archon_runs_known && archon_failed_runs_known || return 0
   if archon_branch_active_run "$1" >/dev/null || archon_branch_failed_run "$1" >/dev/null; then return 0; fi
+  if trial_fix_pending "$PROJECT" "$1"; then
+    TRIAL_FIX_HELD+="$1"$'\n'
+    return 0
+  fi
   if ! out=$(runas_release_branch "$PROJECT" "$1" 2>&1 </dev/null); then
     log "$PROJECT: could not release $1 from its finished run's worktree: ${out##*$'\n'}"
   elif [ -n "$out" ]; then
@@ -816,32 +887,44 @@ merge_precondition_clear() {
 The factory cannot confirm it is met. Remove the \`$HOLD_LABEL\` label once it is, and pr-maintenance merges the PR as usual (alexsiri7/interstellarai.net#325).
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 || log "$PROJECT: PR #$pr — could not post the merge-precondition comment"
-  trust_notify_once "$PROJECT" merge-precondition "$pr" \
+  ntfy_alert -u "PR held for an owner precondition" \
     "PR #$pr is held for the owner: $source states a precondition to meet before it merges. Remove $HOLD_LABEL once it is met. https://github.com/$(project_repo "$PROJECT")/pull/$pr" \
-    "PR held for an owner precondition"
+    default shield || true
   log "$PROJECT: PR #$pr — $source states a precondition to meet before it merges; labelled $HOLD_LABEL for the owner"
   return 1
 }
 
-# held_review_merge_gate <number> <headRefOid> — what held-pr-review.sh's
-# record (lib/held-review.sh) lets Phase 1 do with an unlabelled PR it lists.
-# Sets HELD_APPROVED=1 when the review approved this very head: the merge
-# skips the scope check and is pinned to that head. Exit 1, with a log line,
-# when the PR must not merge this tick: the review blocked this head (Phase 2
-# corrects it), or the head moved since the review, so the PR is held again for
-# the next one. No record, or the owner handed back a PR the review left to
-# them: exit 0, and Phase 1 goes on as for any PR.
+# held_review_merge_gate <number> <headRefOid> <view-json> — what
+# held-pr-review.sh's record (lib/held-review.sh) lets Phase 1 do with an
+# unlabelled PR it lists. Sets HELD_APPROVED=1 when the review approved this
+# very head: the merge skips the scope check and is pinned to that head. Exit
+# 1, with a log line, when the PR must not merge this tick: the review blocked
+# this head (Phase 2 corrects it), or the head moved since the review. A moved
+# head is held again for another review, except a $TRUST_HELD_LABEL record
+# whose checks other than unsafe-change failed or are absent: held-pr-review.sh
+# cannot review that head and would drop $TRUST_HELD_LABEL again, while the
+# label keeps Phase 2 and pipeline-health from fixing it (`hold` records are
+# always re-held, since held-pr-review.sh skips them). No record, or the owner
+# handed back a PR the review left to them: exit 0, and Phase 1 goes on as for
+# any PR.
 held_review_merge_gate() {
-  local rec sha verdict label
-  local -a edit
+  local rec sha verdict label checks=""
+  local -a edit=()
   HELD_APPROVED=0
   rec=$(held_review_get "$PROJECT" "$1") || return 0
   read -r sha verdict label <<<"$rec"
   if [ "$sha" != "$2" ]; then
-    log "$PROJECT: PR #$1 moved since held-pr-review's $verdict at ${sha:0:7} — holding it ($label) for another review"
-    edit=(--add-label "$label")
+    [ "$label" != "$TRUST_HELD_LABEL" ] || checks=$(checks_but_scope "$3") || checks=""
+    case "$checks" in
+      failed|none)
+        log "$PROJECT: PR #$1 moved since held-pr-review's $verdict at ${sha:0:7}, checks $checks — leaving it unheld, not merging" ;;
+      *)
+        log "$PROJECT: PR #$1 moved since held-pr-review's $verdict at ${sha:0:7} — holding it ($label) for another review"
+        edit=(--add-label "$label") ;;
+    esac
     [ "$verdict" != approve ] || edit+=(--remove-label "$TRUST_APPROVED_LABEL")
-    gh pr edit "$1" "${edit[@]}" >/dev/null 2>&1 || log "$PROJECT: PR #$1 — could not add $label, retrying next tick"
+    [ "${#edit[@]}" = 0 ] || gh pr edit "$1" "${edit[@]}" >/dev/null 2>&1 \
+      || log "$PROJECT: PR #$1 — could not edit its labels, retrying next tick"
     return 1
   fi
   case "$verdict" in
@@ -909,7 +992,7 @@ superseded_blocked() {
   [ "$held" = false ] || { SUPERSEDED_WHY="it is on hold"; return 0; }
   [ "$oid" = "$2" ] || { SUPERSEDED_WHY="its head moved since the review"; return 0; }
 
-  launched=$(trust_launch_issue "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
+  launched=$(trust_launch_issues "$PROJECT" "$head" "$created") || [ "$?" = 3 ] || {
     SUPERSEDED_WHY="the issue its run was launched for could not be established"; return 0
   }
   for n in $(pr_source_issue_numbers "$launched" "$refs" "$body") \
@@ -1030,6 +1113,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   # --- Tell each repo's unsafe-change check which factory PRs are exempt ---
   # Before Phase 1, so a check it re-runs already reads the right label. And
   # free the branches Phase 2 may hand to another run.
+  TRIAL_FIX_HELD=$'\n'
   FACTORY_PRS=$(list_prs full 'true')
   while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
     [ -n "$PR" ] || continue
@@ -1110,6 +1194,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     while IFS=$'\t' read -r PR HEAD HOLD SHA _ _ BODY; do
       [ -n "$PR" ] || continue
       RUN=$(archon_branch_failed_run "$HEAD") || continue
+      # issue-pickup discards a failed trial (lib/trials.sh).
+      trial_branch "$PROJECT" "$HEAD" && continue
       pr_on_hold "$PR" "$HOLD" && continue
       failed_run_released "$PR" "$RUN" && continue
       REPORT_RC=0
@@ -1131,6 +1217,7 @@ for PROJECT in "${PROJECTS[@]}"; do
         log "$PROJECT: PR #$PR — not retrying failed run $RUN: ${WHY#*: }"
         case "$WHY" in
           parked:*)
+            ci_refusal_holds "$PR" failed-run-seen && continue
             PARKED_FOR=$(head_unchanged_for "$PR" "$SHA" failed-run-seen)
             if [ "$REPORT_RC" != 2 ] && [ "$READY_AT_HEAD" = 0 ] && [ "$PARKED_FOR" -ge "$FAILED_RUN_CLOSE_SECONDS" ] \
                && close_failed_run_pr "$PR" "$RUN" "${WHY#parked: }" "$SHA" "$BODY" "$REPORT_URL"; then
@@ -1163,23 +1250,24 @@ for PROJECT in "${PROJECTS[@]}"; do
 
   # --- Mark finished drafts their review left not ready ---
   # An archon-ship-block run can complete (not fail) with its last review
-  # saying ready: false (action correct, replan or needs_human). The PR stays
-  # a draft nothing will correct, and its issue keeps archon:in-progress, so
-  # issue pickup starts nothing else on the repo (2026-10-26: punland #50,
-  # #51). Mark it review-not-ready for lib/deadlines.sh: ntfy after 12h, an
-  # archon-assist salvage after 24h. Marking only, so it runs under QUOTA_HELD
-  # too. Every check fails closed: no snapshot, no mark.
+  # saying ready: false, whatever the action. The PR stays a draft nothing will
+  # correct, and its issue keeps archon:in-progress, so issue pickup starts
+  # nothing else on the repo (2026-10-26: punland #50, #51). Mark it
+  # review-not-ready for lib/deadlines.sh, anchored to the review's own
+  # updated_at so a maintenance rebase or a skip while a run holds the branch
+  # does not reset the clock: ntfy 12h after the review, an archon-assist
+  # salvage 24h after it. Marking only, so it runs under QUOTA_HELD too. Every
+  # check fails closed: no snapshot, no mark.
   if archon_runs_known && archon_failed_runs_known; then
     DRAFT_PRS=$(list_prs full '.isDraft == true and (.headRefName | startswith("archon/task-"))')
     while IFS=$'\t' read -r PR HEAD HOLD SHA _; do
       [ -n "$PR" ] || continue
-      AGE=$(head_unchanged_for "$PR" "$SHA")
       pr_on_hold "$PR" "$HOLD" && continue
       # A failed run's PR is the failed-run kind's.
       archon_branch_failed_run "$HEAD" >/dev/null && continue
       archon_branch_active_run "$HEAD" >/dev/null && continue
-      [ "$AGE" -ge "$REVIEW_NOT_READY_SECONDS" ] || continue
-      ACTION=$(review_not_ready_action "$PR") || continue
+      INFO=$(review_not_ready_action "$PR") || continue
+      read -r ACTION REVIEW_UPDATED <<<"$INFO"
       TRUST_RC=0
       trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
       if [ "$TRUST_RC" = 1 ]; then
@@ -1187,9 +1275,10 @@ for PROJECT in "${PROJECTS[@]}"; do
         continue
       fi
       [ "$TRUST_RC" = 0 ] || continue
-      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+      [ -n "$REVIEW_UPDATED" ] && REVIEW_AT=$(date -d "$REVIEW_UPDATED" +%s 2>/dev/null) || continue
+      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION)"
       deadline_mark review-not-ready "$PROJECT" "$PR" "$SHA" "$HEAD" \
-        "draft left not ready by its review (action: $ACTION), head ${SHA:0:7} unchanged $((AGE / 3600))h"
+        "draft left not ready by its review (action: $ACTION)" "$REVIEW_AT"
     done <<< "$DRAFT_PRS"
   fi
 
@@ -1197,10 +1286,18 @@ for PROJECT in "${PROJECTS[@]}"; do
   # Archon workflows create PRs as drafts by default. When CI is green the
   # draft has nothing left to gate on, but the Phase 1 merge filter skips
   # drafts — so left alone a green draft sits forever. Flip it to ready so
-  # Phase 1 can merge it on this same tick.
+  # Phase 1 can merge it on this same tick. One its review left not ready stays
+  # a draft.
+  # A trial's left draft with only the owner's gate red is flipped too: Phase 1
+  # labels it for the owner, and takes no drafts.
   GREEN_DRAFTS=$(list_prs merge '.isDraft == true and .mergeStateStatus == "CLEAN"')
+  while IFS= read -r ROW; do
+    [ -n "$ROW" ] || continue
+    VIEW=$(gh pr view "${ROW%%$'\t'*}" --json statusCheckRollup 2>/dev/null) || continue
+    [ "$(checks_but_scope "$VIEW")" = green ] && GREEN_DRAFTS+=$'\n'"$ROW"
+  done < <(trial_left_drafts)
 
-  while IFS=$'\t' read -r PR HEAD HOLD _ _ AUTHOR BODY; do
+  while IFS=$'\t' read -r PR HEAD HOLD SHA STATE AUTHOR BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
     if pr_owned_by_live_run "$PR" "$HEAD" "$BODY"; then
@@ -1210,7 +1307,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     pr_left_by_failed_run "$PR" "$HEAD" && continue
     # Before the flip: a draft that names a merge precondition stays a draft.
     merge_precondition_clear "$PR" "$AUTHOR" || continue
-    log "$PROJECT: promoting draft PR #$PR to ready (CI CLEAN)"
+    draft_review_blocks "$PR" "$SHA" && continue
+    log "$PROJECT: promoting draft PR #$PR to ready (CI $STATE)"
     if ! gh pr ready "$PR" 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
       log "$PROJECT: PR #$PR — could not mark ready (see $LOG_DIR/pr-maintenance-errors.log)"
     fi
@@ -1285,7 +1383,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
       continue
     fi
-    held_review_merge_gate "$PR" "$SHA" || continue
+    held_review_merge_gate "$PR" "$SHA" "$MERGE_JSON" || continue
     [ "$STATE" = CLEAN ] || [ "$HELD_APPROVED" = 1 ] || continue
     log "$PROJECT: PR #$PR is $STATE — merging directly"
     # A PR built from an issue only automated screening vetted merges only
@@ -1376,6 +1474,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       rm -f "$MAINTENANCE_STATE_DIR/${PROJECT}-${PR}.red-seen"
       continue
     fi
+    ci_refusal_holds "$PR" red-seen && continue
     RED_FOR=$(head_unchanged_for "$PR" "$SHA" red-seen)
     [ "$RED_FOR" -ge "$DEPENDABOT_RED_SECONDS" ] || continue
     if ! FIELDS=$(dependabot_branch_fields "$HEAD"); then
@@ -1429,20 +1528,25 @@ for PROJECT in "${PROJECTS[@]}"; do
   # A PR held-pr-review blocked at its head is corrected the same way in any
   # state: its failed unsafe-change check leaves it UNSTABLE or BLOCKED.
   CANDIDATES=$(list_prs full '(.isDraft == false and (.mergeStateStatus == "BEHIND" or .mergeStateStatus == "DIRTY" or .mergeStateStatus == "UNSTABLE" or .mergeStateStatus == "UNKNOWN" or .mergeStateStatus == "CLEAN" or .mergeStateStatus == "BLOCKED")) or (.isDraft == true and .mergeStateStatus == "DIRTY")')
+  # Once the checks of a trial's left draft are red, the model on trial fixes them.
+  CANDIDATES+=$'\n'$(trial_left_drafts)
 
-  ACTIONABLE=""
+  ACTIONABLE="" ACTIONABLE_TRIAL=""
   while IFS=$'\t' read -r PR HEAD HOLD SHA STATE _ BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
     CORRECT=0
     if [ "$STATE" = CLEAN ] || [[ "$(held_review_get "$PROJECT" "$PR")" == "$SHA block "* ]]; then
       CORRECT=1
-    elif [ "$STATE" = BLOCKED ]; then
+    elif [ "$STATE" = BLOCKED ] && ! trial_branch "$PROJECT" "$HEAD"; then
+      # The health cron's PR-CI retry has a failed one fixed, but no trial's.
       continue
     fi
     if [ "$CORRECT" = 1 ]; then
       correction_launched_for "$PR" "$SHA" && continue
     else
+      # BEHIND and DIRTY need a rebase whatever CI says.
+      case "$STATE" in UNSTABLE|UNKNOWN|BLOCKED) ci_refusal_holds "$PR" launched && continue ;; esac
       maintenance_launched_for "$PR" "$SHA" "$STATE" && continue
     fi
     under_live_review "$PR" "$SHA" && continue
@@ -1450,11 +1554,15 @@ for PROJECT in "${PROJECTS[@]}"; do
       log "$PROJECT: PR #$PR ($HEAD) needs maintenance but is owned by a live archon run — leaving it to the run"
       continue
     fi
+    if [[ "${TRIAL_FIX_HELD:-}" == *$'\n'"$HEAD"$'\n'* ]] || trial_fix_pending "$PROJECT" "$HEAD"; then
+      log "$PROJECT: PR #$PR ($HEAD) has a trial fix launch pending — leaving it to the run"
+      continue
+    fi
     # A failed run's PR is the retry phase's: a rebase here moves the branch
     # under the run, and its resume can no longer push.
     pr_left_by_failed_run "$PR" "$HEAD" && continue
     if [ "$CORRECT" = 1 ]; then
-      [ "$(review_not_ready_action "$PR" "$SHA")" = correct ] || continue
+      [[ "$(review_not_ready_action "$PR" "$SHA")" == "correct "* ]] || continue
     fi
     TRUST_RC=0
     trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
@@ -1463,6 +1571,14 @@ for PROJECT in "${PROJECTS[@]}"; do
       # 2 is a listing that could not be read this tick, not a stranger.
       [ "$TRUST_RC" = 1 ] && deadline_mark untrusted "$PROJECT" "$PR" "$SHA" "$HEAD" "untrusted comments or reviews"
       continue
+    fi
+    if trial_branch "$PROJECT" "$HEAD" \
+        && { [ "$CORRECT" = 1 ] || { [ "$STATE" != BEHIND ] && [ "$STATE" != DIRTY ]; }; }; then
+      trial_fix_due "$PR" "$HEAD" "$SHA" "$CORRECT" || continue
+      ACTIONABLE="$PR" ACTIONABLE_TRIAL="$HEAD"
+      ACTIONABLE_NEED="a fix by the model on trial"
+      ACTIONABLE_RUN=("${TRIAL_FIX_RUN[@]}")
+      break
     fi
     ACTIONABLE="$PR"
     if [ "$CORRECT" = 1 ]; then
@@ -1489,6 +1605,12 @@ for PROJECT in "${PROJECTS[@]}"; do
     continue
   fi
   log "$PROJECT: PR #$ACTIONABLE needs $ACTIONABLE_NEED — launching ${ACTIONABLE_RUN[0]}"
+  if [ -n "$ACTIONABLE_TRIAL" ]; then
+    if trial_fix_started "$PROJECT" "$ACTIONABLE_TRIAL"; then
+      archon workflow run "${ACTIONABLE_RUN[0]}" --cwd "$REPO_DIR" "${ACTIONABLE_RUN[@]:1}" &
+    fi
+    continue
+  fi
   if [ "$CORRECT" = 1 ] && [ "$(cat "$ACTIONABLE_MARKER" 2>/dev/null)" = "$ACTIONABLE_KEY" ]; then
     echo "$ACTIONABLE_KEY $(( $(correction_retries "$ACTIONABLE" "$ACTIONABLE_KEY") + 1 ))" \
       > "$MAINTENANCE_STATE_DIR/${PROJECT}-${ACTIONABLE}.correction-retries"

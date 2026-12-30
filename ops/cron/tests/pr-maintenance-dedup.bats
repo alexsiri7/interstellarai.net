@@ -31,6 +31,13 @@ setup() {
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 [ "$1 $2" = "pr list" ] && printf '%s' "$GH_PR_LIST"
+[ "$1 $2" = "pr view" ] && printf '%s' "${GH_PR_VIEW:-}"
+if [ -n "${GH_JOBS:-}" ]; then
+  case "$1 $2" in
+    "api "*/actions/runs/*/jobs*) printf '%s' "$GH_JOBS" ;;
+    "api "*/check-runs/*/annotations) printf '[{"message":"The job was not started because recent account payments have failed"}]' ;;
+  esac
+fi
 exit 0
 STUB
     cat > "$STUB_BIN/archon" <<'STUB'
@@ -113,4 +120,22 @@ tick() { run "$CRON_DIR/pr-maintenance-cron.sh"; [ "$status" -eq 0 ]; }
     tick
     [ "$(launches)" -eq 1 ]
     grep -q 'PR #500$' "$STUB_ARCHON_ARGV"
+}
+
+@test "an UNSTABLE PR whose CI GitHub refused over billing is not launched, and is once it really fails" {
+    export GH_PR_LIST="[$(pr 500 UNSTABLE aaaaaaa1)]"
+    export GH_PR_VIEW='{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE","detailsUrl":"https://github.com/alexsiri7/proj/actions/runs/10/job/101"}]}'
+    export GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}'
+    mkdir -p "$HOME/.archon/state/pr-maintenance"
+    echo "aaaaaaa0 UNSTABLE" > "$HOME/.archon/state/pr-maintenance/proj-500.launched"
+    GH_JOBS="" tick   # cannot be read
+    [ "$(launches)" -eq 0 ]
+    [ -e "$HOME/.archon/state/pr-maintenance/proj-500.launched" ]
+    tick
+    [ "$(launches)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-500.launched" ]
+
+    GH_JOBS="${GH_JOBS/\"runner_id\":0/\"runner_id\":7}"
+    tick
+    [ "$(launches)" -eq 1 ]
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What pr-review-cron.sh may reuse of the review a PR already has, instead of
 # reviewing the whole PR again: nothing left to review, or a report to continue.
+# And newest_review_report, which pr-maintenance-cron.sh reads verdicts through.
 #
 #   source "$SCRIPT_DIR/lib/run-as.sh"; source "$SCRIPT_DIR/lib/trust.sh"
 #   source "$SCRIPT_DIR/lib/archon-active-runs.sh"
@@ -27,32 +28,44 @@ _prior_review_archon_dir() {
   else echo "$HOME/.archon"; fi
 }
 
-# prior_review_stamp <project> <pr> — "<sha> <ready|not-ready> <archon|owner>"
-# from the PR's newest trusted review report (by updated_at: a run rewrites its
-# one comment each round). Only the stamp the publisher writes in the first
-# lines counts, never the report's prose: archon-review's marker is line 1, a
-# block report's is line 3, under its heading (#471). `archon` is archon-review's own report
-# (it alone stamps "Contract:"); `owner` is a block report by ops-pr-review.sh
-# or held-pr-review.sh, which no published artifact holds. Exit 1 without one.
-prior_review_stamp() {
-  local rows login type b64 body sha verdict by
+# newest_review_report <project> <pr> — "<updated_at>\t<base64 body>\t<url>" of
+# the PR's newest trusted review report (by updated_at: a run rewrites its one
+# comment each round). The marker must start one of the comment's first three
+# lines: archon-review's is line 1, a block report's is line 3, under its
+# heading (#471). A comment that only mentions the marker is no report. Exit 1
+# when there is none, 2 when the comments cannot be read.
+newest_review_report() {
+  local rows updated login type url b64
   rows=$(gh api --paginate "repos/$(project_repo "$1")/issues/$2/comments" \
-    --jq '.[] | select((.body // "") | split("\n")[:3] | any(startswith("<!-- archon-review-report -->"))) | [(.updated_at // .created_at // ""), (.user.login // ""), (.user.type // ""), (.body | @base64)] | @tsv' \
-    2>/dev/null) || return 1
-  while IFS=$'\t' read -r _ login type b64; do
+    --jq '.[] | select((.body // "") | split("\n")[:3] | any(startswith("<!-- archon-review-report -->"))) | [(.updated_at // .created_at // ""), (.user.login // ""), (.user.type // ""), (.body | @base64), (.html_url // "")] | @tsv' \
+    2>/dev/null) || return 2
+  while IFS=$'\t' read -r updated login type b64 url; do
     [ -n "$b64" ] || continue
     trust_comment_author_ok "$login" "$type" || continue
-    body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r' \
-      | sed -n '/^<!-- archon-review-report -->/,$p') || return 1
-    sha=$(sed -nE '2s/^Reviewed commit: `([0-9a-f]{40})`$/\1/p' <<<"$body")
-    verdict=$(sed -nE '3s/^Verdict: (ready|not ready)$/\1/p' <<<"$body")
-    [ -n "$sha" ] && [ -n "$verdict" ] || return 1
-    by=owner
-    [ -z "$(sed -n '4{/^Contract: /p}' <<<"$body")" ] || by=archon
-    echo "$sha ${verdict/ /-} $by"
+    printf '%s\t%s\t%s\n' "$updated" "$b64" "$url"
     return 0
   done < <(printf '%s\n' "$rows" | sort -r)
   return 1
+}
+
+# prior_review_stamp <project> <pr> — "<sha> <ready|not-ready> <archon|owner>"
+# from the PR's newest_review_report. Only the stamp the publisher writes right
+# under the marker counts, never the report's prose. `archon` is archon-review's
+# own report (it alone stamps "Contract:"); `owner` is a block report by
+# ops-pr-review.sh or held-pr-review.sh, which no published artifact holds.
+# Exit 1 without one.
+prior_review_stamp() {
+  local report b64 body sha verdict by
+  report=$(newest_review_report "$1" "$2") || return 1
+  IFS=$'\t' read -r _ b64 _ <<<"$report"
+  body=$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r' \
+    | sed -n '/^<!-- archon-review-report -->/,$p') || return 1
+  sha=$(sed -nE '2s/^Reviewed commit: `([0-9a-f]{40})`$/\1/p' <<<"$body")
+  verdict=$(sed -nE '3s/^Verdict: (ready|not ready)$/\1/p' <<<"$body")
+  [ -n "$sha" ] && [ -n "$verdict" ] || return 1
+  by=owner
+  [ -z "$(sed -n '4{/^Contract: /p}' <<<"$body")" ] || by=archon
+  echo "$sha ${verdict/ /-} $by"
 }
 
 # _prior_review_diff <project> <base branch> <sha> — the PR diff as of <sha>

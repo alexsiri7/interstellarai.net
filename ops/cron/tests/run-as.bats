@@ -122,6 +122,18 @@ load_lib() { unset _ARCHON_RUN_AS_SH; source "$LIB/run-as.sh"; }
     [ "$output" = $'-n -u archon /usr/local/bin/archon-as-archon deploy-evidence reli 0123456789abcdef\nevidence' ]
 }
 
+@test "branch restore: asiri mode is a no-op, archon mode hands it to the wrapper" {
+    load_lib
+    run runas_restore_branch proj archon/task-archon-ship-1
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/argv" ]
+    export ARCHON_RUN_AS=archon
+    load_lib
+    run runas_restore_branch proj archon/task-archon-ship-1
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/argv")" = "sudo -n -u archon /usr/local/bin/archon-as-archon branch-restore proj archon/task-archon-ship-1" ]
+}
+
 @test "drain mode: launching scripts skip the tick" {
     export ARCHON_RUN_AS=drain
     load_lib

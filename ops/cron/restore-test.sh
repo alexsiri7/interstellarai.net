@@ -31,6 +31,8 @@
 #     created before the restore (see supabase_shim), except the stub of the
 #     schema the archive itself contains (an `auth` archive brings the real
 #     auth.users/auth.uid(), so stubbing it would collide);
+#   - the Supabase role `authenticated`, which gut-tracker's RLS policies name
+#     (`TO authenticated`) — created once, since roles belong to the cluster;
 #   - pgvector (`extensions.vector`, hnsw indexes) — the real extension, built
 #     into ~/.local/opt/postgresql-17 (see ops/cron/README.md), is created
 #     only when the archive uses it.
@@ -57,6 +59,8 @@ CRON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # presence of each <PROJECT>_DB_URL are used.
 # shellcheck source=lib/secrets.sh
 . "$CRON_DIR/lib/secrets.sh"
+# shellcheck source=lib/ntfy.sh
+. "$CRON_DIR/lib/ntfy.sh"
 mapfile -t url_vars < <(pg_backup_url_vars)
 secrets_load NTFY_TOPIC BACKUP_AGE_IDENTITY "${url_vars[@]}"
 # Never let a stray libpq variable point the throwaway psql anywhere else.
@@ -77,16 +81,7 @@ PROJECTS=("${PG_BACKUP_PROJECTS[@]}")
 
 log() { echo "$LOG_TAG $(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
-notify() {
-    local title="$1" msg="$2" priority="${3:-default}" tags="${4:-robot}"
-    if [ -z "${NTFY_TOPIC:-}" ]; then
-        log "WARNING: NTFY_TOPIC not set — cannot ntfy: $title"
-        return 0
-    fi
-    curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s -o /dev/null \
-        -H "Title: $title" -H "Priority: $priority" -H "Tags: $tags" \
-        -d "$msg" 2>/dev/null || true
-}
+notify() { ntfy_alert "$@" || true; }
 
 # ---------------------------------------------------------------------------
 # Throwaway cluster
@@ -162,6 +157,10 @@ start_cluster() {
             -o "-k $CLUSTER_DIR -c listen_addresses='' -p $CLUSTER_PORT -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
             start > "$CLUSTER_DIR/pg_ctl.log" 2>&1 9<&-; then
         log "ERROR: pg_ctl start failed: $(tail -3 "$CLUSTER_DIR/postgres.log" 2>/dev/null | tr '\n' ' ')"
+        return 1
+    fi
+    if ! q -c 'CREATE ROLE authenticated' 2>"$CLUSTER_DIR/role.err"; then
+        log "ERROR: cannot create role authenticated: $(head -1 "$CLUSTER_DIR/role.err")"
         return 1
     fi
     log "Throwaway cluster up: $CLUSTER_DIR (port $CLUSTER_PORT, $(postgres --version 2>/dev/null || echo 'postgres ?'))"

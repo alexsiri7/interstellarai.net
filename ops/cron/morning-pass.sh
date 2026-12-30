@@ -29,7 +29,7 @@
 #                a detached tmux on its own socket (-L morning-pass), so the
 #                owner can open it from the Claude app. Its URL goes in the
 #                ntfy's Click. A session that needs him is kept open for
-#                MORNING_PASS_KEEP_SECONDS (6h); a quiet one is closed.
+#                MORNING_PASS_KEEP_SECONDS (23.5h); a quiet one is closed.
 #        print   `claude -p` (no Remote Control). Used when tmux is missing,
 #                when the remote session shows no URL within
 #                MORNING_PASS_URL_WAIT seconds, or with --print.
@@ -99,6 +99,8 @@ source "$SCRIPT_DIR/lib/human-labels.sh"
 # comment counts as the requirements audit's own evidence, #430).
 # shellcheck source=lib/trust.sh
 source "$SCRIPT_DIR/lib/trust.sh"
+# shellcheck source=lib/ntfy.sh
+source "$SCRIPT_DIR/lib/ntfy.sh"
 # shellcheck source=lib/issue-pickup-log.sh
 source "$SCRIPT_DIR/lib/issue-pickup-log.sh"
 # shellcheck source=lib/archon-projects.sh
@@ -112,7 +114,7 @@ PROMPT_FILE="${MORNING_PASS_PROMPT:-$SCRIPT_DIR/prompts/morning-pass.md}"
 MORNING_PASS_CWD="${MORNING_PASS_CWD:-$REPO}"
 MORNING_PASS_MODEL="${MORNING_PASS_MODEL:-opus}"
 MORNING_PASS_TIMEOUT="${MORNING_PASS_TIMEOUT:-2700}"
-MORNING_PASS_KEEP_SECONDS="${MORNING_PASS_KEEP_SECONDS:-21600}"
+MORNING_PASS_KEEP_SECONDS="${MORNING_PASS_KEEP_SECONDS:-84600}"
 MORNING_PASS_URL_WAIT="${MORNING_PASS_URL_WAIT:-90}"
 MORNING_PASS_MODE="${MORNING_PASS_MODE:-remote}"
 MORNING_PASS_POLL="${MORNING_PASS_POLL:-10}"
@@ -147,19 +149,8 @@ fi
 log() { echo "$(date -Is) [morning-pass] $*"; }
 
 # notify <title> <priority> <tags> <message> [click-url] — one ntfy to
-# NTFY_TOPIC. 0 when it went out. --data-raw, not -d: the message is the
-# session's own text, and -d would read a file for one starting with @.
-notify() {
-  [ -n "${NTFY_TOPIC:-}" ] || { log "NTFY_TOPIC not set — not sent: $1"; return 1; }
-  local -a click=()
-  [ -n "${5:-}" ] && click=(-H "Click: $5")
-  if curl -K <(printf 'url = "https://ntfy.sh/%s"\n' "$NTFY_TOPIC") -s --fail -m 20 -o /dev/null -H "Title: $1" -H "Priority: $2" -H "Tags: $3" \
-       "${click[@]}" --data-raw "$4" 2>/dev/null; then
-    return 0
-  fi
-  log "ntfy failed: $1"
-  return 1
-}
+# NTFY_TOPIC. 0 when it went out; queued otherwise, whatever its priority.
+notify() { ntfy_alert -u -c "${5:-}" "$1" "$4" "$2" "$3"; }
 
 # <command> 2>&1 | section <title> — one snapshot section: the command's
 # output, ANSI colour codes stripped, at most 200 lines.

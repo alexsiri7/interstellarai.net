@@ -18,6 +18,13 @@ setup() {
     sleep() { :; }
     export -f sleep
 
+    # No run here was refused over billing; ci-refused.bats covers those.
+    ci_run_refused() { return 1; }
+    ci_view_refused() { return 1; }
+    ci_pr_refused() { return 1; }
+    main_ci_refused() { return 1; }
+    declare -gA CI_REFUSED_PROJECTS=()
+
     # Declare global arrays expected by the functions under test.
     declare -gA DEPLOY_URLS=(
         ["test-project"]="https://test.example.com/healthz"
@@ -435,6 +442,41 @@ stub_gh_for_alert_closes() {
 
 @test "check_staging_deploy_http treats a 404 on the configured URL as staging-down" {
     curl() { printf "404"; return 0; }
+    export -f curl
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    grep -qx "notify: Staging down: test-project" "$STATE_DIR/notified"
+}
+
+@test "check_staging_deploy_http tolerates a slow first answer without alerting" {
+    curl() {
+        if [[ "$*" =~ --max-time[[:space:]]+([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 30 ]; then
+            printf "200"
+        else
+            printf "000"
+        fi
+        return 0
+    }
+    export -f curl
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ ! -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    [ ! -e "$STATE_DIR/notified" ]
+}
+
+@test "check_staging_deploy_http alerts when the staging site stays down" {
+    curl() { printf "000"; return 0; }
     export -f curl
     notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
     declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
@@ -1522,6 +1564,7 @@ setup_railway_watch_env() {
     load_fn railway_watch_patterns
     load_fn paths_match_watch_patterns
     load_fn deploy_relevant_change
+    load_fn deploy_workflow_paths
 }
 
 @test "check_prod_deploy does not call a frontend-only main lag behind a watchPatterns deploy" {
@@ -1589,6 +1632,101 @@ setup_railway_watch_env() {
     ! echo "docs/backend/x.md" | paths_match_watch_patterns "/backend/**"
     echo "a/b/c.py" | paths_match_watch_patterns "*.py"
     ! echo "backend/README.md" | paths_match_watch_patterns $'/backend/**\n!/backend/**/*.md'
+}
+
+# ── check_prod_deploy: the deploying workflow's paths filter (#604) ─────────
+# gut-tracker#47: Web releases production through a reusable workflow, and its
+# push trigger skips Android and docs commits, so those deploy nothing.
+
+setup_workflow_paths_env() {
+    setup_railway_watch_env
+    RAILWAY_CONFIGS=''
+    DEPLOYMENTS_FIXTURE='[{"id":9,"sha":"dep","environment":"production","created_at":"2025-12-31T00:00:00Z"},
+                          {"id":8,"sha":"dep","environment":"staging","created_at":"2025-12-31T00:00:00Z"},
+                          {"id":7,"sha":"older","environment":"production","created_at":"2025-12-30T00:00:00Z"}]'
+    RUN_PATH_9=.github/workflows/web.yml
+    RUN_PATH_7=.github/workflows/web.yml
+    WORKFLOW_YML='name: Web
+on:
+  pull_request:
+    paths: &paths
+      - "web/**"
+      - "*.toml"
+      - ".github/workflows/web-release.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+'
+    COMPARE_FIXTURE='{"status":"ahead","n":3,"files":["README.md","android/app/src/main/AndroidManifest.xml","android/gradle/libs.versions.toml"]}'
+    ISSUE_LIST_FIXTURE="$PROD_DEPLOY_ALERTS_FIXTURE"
+}
+
+# Deployment <id> links run <id>, whose workflow is $RUN_PATH_<id>; a deployment
+# with none links no run. Every workflow file reads as $WORKFLOW_YML.
+stub_gh_for_workflow_paths() {
+    stub_gh_for_railway_watch
+    eval "_railway_gh() $(declare -f gh | tail -n +2)"
+    gh() {
+        local id v
+        case "$1 $2" in
+            "api repos/alexsiri7/test-project/deployments/"*"/statuses")
+                id="${2%/statuses}"; id="${id##*/}"; v="RUN_PATH_$id"
+                [ -z "${!v:-}" ] || echo "https://github.com/alexsiri7/test-project/actions/runs/$id/job/1" ;;
+            "api repos/alexsiri7/test-project/actions/runs/"*) v="RUN_PATH_${2##*/}"; echo "${!v}" ;;
+            "api repos/alexsiri7/test-project/contents/.github/workflows/"*".yml?ref=aaa") printf '%s' "$WORKFLOW_YML" | base64 ;;
+            *) _railway_gh "$@" ;;
+        esac
+    }
+}
+
+assert_lag_filed() {
+    [ -f "$ISSUE_SENTINEL" ] && grep -q "Prod deploy lagging main" "$ISSUE_SENTINEL" && [ ! -f "$STATE_DIR/closed" ]
+}
+
+@test "check_prod_deploy closes an open lag issue, with the evidence, when main only moved outside the deploy workflow's paths" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    touch "$STATE_DIR/prod-deploy-stale-test-project-aaa"
+
+    check_prod_deploy "test-project"
+
+    [ ! -f "$ISSUE_SENTINEL" ]
+    [ ! -f "$STATE_DIR/prod-deploy-stale-test-project-aaa" ]
+    grep -qF '51 Resolved: prod deployed `dep` successfully at 2025-12-31T00:00:00Z' "$STATE_DIR/closed"
+    grep -qF 'https://github.com/alexsiri7/test-project/compare/dep...aaa' "$STATE_DIR/closed"
+}
+
+@test "check_prod_deploy still files lag when a commit matches the deploy workflow's paths, or changes that workflow" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    for changed in web/backend/app.py pyproject.toml .github/workflows/web.yml; do
+        rm -f "$ISSUE_SENTINEL" "$STATE_DIR"/prod-deploy-stale-*
+        COMPARE_FIXTURE='{"status":"ahead","n":2,"files":["README.md","'"$changed"'"]}'
+        check_prod_deploy "test-project"
+        assert_lag_filed || { echo "not filed: $changed"; return 1; }
+    done
+}
+
+@test "check_prod_deploy still files lag when the deploy workflow's paths cannot settle it" {
+    setup_workflow_paths_env
+    stub_gh_for_workflow_paths
+    local filtered="$WORKFLOW_YML"
+    for doubt in no-filter negated other-trigger not-yaml unlinked second-workflow; do
+        rm -f "$ISSUE_SENTINEL" "$STATE_DIR"/prod-deploy-stale-*
+        WORKFLOW_YML="$filtered"
+        RUN_PATH_7=.github/workflows/web.yml
+        case "$doubt" in
+            no-filter) WORKFLOW_YML=$'on:\n  push:\n    branches: [main]\n' ;;
+            negated) WORKFLOW_YML=$'on:\n  push:\n    paths: ["web/**", "!web/docs/**"]\n' ;;
+            other-trigger) WORKFLOW_YML+=$'  workflow_run:\n    workflows: [CI]\n' ;;
+            not-yaml) WORKFLOW_YML='on: [' ;;
+            unlinked) RUN_PATH_7='' ;;
+            second-workflow) RUN_PATH_7=.github/workflows/api.yml ;;
+        esac
+        check_prod_deploy "test-project"
+        assert_lag_filed || { echo "not filed: $doubt"; return 1; }
+    done
 }
 
 # ── check_progress: only work that had a window counts as pending ───────────
@@ -1853,10 +1991,11 @@ load_trust() {
     LOG_DIR="$STATE_DIR/logs"
     check_cron_heartbeats
     [ "$(cat "$STATE_DIR/watched")" = "$(printf 'issue-pickup 15\npr-maintenance 15')" ]
-    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 13 ]
+    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 14 ]
     grep -qx "google-setup 60 $STATE_DIR/logs/google-setup.log" "$STATE_DIR/watched-mtime"
     grep -qx "onboard-projects 15 $STATE_DIR/logs/onboard-projects.log" "$STATE_DIR/watched-mtime"
     grep -qx "pr-review 5 $STATE_DIR/logs/pr-review.log" "$STATE_DIR/watched-mtime"
+    grep -qx "sweep-audits-spare 30 $STATE_DIR/logs/sweep-audits-spare.log" "$STATE_DIR/watched-mtime"
     grep -qx "ops-self-update 10 $HOME/.local/state/archon-cron/ops-self-update/last-tick" "$STATE_DIR/watched-mtime"
 }
 
@@ -1873,8 +2012,9 @@ load_trust() {
 # Unlike the grep checks above, this actually runs the tick loop: a future
 # comment-out or flag-gate of release_lag_check or check_checkout would keep
 # the grep green while this test catches the call never happening (#248 R2).
-@test "the per-project tick loop actually invokes check_checkout and release_lag_check" {
+@test "the tick actually invokes check_checkout, release_lag_check and send_shipped_digest" {
     check_checkout() { echo "called:$1" >> "$STATE_DIR/checkout-calls"; }
+    ci_refused_scan() { :; }
     check_main_ci() { :; }
     check_main_push_ci() { :; }
     check_build_drift() { :; }
@@ -1886,6 +2026,7 @@ load_trust() {
     check_deploy_http() { :; }
     check_staging_deploy_http() { :; }
     check_shipped_prs() { :; }
+    send_shipped_digest() { echo called >> "$STATE_DIR/digest-calls"; }
     check_published_prs() { :; }
     sweep_stale_labels() { :; }
     release_lag_check() { echo "called:$1" >> "$STATE_DIR/lag-calls"; }
@@ -1893,8 +2034,80 @@ load_trust() {
     REPOS=(test-project)
 
     # shellcheck disable=SC1090
-    source <(awk '/pipeline health check/{p=1} p{print} p && /^done$/{exit}' "$SCRIPT_FILE")
+    source <(awk '/pipeline health check/{p=1} p && /^check_ci_refused$/{exit} p{print}' "$SCRIPT_FILE")
 
     [ "$(cat "$STATE_DIR/lag-calls")" = "called:test-project" ]
     [ "$(cat "$STATE_DIR/checkout-calls")" = "called:test-project" ]
+    [ "$(cat "$STATE_DIR/digest-calls")" = called ]
+}
+
+@test "a tick resends the queued alerts, during a run-as drain too (#599)" {
+    export HOME="$STATE_DIR/home" NTFY_QUEUE_DIR="$STATE_DIR/queue" NTFY_TOPIC=test-topic
+    mkdir -p "$HOME/.local/bin" "$NTFY_QUEUE_DIR"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >> "%s/curl"\n' "$STATE_DIR" > "$HOME/.local/bin/curl"
+    chmod +x "$HOME/.local/bin/curl"
+    printf '%s\n' "$(date +%s)" urgent robot "" "DB backup FAILED" "no dump" > "$NTFY_QUEUE_DIR/entry"
+    ARCHON_RUN_AS=drain ARCHON_CRON_FORCE_TICK=1 run "$SCRIPT_FILE"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"pipeline health check"* ]]
+    grep -qx 'Title: DB backup FAILED' "$STATE_DIR/curl"
+    [ ! -e "$NTFY_QUEUE_DIR/entry" ]
+}
+
+# ── shipped digest (#599) ────────────────────────────────────────────────────
+setup_shipped_env() {
+    curl() { printf 200; }
+    gh() {
+        case "$1 $2" in
+            "pr list") echo '[{"number":10,"title":"Add x","body":"Fixes #7"},{"number":11,"title":"Add y","body":""}]' ;;
+            "issue view") echo "Want x" ;;
+        esac
+    }
+    notify() { echo "notify|$1" >> "$STATE_DIR/sent"; }
+    notify_checked() { printf '%s|%s\n' "$1" "$2" >> "$STATE_DIR/sent"; return "${NOTIFY_RC:-0}"; }
+    load_fn check_shipped_prs
+    load_fn send_shipped_digest
+}
+
+@test "shipped PRs are collected once each, without an ntfy, and go out as one a day" {
+    setup_shipped_env
+    check_shipped_prs test-project
+    check_shipped_prs test-project
+    [ ! -e "$STATE_DIR/sent" ]
+    diff "$STATE_DIR/shipped-digest" - <<<$'test-project #7: Want x (PR #10)\ntest-project PR #11: Add y'
+
+    SHIPPED_DIGEST_HOUR=24 send_shipped_digest
+    [ ! -e "$STATE_DIR/sent" ]
+
+    SHIPPED_DIGEST_HOUR=0
+    send_shipped_digest
+    grep -q '^Shipped: 2 change(s)|test-project #7' "$STATE_DIR/sent"
+    [ ! -e "$STATE_DIR/shipped-digest" ]
+
+    echo "test-project #8: later" > "$STATE_DIR/shipped-digest"
+    send_shipped_digest
+    [ "$(grep -c '^Shipped' "$STATE_DIR/sent")" -eq 1 ]
+    [ -s "$STATE_DIR/shipped-digest" ]
+}
+
+@test "an undelivered shipped digest is kept and sent by the next tick" {
+    setup_shipped_env
+    echo "test-project #7: x" > "$STATE_DIR/shipped-digest"
+    SHIPPED_DIGEST_HOUR=0 NOTIFY_RC=1
+    send_shipped_digest
+    [ -s "$STATE_DIR/shipped-digest" ]
+    NOTIFY_RC=0
+    send_shipped_digest
+    [ "$(grep -c '^Shipped' "$STATE_DIR/sent")" -eq 2 ]
+    [ ! -e "$STATE_DIR/shipped-digest" ]
+}
+
+@test "a long shipped digest stays under ntfy's 4096 bytes and says what it left out" {
+    setup_shipped_env
+    for i in $(seq 100 199); do echo "test-project #$i: $(printf 'é%.0s' {1..40})"; done > "$STATE_DIR/shipped-digest"
+    SHIPPED_DIGEST_HOUR=0
+    send_shipped_digest
+    [ "$(wc -c < "$STATE_DIR/sent")" -lt 4000 ]
+    shown=$(grep -c 'test-project #' "$STATE_DIR/sent")
+    grep -qx "\.\.\. and $((100 - shown)) more" "$STATE_DIR/sent"
 }

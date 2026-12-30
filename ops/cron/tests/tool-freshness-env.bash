@@ -92,7 +92,7 @@ tool_freshness_sandbox() {
                 file://blender-index/Blender*)
                     printf '<a href="blender-%s.0-linux-x64.tar.xz">a</a>\n<a href="blender-%s-linux-x64.tar.xz">b</a>\n<a href="blender-%s-windows-x64.zip">c</a>\n' \
                         "${LATEST_BLENDER%.*}" "$LATEST_BLENDER" "$LATEST_BLENDER"; return 0 ;;
-                https://ntfy.sh/*)    printf '%s\n' "$@" >> "$NTFY_OUT"; return 0 ;;
+                https://ntfy.sh/*)    printf '%s\n' "$@" >> "$NTFY_OUT"; return "${STUB_NTFY_RC:-0}" ;;
                 http://health.test/*) printf '%s' "$STUB_HEALTH"; return 0 ;;
                 https://releases.test/*) url="$a" ;;
             esac

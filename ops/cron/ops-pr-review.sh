@@ -337,7 +337,8 @@ EOF
 # review_not_ready_action (pr-maintenance-cron.sh) reads as action: correct.
 # The marker is not its first line: archon-review's comment.upsert takes a
 # comment whose first line is the marker as its own and refuses to publish
-# when there are two (#471); review_not_ready_action matches on containment.
+# when there are two (#471). It must start one of the first three lines:
+# newest_review_report (lib/prior-review.sh) looks there.
 block_report() {
   # shellcheck disable=SC2016  # literal backticks: markdown
   printf '# Ops review (ops-pr-review.sh, owner'"'"'s account)\n\n<!-- archon-review-report -->\nReviewed commit: `%s`\nVerdict: not ready\n\n**ready: false** — action: **correct**.\n\n' "$1"
@@ -623,9 +624,9 @@ for row in "${ROWS[@]}"; do
   N_MERGED=$((N_MERGED + 1))
   rm -f "$STATE/reviewed-$NUM" "$STATE/attempts-$NUM"
   if ! [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    trust_notify_once "$PROJECT" ops-review-approve "$NUM" \
+    ntfy_alert -u "Ops merge not live" \
       "ops-pr-review merged PR #$NUM but could not read its merge commit. Release it with ops/cron/ops-approve.sh" \
-      "Ops merge not live"
+      default shield || true
     decide "$NUM" "$NOTE_ON" approve-failed "merged, merge commit unreadable"
     owner_merge_unlock
     continue
