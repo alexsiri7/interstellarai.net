@@ -491,6 +491,37 @@ class PlanUsageTest(unittest.TestCase):
         )
 
 
+class ListedOwnerTest(unittest.TestCase):
+    LISTED = lr.listed_repos("filmduel Alex-Siri-ltd/filmduel active\nkith alexsiri7/kith paused\n")
+
+    def _run(self, repo: str | None, **changes: object) -> dict[str, object]:
+        run = {"workflow_name": "archon-triage-issue", "user_message": "triage #6", "repo": repo,
+               "status": "failed", "started_at": "2026-10-06 09:00:00",
+               "completed_at": "2026-10-06 10:00:00", "model": "antigravity/gemini",
+               "tokens_in": 100, "tokens_out": 10, **changes}
+        return lr.under_listed_owner(run, self.LISTED)
+
+    def test_a_moved_projects_usage_and_outcome_name_the_listed_owner(self) -> None:
+        calls, _, _ = lr.plan_usage([self._run("alexsiri7/filmduel")], [], "factory", {}, "")
+        self.assertEqual(
+            [(tool, a["repo"]) for tool, a in calls],
+            [("report_usage", "Alex-Siri-ltd/filmduel"),
+             ("report_run_outcome", "Alex-Siri-ltd/filmduel")],
+        )
+
+    def test_a_failure_recorded_before_the_move_still_counts(self) -> None:
+        run = self._run("alexsiri7/filmduel", workflow_name="archon-ship", status="completed")
+        calls, _, _ = lr.plan_usage(
+            [run], [], "factory", {"alexsiri7/filmduel#6:archon-ship": True}, ""
+        )
+        self.assertEqual([tool for tool, _ in calls], ["report_run_outcome", "report_usage"])
+        self.assertEqual({a["repo"] for _, a in calls}, {"Alex-Siri-ltd/filmduel"})
+
+    def test_an_unlisted_or_foreign_repository_keeps_its_name(self) -> None:
+        for repo in ("alexsiri7/other", "someone/filmduel", None):
+            self.assertNotIn("listed_repo", self._run(repo))
+
+
 class LedgerTest(unittest.TestCase):
     START = int(datetime(2026, 10, 6, 9, tzinfo=UTC).timestamp())
     RUN = {"workflow_name": "archon-ship", "user_message": "fix #6", "started_at": "2026-10-06 09:00:00"}
