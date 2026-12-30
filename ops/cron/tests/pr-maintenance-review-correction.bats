@@ -403,6 +403,27 @@ trial_on() { # trial_on <pr number> — its branch was written by a model on tri
     [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.launched" ]
 }
 
+@test "a conflicting trial PR whose fix_at is written mid-tick gets no maintenance run and no marker" {
+    trial_on 600
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    mv "$STUB_BIN/gh" "$STUB_BIN/gh.real"
+    cat > "$STUB_BIN/gh" <<STUB
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr list" ]; then
+  echo x >> "$T/pr-list-n"
+  # 2nd pr list is after the release loop: simulate pipeline-health recording a fix launch mid-tick.
+  if [ "\$(wc -l < "$T/pr-list-n")" -eq 2 ]; then
+    printf 'fix_at=%s\n' "\$(date +%s)" >> "$TRIAL_DIR/proj--30"
+  fi
+fi
+exec "$STUB_BIN/gh.real" "\$@"
+STUB
+    chmod +x "$STUB_BIN/gh"
+    tick
+    [ "$(launches)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.launched" ]
+}
+
 red='{"name":"tests","conclusion":"FAILURE"}'
 gate='{"name":"unsafe-change","conclusion":"FAILURE"}'
 
