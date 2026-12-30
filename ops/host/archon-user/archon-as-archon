@@ -797,7 +797,7 @@ verb_branch_restore() {
         [ -z "$cur" ] || die 1 "$wt is on $cur"
         fp=$(sub_in "$wt" git merge-base --fork-point "refs/heads/$branch" HEAD 2>/dev/null) || fp=""
         head_sha=$(sub_in "$wt" git rev-parse HEAD) || die 1 "could not resolve HEAD in $wt"
-        [ -n "$fp" ] && [ "$fp" = "$head_sha" ] || die 1 "$wt has commits $branch never had"
+        { [ -n "$fp" ] && [ "$fp" = "$head_sha" ]; } || die 1 "$wt has commits $branch never had"
         out=$(sub_in "$wt" git switch -q "$branch" 2>&1) || die 1 "${out##*$'\n'}"
     fi
     out=$(sub_in "$wt" git merge -q --ff-only "$head" 2>&1) || die 1 "${out##*$'\n'}"
