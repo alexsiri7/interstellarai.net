@@ -3247,21 +3247,10 @@ EOF
 check_staging_deploy_http() {
   local project="$1"
   local staging_url="${STAGING_DEPLOY_URLS[$project]:-}"
-  [ -n "$staging_url" ] || return 0  # No staging URL configured — skip
+  [ -n "$staging_url" ] || return  # No staging URL configured — skip
 
-  # Allow for cold starts on sleeping staging apps: give each request 30s and
-  # retry once 30s later before declaring staging down (#614).
-  local http_code attempt
-  for attempt in 1 2; do
-    http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "$staging_url" 2>/dev/null) || true
-    http_code="${http_code:-000}"
-    if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 400 ]; then
-      break
-    fi
-    if [ "$attempt" -lt 2 ]; then
-      sleep 30
-    fi
-  done
+  local http_code
+  http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "$staging_url" 2>/dev/null)
 
   local marker="$STATE_DIR/staging-health/deploy-down-$project"
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 400 ]; then
