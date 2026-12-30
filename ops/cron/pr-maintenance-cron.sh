@@ -828,13 +828,20 @@ sync_source_vetted_label() {
 # release_finished_run_branch <headRefName> — let a later run check out the PR
 # branch of a ship run that has completed. The engine keeps the worktree of a run
 # launched with --branch, and git refuses a branch another worktree holds. A
-# running, paused or failed run keeps its branch: it may still work or be
-# resumed there. Not when this tick cannot tell.
+# running, paused or failed run keeps its branch, and so does a trial whose fix
+# launch is still pending (pipeline-health's run snapshot can predate it): it
+# may still work, be resumed, or be adopted there (recorded in TRIAL_FIX_HELD
+# so Phase 2 honours the same answer this tick even if the window ends before
+# Phase 2 runs). Not when this tick cannot tell.
 release_finished_run_branch() {
   local out
   case "$1" in archon/task-archon-ship-*) ;; *) return 0 ;; esac
   archon_runs_known && archon_failed_runs_known || return 0
   if archon_branch_active_run "$1" >/dev/null || archon_branch_failed_run "$1" >/dev/null; then return 0; fi
+  if trial_fix_pending "$PROJECT" "$1"; then
+    TRIAL_FIX_HELD+="$1"$'\n'
+    return 0
+  fi
   if ! out=$(runas_release_branch "$PROJECT" "$1" 2>&1 </dev/null); then
     log "$PROJECT: could not release $1 from its finished run's worktree: ${out##*$'\n'}"
   elif [ -n "$out" ]; then
@@ -1105,6 +1112,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   # --- Tell each repo's unsafe-change check which factory PRs are exempt ---
   # Before Phase 1, so a check it re-runs already reads the right label. And
   # free the branches Phase 2 may hand to another run.
+  TRIAL_FIX_HELD=$'\n'
   FACTORY_PRS=$(list_prs full 'true')
   while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
     [ -n "$PR" ] || continue
@@ -1542,6 +1550,10 @@ for PROJECT in "${PROJECTS[@]}"; do
     under_live_review "$PR" "$SHA" && continue
     if pr_owned_by_live_run "$PR" "$HEAD" "$BODY"; then
       log "$PROJECT: PR #$PR ($HEAD) needs maintenance but is owned by a live archon run — leaving it to the run"
+      continue
+    fi
+    if [[ "${TRIAL_FIX_HELD:-}" == *$'\n'"$HEAD"$'\n'* ]] || trial_fix_pending "$PROJECT" "$HEAD"; then
+      log "$PROJECT: PR #$PR ($HEAD) has a trial fix launch pending — leaving it to the run"
       continue
     fi
     # A failed run's PR is the retry phase's: a rebase here moves the branch

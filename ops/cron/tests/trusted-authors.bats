@@ -1236,6 +1236,42 @@ held() { git -C "$BASE_DIR/proj" for-each-ref --format='%(worktreepath)' "refs/h
     [ -n "$(held reused)" ]
 }
 
+@test "pr-maintenance keeps a completed ship run's branch while its trial's fix launch is pending" {
+    ship_run_worktrees
+    mkdir -p "$HOME/.local/state/archon-cron/trials"
+    printf 'at=1\nbranch=archon/task-archon-ship-completed\nmodel=antigravity/m\nfix_at=%s\n' "$(date +%s)" \
+        > "$HOME/.local/state/archon-cron/trials/proj--1"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held completed)" ]
+}
+
+@test "pr-maintenance launches no maintenance on a branch it kept for a pending fix even if the window ends mid-tick" {
+    ship_run_worktrees
+    mkdir -p "$HOME/.local/state/archon-cron/trials"
+    GH_PR_LIST="[$(pr 1 false DIRTY alexsiri7 false archon/task-archon-ship-completed)]"; export GH_PR_LIST
+    printf 'at=1\nbranch=archon/task-archon-ship-completed\nmodel=antigravity/m\nfix_at=%s\n' "$(date +%s)" \
+        > "$HOME/.local/state/archon-cron/trials/proj--1"
+    mv "$STUB_BIN/gh" "$STUB_BIN/gh.real"
+    cat > "$STUB_BIN/gh" <<STUB
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr list" ]; then
+  echo x >> "$T/pr-list-n"
+  # 2nd pr list is after the release loop: age fix_at past TRIAL_FIX_START_SECONDS before Phase 2.
+  if [ "\$(wc -l < "$T/pr-list-n")" -eq 2 ]; then
+    printf 'at=1\nbranch=archon/task-archon-ship-completed\nmodel=antigravity/m\nfix_at=1\n' \
+      > "$HOME/.local/state/archon-cron/trials/proj--1"
+  fi
+fi
+exec "$STUB_BIN/gh.real" "\$@"
+STUB
+    chmod +x "$STUB_BIN/gh"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    [ -n "$(held completed)" ]
+    run ! grep -q '^workflow run archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-1.launched" ]
+}
+
 @test "pr-maintenance frees no ship run's branch when it cannot list the running or the failed runs" {
     ship_run_worktrees
     UNREADABLE_LISTING="--status running" run "$CRON_DIR/pr-maintenance-cron.sh"

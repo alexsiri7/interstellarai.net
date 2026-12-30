@@ -2,6 +2,7 @@
 # Coding runs written by an Antigravity model: kept on record until their work
 # merges, or is thrown away and redone by a trusted model.
 #
+#   source "$SCRIPT_DIR/lib/run-as.sh"   # callers of trial_fix_run
 #   source "$SCRIPT_DIR/lib/trials.sh"
 #   trial_record <project> <issue> <branch> <model>   # the archon shim, at launch
 #   trial_settle <project> <issue>                    # settle-ship-outcome, issue-pickup
@@ -10,6 +11,8 @@
 #   trial_left_draft <project> <branch>               # did its review pass it, as a draft?
 #   trial_fix_run <project> <branch> <pr> <need>      # the run that has it fixed
 #   trial_fix_started <project> <branch>              # that run is being launched
+#   trial_fix_pending <project> <branch>              # a fix launch has not started yet
+#   trial_fix_lost <project> <branch> <since>         # a launch never started in the DB
 #   trial_failed_before <project> <issue>             # never offer it to a trial again
 #
 # The owner's rules (2026-12-28): Claude reviews a trial's code, the model on
@@ -33,9 +36,11 @@
 # conflict with main is no fix, and stays pr-maintenance's.
 #
 # One file per open trial, TRIAL_DIR/<project>--<issue>, of key=value lines: at
-# (epoch), branch, model, and later fixes (how many fix runs were launched),
-# fix_at, passed (the run _trial_review_passed), discard (why) and reported; the
-# last line of a key counts. A run whose implement step never started (triage found nothing to do, a blocker, a Claude
+# (epoch), branch, model, and later fix_at (epoch of the last fix launch),
+# passed (the run _trial_review_passed), discard (why) and reported; the last
+# line of a key counts. Fix runs are counted from the archon-deliver rows in
+# the DB rather than from launches, so a launch Archon refused does not count.
+# A run whose implement step never started (triage found nothing to do, a blocker, a Claude
 # limit) was no trial: its record is dropped and the ordinary paths settle it.
 # TRIAL_DIR/failed lists every "<project>#<issue>" a trial failed on.
 
@@ -59,6 +64,7 @@ TRIAL_START_SECONDS="${TRIAL_START_SECONDS:-7200}"
 # show up in the DB before it counts as never started.
 TRIAL_FIX_MAX="${TRIAL_FIX_MAX:-2}"
 TRIAL_FIX_START_SECONDS="${TRIAL_FIX_START_SECONDS:-900}"
+_TRIAL_FIX_WORKFLOW=archon-deliver
 
 _trial_log() { echo "$(date -Is) [trial] $*"; }
 _trial_file() { printf '%s/%s--%s' "$TRIAL_DIR" "$1" "$2"; }
@@ -87,9 +93,9 @@ _trial_of_branch() {
 
 trial_branch() { _trial_of_branch "$1" "$2" >/dev/null; }
 
-# _trial_run <project> <branch> — "<id> <status> <coded 0|1> <finished epoch>"
+# _trial_run <project> <branch> — "<id> <status> <coded 0|1> <finished epoch> <started epoch> <fixes>"
 # of the newest ship or fix run on the branch, nothing when there is none; 2 when the DB
-# cannot be read. <coded>: its implement step started.
+# cannot be read. <coded>: its implement step started. <fixes>: archon-deliver rows on the branch.
 _trial_run() {
   local db
   db=$(ship_run_db)
@@ -98,33 +104,49 @@ _trial_run() {
     SELECT r.id, r.status,
       EXISTS (SELECT 1 FROM remote_agent_workflow_events e
               WHERE e.workflow_run_id = r.id AND e.step_name LIKE '%implement\_\_implement%' ESCAPE '\\'),
-      coalesce(strftime('%s', r.completed_at), 0)
+      coalesce(strftime('%s', r.completed_at), 0),
+      coalesce(strftime('%s', r.started_at), 0),
+      (SELECT count(*) FROM remote_agent_workflow_runs f
+       WHERE substr(f.working_path, -length('/$2')) = '/$2'
+         AND f.workflow_name = '$_TRIAL_FIX_WORKFLOW')
     FROM remote_agent_workflow_runs r
     WHERE substr(r.working_path, -length('/$2')) = '/$2'
-      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', 'archon-deliver')
+      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')
     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1;" 2>/dev/null || return 2
+}
+
+# trial_fix_pending <project> <branch> — 0 when an open trial's last fix launch
+# is less than TRIAL_FIX_START_SECONDS old.
+trial_fix_pending() {
+  local f at
+  f=$(_trial_of_branch "$1" "$2") || return 1
+  at=$(_trial_get "$f" fix_at)
+  [[ "$at" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -lt "$TRIAL_FIX_START_SECONDS" ]
 }
 
 # trial_fix_run — put in TRIAL_FIX_RUN the `archon workflow run` arguments that
 # have the model on trial fix its own PR, reviewed by Claude in the same run.
 # 1 when the branch is no open trial's. 2 when there is nothing to launch: a run
-# is on it or just launched, its last run did not complete (trial_settle's), or
-# its fix runs are used up, and the trial is then marked to be discarded.
+# is on it or just launched, its last run did not complete (trial_settle's),
+# its fix runs are used up (the trial is then marked to be discarded), or its
+# worktree could not be put back on the branch.
 TRIAL_FIX_RUN=()
 trial_fix_run() {
-  local project="$1" branch="$2" pr="$3" need="${4//[$'\n\r']/ }" f run id status fixes at work
+  local project="$1" branch="$2" pr="$3" need="${4//[$'\n\r']/ }" f run id status fixes out work
   TRIAL_FIX_RUN=()
   f=$(_trial_of_branch "$project" "$branch") || return 1
   [ -z "$(_trial_get "$f" discard)" ] || return 2
   run=$(_trial_run "$project" "$branch") || return 2
-  read -r id status _ <<<"$run"
+  read -r id status _ _ _ fixes <<<"$run"
   [ "$status" = completed ] || return 2
-  at=$(_trial_get "$f" fix_at)
-  [ $(( $(date +%s) - ${at:-0} )) -ge "$TRIAL_FIX_START_SECONDS" ] || return 2
-  fixes=$(_trial_get "$f" fixes)
+  if trial_fix_pending "$project" "$branch"; then return 2; fi
   if [ "${fixes:-0}" -ge "$TRIAL_FIX_MAX" ]; then
     printf 'discard=%s\n' "after $fixes fix runs it still needs work: $need" >> "$f"
     _trial_log "$project: PR #$pr — the trial's $fixes fix runs are used up ($need): to be discarded"
+    return 2
+  fi
+  if ! out=$(runas_restore_branch "$project" "$branch" 2>&1 </dev/null); then
+    _trial_log "$project: PR #$pr — no fix run: could not put its worktree back on $branch: ${out##*$'\n'}"
     return 2
   fi
   work="Finish PR #$pr of alexsiri7/$project, which an earlier run on this branch opened. What it needs: $need. \
@@ -132,15 +154,27 @@ The contract is the issue the PR refers to and the PR's description. Before edit
 Read the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines and fix every blocking finding it leaves open, or decline it with the evidence that it is not a finding. Where it asks for a decision, settle it only if the issue, its specs or the repository decide it; otherwise leave it open and say so. Fix every failing check this PR causes at its cause. Never weaken, skip or delete a test or an assertion to do either. \
 Never merge the PR or enable auto-merge. Never write to, migrate or delete production data."
   # shellcheck disable=SC2034  # read by the callers
-  TRIAL_FIX_RUN=(archon-deliver --adopt "$id" --input "pull_request=$pr" --input "work=$work"
+  TRIAL_FIX_RUN=("$_TRIAL_FIX_WORKFLOW" --adopt "$id" --input "pull_request=$pr" --input "work=$work"
     "PR #$pr on alexsiri7/$project: fix what its review or its checks left open")
 }
 
 trial_fix_started() {
-  local f fixes
+  local f
   f=$(_trial_of_branch "$1" "$2") || return 1
-  fixes=$(_trial_get "$f" fixes)
-  printf 'fixes=%s\nfix_at=%s\n' "$(( ${fixes:-0} + 1 ))" "$(date +%s)" >> "$f"
+  printf 'fix_at=%s\n' "$(date +%s)" >> "$f"
+}
+
+# trial_fix_lost <project> <branch> <since epoch> — 0 only when the branch is
+# an open trial's, no fix launch is pending (trial_fix_pending), the DB was read
+# and returned a run, and that newest run started before <since>. Anything
+# unknown is 1.
+trial_fix_lost() {
+  local run started
+  trial_branch "$1" "$2" || return 1
+  if trial_fix_pending "$1" "$2"; then return 1; fi
+  run=$(_trial_run "$1" "$2") || return 1
+  read -r _ _ _ _ started _ <<<"$run"
+  [[ "$started" =~ ^[0-9]+$ ]] && [ "$started" -gt 0 ] && [ "$started" -lt "$3" ]
 }
 
 # _trial_review_passed <project> <record> <run id> <pr> <result-json> — 0 when
@@ -208,9 +242,8 @@ trial_settle() {
     _trial_log "$project: #$issue — its run never started"
     rm -f "$f"; return 1
   fi
-  read -r id status coded finished <<<"$run"
+  read -r id status coded finished _ fixes <<<"$run"
   case "$status" in completed|failed|cancelled) ;; *) return 0 ;; esac
-  fixes=$(_trial_get "$f" fixes)
   if [ "$coded" != 1 ] && [ "${fixes:-0}" = 0 ]; then
     _trial_log "$project: #$issue — run $id ended before any code was written: not a trial"
     rm -f "$f"; return 1

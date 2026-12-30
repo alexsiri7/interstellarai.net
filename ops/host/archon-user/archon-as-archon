@@ -57,6 +57,9 @@
 #   branch-release <project> <archon/task-*>
 #                                    detach the worktree of the finished run on that
 #                                    branch, so a later run can check the branch out
+#   branch-restore <project> <archon/task-*>
+#                                    put the run's worktree back on its branch at the
+#                                    PR's head, when clean and no stray commits
 #   deploy-evidence <project> <sha>  keep stdin (at most 64 KiB) in a file archon's
 #                                    runs can read, and print its path: what the
 #                                    owner's cron read about a failed deploy (#568).
@@ -765,6 +768,41 @@ verb_branch_release() {
     esac
 }
 
+# The inverse of branch-release: put the finished run's worktree back on its
+# branch at the PR's head before `archon-deliver --adopt` runs in it. Refuses
+# if the worktree has uncommitted edits, stray commits, is on another branch,
+# or if the local branch has commits the PR does not or is held elsewhere.
+verb_branch_restore() {
+    { [ "$#" -eq 2 ] && is_project "$1" && [[ "$2" =~ ^archon/task-[A-Za-z0-9._-]{1,120}$ ]]; } \
+        || refuse "branch-restore <project> <archon/task-*>"
+    local repo="$REPOS_DIR/$1" branch="$2" wt out head tip cur fp head_sha
+    [ -d "$repo/.git" ] || return 0
+    out=$(sub_in "$repo" git worktree list --porcelain 2>&1) \
+        || die 1 "could not list worktrees for $1: ${out##*$'\n'}"
+    wt=$(awk -v t="/worktrees/$branch" '/^worktree /{p=substr($0,10); if (length(p)>=length(t) && substr(p,length(p)-length(t)+1)==t) { print p; exit }}' <<<"$out")
+    [ -n "$wt" ] && [ -d "$wt" ] || return 0
+    out=$(sub_in "$wt" git status --porcelain 2>&1) \
+        || die 1 "could not read status of $wt: ${out##*$'\n'}"
+    [ -z "$out" ] || die 1 "$wt has uncommitted changes"
+    out=$(sub_in "$wt" git fetch -q origin "refs/heads/$branch" 2>&1) \
+        || die 1 "could not fetch $branch: ${out##*$'\n'}"
+    head=$(sub_in "$wt" git rev-parse FETCH_HEAD 2>/dev/null) \
+        || die 1 "could not resolve FETCH_HEAD for $branch"
+    tip=$(sub_in "$wt" git rev-parse --verify -q "refs/heads/$branch") \
+        || die 1 "branch $branch does not exist locally"
+    sub_in "$wt" git merge-base --is-ancestor "$tip" "$head" \
+        || die 1 "$branch has commits its PR does not"
+    cur=$(sub_in "$wt" git symbolic-ref -q --short HEAD) || cur=""
+    if [ "$cur" != "$branch" ]; then
+        [ -z "$cur" ] || die 1 "$wt is on $cur"
+        fp=$(sub_in "$wt" git merge-base --fork-point "refs/heads/$branch" HEAD 2>/dev/null) || fp=""
+        head_sha=$(sub_in "$wt" git rev-parse HEAD) || die 1 "could not resolve HEAD in $wt"
+        { [ -n "$fp" ] && [ "$fp" = "$head_sha" ]; } || die 1 "$wt has commits $branch never had"
+        out=$(sub_in "$wt" git switch -q "$branch" 2>&1) || die 1 "${out##*$'\n'}"
+    fi
+    out=$(sub_in "$wt" git merge -q --ff-only "$head" 2>&1) || die 1 "${out##*$'\n'}"
+}
+
 # The owner's side is runas_store_deploy_evidence (ops/cron/lib/run-as.sh),
 # which writes the file itself when the runs are the owner's own.
 verb_deploy_evidence() {
@@ -1053,6 +1091,7 @@ case "$verb" in
     gh-probe)             verb_gh_probe "$@" ;;
     worktree-trim)        verb_worktree_trim "$@" ;;
     branch-release)       verb_branch_release "$@" ;;
+    branch-restore)       verb_branch_restore "$@" ;;
     deploy-evidence)      verb_deploy_evidence "$@" ;;
     bun-upgrade)          [ "$#" -eq 0 ] || refuse "bun-upgrade takes no arguments"
                           run_in "$ARCHON_HOME_DIR" bun upgrade ;;

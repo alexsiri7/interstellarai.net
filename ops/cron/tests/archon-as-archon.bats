@@ -744,13 +744,98 @@ STUB
     [ "$(git -C "$T/later" branch --show-current)" = "$b" ]
 }
 
-@test "branch-release refuses an unknown project and anything but an archon task branch" {
-    run "$W" branch-release notaproject archon/task-archon-ship-1
-    [ "$status" -eq 64 ]
-    run "$W" branch-release reli main
-    [ "$status" -eq 64 ]
-    run "$W" branch-release reli
-    [ "$status" -eq 64 ]
+@test "branch-release and branch-restore refuse an unknown project and anything but an archon task branch" {
+    for verb in branch-release branch-restore; do
+        run "$W" "$verb" notaproject archon/task-archon-ship-1
+        [ "$status" -eq 64 ]
+        run "$W" "$verb" reli main
+        [ "$status" -eq 64 ]
+        run "$W" "$verb" reli
+        [ "$status" -eq 64 ]
+    done
+}
+
+restore_sandbox() {
+    echo testproj > "$T/projects"
+    local origin="$T/origin.git" repo="$T/home/repos/testproj" b=archon/task-archon-ship-1
+    git init -q --bare "$origin"
+    git init -q -b main "$repo"
+    git -C "$repo" remote add origin "$origin"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+    git -C "$repo" push -q origin main
+    wt="$T/home/.archon/workspaces/alexsiri7/testproj/worktrees/archon/task-archon-ship-1"
+    git -C "$repo" worktree add -q -b "$b" "$wt"
+    echo base > "$wt/note"
+    git -C "$wt" add note
+    git -C "$wt" -c user.name=t -c user.email=t@t commit -q -m work
+    git -C "$wt" push -q origin "$b"
+    git -C "$wt" switch -q --detach
+}
+
+@test "branch-restore puts a detached worktree back on its branch at origin's head, even after a rebase" {
+    restore_sandbox
+    local repo="$T/home/repos/testproj" b=archon/task-archon-ship-1
+    git -C "$repo" worktree add -q "$T/maint" "$b"
+    git -C "$T/maint" -c user.name=t -c user.email=t@t commit -q --amend -m rebased
+    git -C "$T/maint" push -q -f origin "$b"
+    git -C "$repo" worktree remove "$T/maint"
+
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(git -C "$wt" branch --show-current)" = "$b" ]
+    [ "$(git -C "$wt" rev-parse HEAD)" = "$(git -C "$T/origin.git" rev-parse "$b")" ]
+}
+
+@test "branch-restore refuses a dirty worktree, stays detached and keeps the edit" {
+    restore_sandbox
+    local b=archon/task-archon-ship-1
+    echo edit > "$wt/note"
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has uncommitted changes"* ]]
+    [ -z "$(git -C "$wt" branch --show-current)" ]
+    [ "$(cat "$wt/note")" = edit ]
+}
+
+@test "branch-restore refuses a detached worktree with commits of its own" {
+    restore_sandbox
+    local b=archon/task-archon-ship-1
+    git -C "$wt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m stray
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has commits $b never had"* ]]
+    [ -z "$(git -C "$wt" branch --show-current)" ]
+}
+
+@test "branch-restore fast-forwards a local branch behind origin to origin's head" {
+    restore_sandbox
+    local b=archon/task-archon-ship-1
+    git clone -q "$T/origin.git" "$T/peer"
+    git -C "$T/peer" switch -q "$b"
+    echo upstream > "$T/peer/note"
+    git -C "$T/peer" add note
+    git -C "$T/peer" -c user.name=t -c user.email=t@t commit -q -m upstream
+    git -C "$T/peer" push -q origin "$b"
+
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(git -C "$wt" branch --show-current)" = "$b" ]
+    [ "$(git -C "$wt" rev-parse HEAD)" = "$(git -C "$T/origin.git" rev-parse "$b")" ]
+}
+
+@test "branch-restore refuses a local branch with commits its PR does not have" {
+    restore_sandbox
+    local repo="$T/home/repos/testproj" b=archon/task-archon-ship-1
+    git -C "$repo" worktree add -q "$T/ahead" "$b"
+    git -C "$T/ahead" -c user.name=t -c user.email=t@t commit -q --allow-empty -m unpushed
+    git -C "$repo" worktree remove "$T/ahead"
+
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$b has commits its PR does not"* ]]
+    [ -z "$(git -C "$wt" branch --show-current)" ]
 }
 
 # ── worktree-trim: /tmp and archon's own TMPDIR (#133) ──────────────────────
