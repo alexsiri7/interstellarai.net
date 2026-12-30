@@ -3250,7 +3250,7 @@ check_staging_deploy_http() {
   [ -n "$staging_url" ] || return  # No staging URL configured — skip
 
   local http_code
-  http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$staging_url" 2>/dev/null)
+  http_code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "$staging_url" 2>/dev/null)
 
   local marker="$STATE_DIR/staging-health/deploy-down-$project"
   if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 400 ]; then

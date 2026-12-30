@@ -452,6 +452,41 @@ stub_gh_for_alert_closes() {
     grep -qx "notify: Staging down: test-project" "$STATE_DIR/notified"
 }
 
+@test "check_staging_deploy_http tolerates a slow first answer without alerting" {
+    curl() {
+        if [[ "$*" =~ --max-time[[:space:]]+([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 30 ]; then
+            printf "200"
+        else
+            printf "000"
+        fi
+        return 0
+    }
+    export -f curl
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ ! -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    [ ! -e "$STATE_DIR/notified" ]
+}
+
+@test "check_staging_deploy_http alerts when the staging site stays down" {
+    curl() { printf "000"; return 0; }
+    export -f curl
+    notify() { echo "notify: $1" >> "$STATE_DIR/notified"; }
+    declare -gA STAGING_DEPLOY_URLS=(["test-project"]="https://staging.example.com/")
+    mkdir -p "$STATE_DIR/staging-health"
+    load_fn check_staging_deploy_http
+
+    check_staging_deploy_http "test-project"
+
+    [ -f "$STATE_DIR/staging-health/deploy-down-test-project" ]
+    grep -qx "notify: Staging down: test-project" "$STATE_DIR/notified"
+}
+
 
 # ── find_tracked_issue: the #75 dedup predicate ──────────────────────────────
 # Relabelling an auto-filed "Main CI" issue `human-needed` used to slip past the
