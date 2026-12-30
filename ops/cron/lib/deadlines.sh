@@ -62,7 +62,9 @@
 #     (ARCHON_RUNAS_PROTECTED_REPOS: the ntfy is enough there). Comments are
 #     re-checked right before the launch: an untrusted thread is never handed
 #     to an agent. ops-merge PRs get one comment per head sha instead.
-#     untrusted items get the ntfy only.
+#     untrusted items get the ntfy only. A trial salvage whose fix run never
+#     started in the DB (trial_fix_lost) clears salvaged and salvaged_at so
+#     the PR is tried again without waiting 24h.
 
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
@@ -227,6 +229,13 @@ deadline_escalate() {
     fi
 
     [ "$age" -ge "$DEADLINE_SALVAGE_SECONDS" ] || continue
+    if [ "$salvaged_at" -gt 0 ] && [ -n "$branch" ] && trial_fix_lost "$project" "$branch" "$salvaged_at"; then
+      log "deadline: $kind $project #$num — trial fix run never started, refunding its salvage"
+      if _deadline_set "$f" salvaged "" && _deadline_set "$f" salvaged_at 0; then
+        salvaged=""
+        salvaged_at=0
+      fi
+    fi
     [ "$salvaged" = "$sha" ] && continue
     case "$kind" in
       untrusted) continue ;;
@@ -248,14 +257,6 @@ deadline_escalate() {
     if _deadline_protected "$project"; then
       continue
     fi
-    # The model on trial fixes its own PR, and Claude reviews it (lib/trials.sh).
-    rc=0; trial_fix_run "$project" "$branch" "$num" "unmerged for a day: $reason" || rc=$?
-    case "$rc" in
-      0) run=("${TRIAL_FIX_RUN[@]}") ;;
-      1) run=(archon-assist "$(deadline_prompt "$kind" "$project" "$num" "$reason")") ;;
-      *) log "deadline: $kind $project #$num is a trial with no fix run to launch now"
-         continue ;;
-    esac
     if [ "$launched" -ge "$DEADLINE_SALVAGE_MAX" ]; then
       log "deadline: $kind $project #$num due for salvage — $DEADLINE_SALVAGE_MAX already launched this tick"
       continue
@@ -284,6 +285,14 @@ deadline_escalate() {
       log "deadline: $kind $project #$num due for salvage — comments untrusted or unreadable, ntfy only"
       continue
     fi
+    # The model on trial fixes its own PR, and Claude reviews it (lib/trials.sh).
+    rc=0; trial_fix_run "$project" "$branch" "$num" "unmerged for a day: $reason" || rc=$?
+    case "$rc" in
+      0) run=("${TRIAL_FIX_RUN[@]}") ;;
+      1) run=(archon-assist "$(deadline_prompt "$kind" "$project" "$num" "$reason")") ;;
+      *) log "deadline: $kind $project #$num is a trial with no fix run to launch now"
+         continue ;;
+    esac
     if ! _deadline_set "$f" salvaged "$sha" || ! _deadline_set "$f" salvaged_at "$now"; then
       log "deadline: $kind $project #$num — could not record the salvage, not launching"
       continue

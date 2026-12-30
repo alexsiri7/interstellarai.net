@@ -283,6 +283,26 @@ keep() {
     grep -qx 'proj b1' "$T/fix-started"
 }
 
+@test "a trial's salvage whose fix run never started is refunded and launched again before 24h" {
+    trial_fix_run() { [ "$2" = b1 ] || return 1; TRIAL_FIX_RUN=(archon-deliver --adopt r1 "PR #$3"); }
+    trial_fix_started() { echo "$1 $2" >> "$T/fix-started"; }
+    trial_fix_lost() { [ "${LOST:-0}" = 1 ]; }
+    keep review-not-ready proj 1 s1 b1 r 24
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ -s "$ARCHON_ARGV" ] && break; sleep 0.2; done
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 1 ]
+    [ "$(field review-not-ready--proj--1 salvaged_at)" = $((T0 + 24 * H)) ]
+
+    at $((25 * H)); deadline_mark review-not-ready proj 1 s1 b1 r
+    LOST=0 deadline_escalate
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 1 ]
+
+    LOST=1 deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -ge 2 ] && break; sleep 0.2; done
+    [ "$(grep -c '^workflow run archon-deliver' "$ARCHON_ARGV")" -eq 2 ]
+    [ "$(field review-not-ready--proj--1 salvaged_at)" = $((T0 + 25 * H)) ]
+}
+
 @test "at most DEADLINE_SALVAGE_MAX salvages per tick" {
     keep failed-run proj 1 s b1 r 24
     keep failed-run proj 2 s b2 r 24

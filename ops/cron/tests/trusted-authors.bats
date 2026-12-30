@@ -1236,6 +1236,15 @@ held() { git -C "$BASE_DIR/proj" for-each-ref --format='%(worktreepath)' "refs/h
     [ -n "$(held reused)" ]
 }
 
+@test "pr-maintenance keeps a completed ship run's branch while its trial's fix launch is pending" {
+    ship_run_worktrees
+    mkdir -p "$HOME/.local/state/archon-cron/trials"
+    printf 'at=1\nbranch=archon/task-archon-ship-completed\nmodel=antigravity/m\nfix_at=%s\n' "$(date +%s)" \
+        > "$HOME/.local/state/archon-cron/trials/proj--1"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ -n "$(held completed)" ]
+}
+
 @test "pr-maintenance frees no ship run's branch when it cannot list the running or the failed runs" {
     ship_run_worktrees
     UNREADABLE_LISTING="--status running" run "$CRON_DIR/pr-maintenance-cron.sh"

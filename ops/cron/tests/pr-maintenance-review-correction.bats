@@ -383,7 +383,7 @@ trial_on() { # trial_on <pr number> — its branch was written by a model on tri
     tick
     [ "$(launches)" -eq 1 ]
     grep -q "^workflow run archon-deliver --cwd $BASE_DIR/proj --adopt t1 --input pull_request=600 --input work=Finish PR #600" "$STUB_ARCHON_ARGV"
-    grep -qx 'fixes=1' "$TRIAL_DIR/proj--30"
+    grep -q '^fix_at=[0-9]\+$' "$TRIAL_DIR/proj--30"
 }
 
 @test "a trial's PR in conflict with main is still brought up to date by archon-pr-maintenance" {

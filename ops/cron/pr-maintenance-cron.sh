@@ -828,13 +828,15 @@ sync_source_vetted_label() {
 # release_finished_run_branch <headRefName> — let a later run check out the PR
 # branch of a ship run that has completed. The engine keeps the worktree of a run
 # launched with --branch, and git refuses a branch another worktree holds. A
-# running, paused or failed run keeps its branch: it may still work or be
-# resumed there. Not when this tick cannot tell.
+# running, paused or failed run keeps its branch, and so does a trial whose fix
+# launch is still pending (pipeline-health's run snapshot can predate it): it
+# may still work, be resumed, or be adopted there. Not when this tick cannot tell.
 release_finished_run_branch() {
   local out
   case "$1" in archon/task-archon-ship-*) ;; *) return 0 ;; esac
   archon_runs_known && archon_failed_runs_known || return 0
   if archon_branch_active_run "$1" >/dev/null || archon_branch_failed_run "$1" >/dev/null; then return 0; fi
+  if trial_fix_pending "$PROJECT" "$1"; then return 0; fi
   if ! out=$(runas_release_branch "$PROJECT" "$1" 2>&1 </dev/null); then
     log "$PROJECT: could not release $1 from its finished run's worktree: ${out##*$'\n'}"
   elif [ -n "$out" ]; then

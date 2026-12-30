@@ -97,6 +97,15 @@ runas_release_branch() {
   esac
 }
 
+# runas_restore_branch <project> <branch> — put the run's worktree back on
+# <branch> at the PR's head before `archon-deliver --adopt` runs in it.
+# Trials are only launched and recorded under ARCHON_RUN_AS=archon (the shim,
+# lib/archon-shim/archon), so outside archon mode there is nothing to restore.
+runas_restore_branch() {
+  if runas_archon; then runas_wrapper branch-restore "$1" "$2"; return; fi
+  return 0
+}
+
 # runas_store_deploy_evidence <project> <sha> — keep stdin in a file only the
 # user the runs run as can read, and print its path. Each store removes the
 # files older than 14 days. In archon mode archon-as-archon's

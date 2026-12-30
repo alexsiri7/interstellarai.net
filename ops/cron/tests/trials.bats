@@ -40,6 +40,8 @@ STUB
     sqlite3 "$ARCHON_DB" "
       CREATE TABLE remote_agent_workflow_runs (id TEXT, workflow_name TEXT, status TEXT, working_path TEXT, started_at TEXT, completed_at TEXT);
       CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT, step_name TEXT, data TEXT);"
+    unset ARCHON_RUN_AS
+    source "$LIB/run-as.sh"
     source "$LIB/trials.sh"
     trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
 }
@@ -172,12 +174,42 @@ fix_row() {
 @test "a PR that still needs work after its last fix run is discarded" {
     export TRIAL_FIX_START_SECONDS=0
     run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
-    trial_fix_started proj "$BRANCH"; trial_fix_started proj "$BRANCH"
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_runs VALUES
+        ('f1', 'archon-deliver', 'completed', '/wt/$BRANCH', datetime('now', '-2 minutes'), datetime('now', '-1 minute')),
+        ('f2', 'archon-deliver', 'completed', '/wt/$BRANCH', datetime('now', '-1 minute'), datetime('now'));
+      INSERT INTO remote_agent_workflow_events VALUES
+        ('f1', 'node_started', 'rounds.implement__implement', '{}'),
+        ('f2', 'node_started', 'rounds.implement__implement', '{}'),
+        ('f2', 'node_completed', 'report', json_object('node_output', '{\"ready\":true,\"reason\":\"delivered\"}'));"
     run trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
     [ "$status" -eq 2 ]
     trial_settle proj 7
     discarded rework
     grep -q 'pr close 9 .*after 2 fix runs it still needs work: its checks fail: tests' "$CALLS"
+}
+
+@test "a refused launch uses up no fix run, leaves no discard, and trial_fix_lost sees it" {
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    trial_fix_started proj "$BRANCH"; trial_fix_started proj "$BRANCH"
+    echo 'fixes=2' >> "$TRIAL_DIR/proj--7"
+    local old_since=$(( $(date +%s) - TRIAL_FIX_START_SECONDS - 60 ))
+    printf 'fix_at=%s\n' "$old_since" >> "$TRIAL_DIR/proj--7"
+    trial_fix_lost proj "$BRANCH" "$old_since"
+    trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
+    [ "${TRIAL_FIX_RUN[0]}" = archon-deliver ]
+    run ! grep -q '^discard=' "$TRIAL_DIR/proj--7"
+    fix_row completed '{"ready":true,"reason":"delivered"}'
+    run ! trial_fix_lost proj "$BRANCH" "$old_since"
+}
+
+@test "a failing runas_restore_branch stops the launch with status 2, logs the reason, and writes no fix_at" {
+    run_row completed "$ready"
+    runas_restore_branch() { echo "worktree has uncommitted changes"; return 1; }
+    run trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"worktree has uncommitted changes"* ]]
+    run ! grep -q '^fix_at=' "$TRIAL_DIR/proj--7"
 }
 
 # last_round <reason> [<ci validation json>] — why the run's last round wanted another.
