@@ -193,6 +193,7 @@ fix_row() {
     run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
     trial_fix_started proj "$BRANCH"; trial_fix_started proj "$BRANCH"
     echo 'fixes=2' >> "$TRIAL_DIR/proj--7"
+    run ! trial_fix_lost proj "$BRANCH" "$(( $(date +%s) - 60 ))"
     local old_since=$(( $(date +%s) - TRIAL_FIX_START_SECONDS - 60 ))
     printf 'fix_at=%s\n' "$old_since" >> "$TRIAL_DIR/proj--7"
     trial_fix_lost proj "$BRANCH" "$old_since"
@@ -201,6 +202,17 @@ fix_row() {
     run ! grep -q '^discard=' "$TRIAL_DIR/proj--7"
     fix_row completed '{"ready":true,"reason":"delivered"}'
     run ! trial_fix_lost proj "$BRANCH" "$old_since"
+}
+
+@test "another branch's fix runs do not count towards this trial's limit" {
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_runs VALUES
+        ('o1', 'archon-deliver', 'completed', '/wt/archon/task-archon-ship-other', datetime('now', '-2 minutes'), datetime('now', '-1 minute')),
+        ('o2', 'archon-deliver', 'completed', '/wt/archon/task-archon-ship-other', datetime('now', '-1 minute'), datetime('now'));"
+    trial_fix_run proj "$BRANCH" 9 "its checks fail: tests"
+    [ "${TRIAL_FIX_RUN[0]}" = archon-deliver ]
+    run ! grep -q '^discard=' "$TRIAL_DIR/proj--7"
 }
 
 @test "a failing runas_restore_branch stops the launch with status 2, logs the reason, and writes no fix_at" {

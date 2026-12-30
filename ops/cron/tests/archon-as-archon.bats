@@ -808,6 +808,36 @@ restore_sandbox() {
     [ -z "$(git -C "$wt" branch --show-current)" ]
 }
 
+@test "branch-restore fast-forwards a local branch behind origin to origin's head" {
+    restore_sandbox
+    local b=archon/task-archon-ship-1
+    git clone -q "$T/origin.git" "$T/peer"
+    git -C "$T/peer" switch -q "$b"
+    echo upstream > "$T/peer/note"
+    git -C "$T/peer" add note
+    git -C "$T/peer" -c user.name=t -c user.email=t@t commit -q -m upstream
+    git -C "$T/peer" push -q origin "$b"
+
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(git -C "$wt" branch --show-current)" = "$b" ]
+    [ "$(git -C "$wt" rev-parse HEAD)" = "$(git -C "$T/origin.git" rev-parse "$b")" ]
+}
+
+@test "branch-restore refuses a local branch with commits its PR does not have" {
+    restore_sandbox
+    local repo="$T/home/repos/testproj" b=archon/task-archon-ship-1
+    git -C "$repo" worktree add -q "$T/ahead" "$b"
+    git -C "$T/ahead" -c user.name=t -c user.email=t@t commit -q --allow-empty -m unpushed
+    git -C "$repo" worktree remove "$T/ahead"
+
+    run "$W" branch-restore testproj "$b"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$b has commits its PR does not"* ]]
+    [ -z "$(git -C "$wt" branch --show-current)" ]
+}
+
 # ── worktree-trim: /tmp and archon's own TMPDIR (#133) ──────────────────────
 # make_tmp_sandbox: an idle dir, an idle file, a dir idle on the outside with a
 # fresh file inside, a fresh dir and an idle session dir, in the /tmp stand-in

@@ -64,6 +64,7 @@ TRIAL_START_SECONDS="${TRIAL_START_SECONDS:-7200}"
 # show up in the DB before it counts as never started.
 TRIAL_FIX_MAX="${TRIAL_FIX_MAX:-2}"
 TRIAL_FIX_START_SECONDS="${TRIAL_FIX_START_SECONDS:-900}"
+_TRIAL_FIX_WORKFLOW=archon-deliver
 
 _trial_log() { echo "$(date -Is) [trial] $*"; }
 _trial_file() { printf '%s/%s--%s' "$TRIAL_DIR" "$1" "$2"; }
@@ -107,10 +108,10 @@ _trial_run() {
       coalesce(strftime('%s', r.started_at), 0),
       (SELECT count(*) FROM remote_agent_workflow_runs f
        WHERE substr(f.working_path, -length('/$2')) = '/$2'
-         AND f.workflow_name = 'archon-deliver')
+         AND f.workflow_name = '$_TRIAL_FIX_WORKFLOW')
     FROM remote_agent_workflow_runs r
     WHERE substr(r.working_path, -length('/$2')) = '/$2'
-      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', 'archon-deliver')
+      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')
     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1;" 2>/dev/null || return 2
 }
 
@@ -153,7 +154,7 @@ The contract is the issue the PR refers to and the PR's description. Before edit
 Read the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines and fix every blocking finding it leaves open, or decline it with the evidence that it is not a finding. Where it asks for a decision, settle it only if the issue, its specs or the repository decide it; otherwise leave it open and say so. Fix every failing check this PR causes at its cause. Never weaken, skip or delete a test or an assertion to do either. \
 Never merge the PR or enable auto-merge. Never write to, migrate or delete production data."
   # shellcheck disable=SC2034  # read by the callers
-  TRIAL_FIX_RUN=(archon-deliver --adopt "$id" --input "pull_request=$pr" --input "work=$work"
+  TRIAL_FIX_RUN=("$_TRIAL_FIX_WORKFLOW" --adopt "$id" --input "pull_request=$pr" --input "work=$work"
     "PR #$pr on alexsiri7/$project: fix what its review or its checks left open")
 }
 
@@ -164,17 +165,14 @@ trial_fix_started() {
 }
 
 # trial_fix_lost <project> <branch> <since epoch> — 0 only when the branch is
-# an open trial's, at least TRIAL_FIX_START_SECONDS have passed since <since>,
-# the DB was read and returned a run, and that newest run started before
-# <since>. Anything unknown is 1.
+# an open trial's, no fix launch is pending (trial_fix_pending), the DB was read
+# and returned a run, and that newest run started before <since>. Anything
+# unknown is 1.
 trial_fix_lost() {
-  local now run started
-  [[ "${3:-}" =~ ^[0-9]+$ ]] || return 1
+  local run started
   trial_branch "$1" "$2" || return 1
-  now="${DEADLINE_NOW:-$(date +%s)}"
-  [ $(( now - $3 )) -ge "$TRIAL_FIX_START_SECONDS" ] || return 1
+  if trial_fix_pending "$1" "$2"; then return 1; fi
   run=$(_trial_run "$1" "$2") || return 1
-  [ -n "$run" ] || return 1
   read -r _ _ _ _ started _ <<<"$run"
   [[ "$started" =~ ^[0-9]+$ ]] && [ "$started" -gt 0 ] && [ "$started" -lt "$3" ]
 }

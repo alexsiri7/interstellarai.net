@@ -63,8 +63,8 @@
 #     re-checked right before the launch: an untrusted thread is never handed
 #     to an agent. ops-merge PRs get one comment per head sha instead.
 #     untrusted items get the ntfy only. A trial salvage whose fix run never
-#     started in the DB (trial_fix_lost) clears salvaged and salvaged_at so
-#     the PR is tried again without waiting 24h.
+#     started in the DB (trial_fix_lost) ignores the prior salvage so the PR is
+#     tried again without waiting 24h.
 
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
@@ -229,12 +229,10 @@ deadline_escalate() {
     fi
 
     [ "$age" -ge "$DEADLINE_SALVAGE_SECONDS" ] || continue
-    if [ "$salvaged_at" -gt 0 ] && [ -n "$branch" ] && trial_fix_lost "$project" "$branch" "$salvaged_at"; then
+    if [ "$salvaged_at" -gt 0 ] && trial_fix_lost "$project" "$branch" "$salvaged_at"; then
       log "deadline: $kind $project #$num — trial fix run never started, refunding its salvage"
-      if _deadline_set "$f" salvaged "" && _deadline_set "$f" salvaged_at 0; then
-        salvaged=""
-        salvaged_at=0
-      fi
+      salvaged=""
+      salvaged_at=0
     fi
     [ "$salvaged" = "$sha" ] && continue
     case "$kind" in

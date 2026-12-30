@@ -394,6 +394,15 @@ trial_on() { # trial_on <pr number> — its branch was written by a model on tri
     ! grep -q 'archon-deliver' "$STUB_ARCHON_ARGV"
 }
 
+@test "a conflicting trial PR whose fix launch is pending gets no maintenance run and no marker" {
+    trial_on 600
+    printf 'fix_at=%s\n' "$(date +%s)" >> "$TRIAL_DIR/proj--30"
+    export GH_PR_LIST="[$(pr 600 aaaaaaa1 DIRTY)]"
+    tick
+    [ "$(launches)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/pr-maintenance/proj-600.launched" ]
+}
+
 red='{"name":"tests","conclusion":"FAILURE"}'
 gate='{"name":"unsafe-change","conclusion":"FAILURE"}'
 

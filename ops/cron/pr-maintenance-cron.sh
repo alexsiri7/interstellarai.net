@@ -1546,6 +1546,10 @@ for PROJECT in "${PROJECTS[@]}"; do
       log "$PROJECT: PR #$PR ($HEAD) needs maintenance but is owned by a live archon run — leaving it to the run"
       continue
     fi
+    if trial_fix_pending "$PROJECT" "$HEAD"; then
+      log "$PROJECT: PR #$PR ($HEAD) has a trial fix launch pending — leaving it to the run"
+      continue
+    fi
     # A failed run's PR is the retry phase's: a rebase here moves the branch
     # under the run, and its resume can no longer push.
     pr_left_by_failed_run "$PR" "$HEAD" && continue
