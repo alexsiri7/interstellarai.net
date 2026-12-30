@@ -116,6 +116,9 @@ PROBED: dict[str, list[str]] = {"factory": [], "main": ["--account", "main"]}
 
 _NUMBER = re.compile(r"#(\d+)")
 
+# The accounts whose repositories are projects, lower-case.
+OWNERS = ("alexsiri7", "alex-siri-ltd")
+
 
 def log(message: str) -> None:
     print(f"[lachesis-report] {datetime.now(UTC):%Y-%m-%d %H:%M:%S} {message}", flush=True)
@@ -563,9 +566,16 @@ def _reason(node_output: str | None) -> str | None:
 
 
 def listed_repos(entries: str) -> dict[str, str]:
-    """Each project's <owner>/<repo> by lower-case name, from the rows of project_entries."""
-    rows = (line.split() for line in entries.splitlines())
-    return {name.lower(): full for name, full, _state in rows}
+    """Each project's <owner>/<repo> by lower-case name, from the rows of project_entries.
+    A row of a line that could not be read is left out unless it still names an owner's
+    repository, so it costs no other project its report."""
+    listed = {}
+    # Not splitlines(): a CRLF list leaves a carriage return inside a row.
+    for row in entries.split("\n"):
+        match row.split():
+            case [name, full, _state] if full.lower() in (f"{o}/{name.lower()}" for o in OWNERS):
+                listed[name.lower()] = full
+    return listed
 
 
 def under_listed_owner(run: dict[str, Any], listed: dict[str, str]) -> dict[str, Any]:
@@ -573,7 +583,7 @@ def under_listed_owner(run: dict[str, Any], listed: dict[str, str]) -> dict[str,
     archon's codebase keeps the owner it first recorded. `repo` stays archon's name, which
     a move does not change."""
     owner, _, name = (run["repo"] or "").partition("/")
-    if owner.lower() not in ("alexsiri7", "alex-siri-ltd") or name.lower() not in listed:
+    if owner.lower() not in OWNERS or name.lower() not in listed:
         return run
     return {**run, "listed_repo": listed[name.lower()]}
 

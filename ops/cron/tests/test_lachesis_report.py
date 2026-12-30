@@ -502,12 +502,14 @@ class ListedOwnerTest(unittest.TestCase):
         return lr.under_listed_owner(run, self.LISTED)
 
     def test_a_moved_projects_usage_and_outcome_name_the_listed_owner(self) -> None:
-        calls, _, _ = lr.plan_usage([self._run("alexsiri7/filmduel")], [], "factory", {}, "")
-        self.assertEqual(
-            [(tool, a["repo"]) for tool, a in calls],
-            [("report_usage", "Alex-Siri-ltd/filmduel"),
-             ("report_run_outcome", "Alex-Siri-ltd/filmduel")],
-        )
+        # archon's name for a repository need not be in the list's case.
+        for repo in ("alexsiri7/filmduel", "AlexSiri7/FilmDuel"):
+            calls, _, _ = lr.plan_usage([self._run(repo)], [], "factory", {}, "")
+            self.assertEqual(
+                [(tool, a["repo"]) for tool, a in calls],
+                [("report_usage", "Alex-Siri-ltd/filmduel"),
+                 ("report_run_outcome", "Alex-Siri-ltd/filmduel")],
+            )
 
     def test_a_failure_recorded_before_the_move_still_counts(self) -> None:
         run = self._run("alexsiri7/filmduel", workflow_name="archon-ship", status="completed")
