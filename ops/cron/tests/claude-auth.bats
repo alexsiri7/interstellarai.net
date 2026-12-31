@@ -304,3 +304,44 @@ main_account_on() {
     grep -q '^issue comment 7 .*`API Error: 401 for \[redacted\] with \[redacted\]`' "$GH_CALLS"
     ! grep -q 'owner@example\|ghs_' "$GH_CALLS"
 }
+
+@test "check_playwright_browsers runs once a day under archon mode and ntfys on failure" {
+    SCRIPT_FILE="$BATS_TEST_DIRNAME/../pipeline-health-cron.sh"
+    export STATE_DIR="$TEST_TMP/ph-state" LOG_DIR="$TEST_TMP/ph-logs"
+    export ARCHON_RUN_AS=archon
+    unset _ARCHON_RUN_AS_SH
+    source "$BATS_TEST_DIRNAME/../lib/run-as.sh"
+    # shellcheck disable=SC1090
+    source <(awk '/^check_playwright_browsers\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
+
+    cat > "$TEST_TMP/bin/sudo" <<EOF2
+#!/usr/bin/env bash
+echo "\$*" >> "$TEST_TMP/sudo-calls"
+echo "ok npm 1.64.1"
+if [ -e "$TEST_TMP/pw-fail" ]; then
+  echo "FAILED py 1.66.1"
+  exit 1
+fi
+EOF2
+    chmod +x "$TEST_TMP/bin/sudo"
+
+    run check_playwright_browsers
+    [ "$status" -eq 0 ]
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$LOG_DIR/playwright-browsers.log" ] && break; sleep 0.1; done
+    [ "$(cat "$TEST_TMP/sudo-calls")" = "-n -u archon /usr/local/bin/archon-as-archon playwright-browsers" ]
+    [ "$(cat "$STATE_DIR/playwright-browsers")" = "$(date +%F)" ]
+    [ ! -e "$NTFY_SENTINEL" ]
+
+    # Second tick today does nothing.
+    run check_playwright_browsers
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$TEST_TMP/sudo-calls")" -eq 1 ]
+
+    # New day + failure -> ntfy names the FAILED line and the log.
+    rm -f "$STATE_DIR/playwright-browsers"
+    touch "$TEST_TMP/pw-fail"
+    run check_playwright_browsers
+    [ "$status" -eq 0 ]
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$NTFY_SENTINEL" ] && break; sleep 0.1; done
+    grep -q "Playwright browsers sync failed | FAILED py 1.66.1; log: $LOG_DIR/playwright-browsers.log" "$NTFY_SENTINEL"
+}

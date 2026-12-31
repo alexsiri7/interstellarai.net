@@ -4009,6 +4009,29 @@ check_claude_auth() {
 }
 
 # ----------------------------------------------------------------------------
+# Check 9i: Playwright browsers. Once a day, detached in the background so a
+#   slow download never holds the tick, ask the factory wrapper to match
+#   archon's Chromium cache to the repositories' lockfiles.
+# ----------------------------------------------------------------------------
+check_playwright_browsers() {
+  runas_archon || return 0
+  local marker="$STATE_DIR/playwright-browsers" today logf="$LOG_DIR/playwright-browsers.log"
+  today=$(date +%F)
+  [ "$(cat "$marker" 2>/dev/null)" = "$today" ] && return 0
+  mkdir -p "$STATE_DIR" "$LOG_DIR"
+  echo "$today" > "$marker"
+  (
+    local rc=0 failed
+    runas_wrapper playwright-browsers >"$logf" 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      failed=$(awk '/^FAILED/{ out = (out ? out "; " : "") $0 } END{ print out }' "$logf" 2>/dev/null || true)
+      notify "Playwright browsers sync failed" "${failed:-exit $rc}; log: $logf"
+    fi
+  ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+
+# ----------------------------------------------------------------------------
 # Check 9h: Doppler token. Every script reads its secrets from Doppler through
 #   lib/secrets.sh and quietly falls back to secrets.env when the read-only
 #   service token is missing or refused; this is the one place that says so,
@@ -4428,4 +4451,5 @@ check_lachesis_pickup_stalls
 check_doppler_token
 check_progress
 check_deadlines
+check_playwright_browsers
 log "=== done ==="

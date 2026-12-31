@@ -1046,3 +1046,82 @@ claude_versions() {
     [[ "$output" == *unproven* ]]
     [ "$(readlink "$T/home/.local/bin/claude")" = "$V/2.0" ]
 }
+
+# make_pw_repo <project> <path> <content> — create a remote repo and clone it into $T/home/repos/<project>.
+make_pw_repo() {
+    local p="$1" path="$2" content="$3" r="$T/remotes/$1" c="$T/home/repos/$1"
+    rm -rf "$r" "$c"
+    mkdir -p "$r"
+    git -C "$r" init -q -b main
+    mkdir -p "$r/$(dirname "$path")"
+    printf '%s\n' "$content" > "$r/$path"
+    git -C "$r" add -A
+    git -C "$r" -c user.name=t -c user.email=t@t commit -q -m init
+    git clone -q "$r" "$c"
+}
+
+stub_pw_installers() {
+    cat > "$T/home/.local/bin/npx" <<EOF
+#!/usr/bin/env bash
+printf 'GC=%s %s\n' "\${PLAYWRIGHT_SKIP_BROWSER_GC:-}" "\$*" >> "$T/npx-calls"
+[ -e "$T/fail-npx" ] && exit 1
+exit 0
+EOF
+    cat > "$T/home/.local/bin/uvx" <<EOF
+#!/usr/bin/env bash
+printf 'GC=%s %s\n' "\${PLAYWRIGHT_SKIP_BROWSER_GC:-}" "\$*" >> "$T/uvx-calls"
+[ -e "$T/fail-uvx" ] && exit 1
+exit 0
+EOF
+    chmod +x "$T/home/.local/bin/npx" "$T/home/.local/bin/uvx"
+}
+
+@test "playwright-browsers: refuses arguments" {
+    run "$W" playwright-browsers extra
+    [ "$status" -eq 64 ]
+}
+
+@test "playwright-browsers: reads npm, pnpm and uv lockfiles, deduplicates, ignores bun.lock and malformed versions" {
+    printf 'reli\nfilmduel\ngut\nuncloned\n' > "$T/projects"
+    make_pw_repo reli package-lock.json '{"packages":{"node_modules/playwright-core":{"version":"1.65.1"},"node_modules/bad":{"version":"1.0.0 --bad"}}}'
+    # Include a bad playwright-core version in package-lock.json and a bun.lock that must be ignored.
+    printf 'name = "playwright"\nversion = "1.66.1"\n' > "$T/remotes/reli/bun.lock"
+    mkdir -p "$T/remotes/reli/sub"
+    printf '{"packages":{"node_modules/playwright-core":{"version":"1.65.1 --evil"}}}\n' > "$T/remotes/reli/sub/package-lock.json"
+    git -C "$T/remotes/reli" add -A && git -C "$T/remotes/reli" -c user.name=t -c user.email=t@t commit -q -m more
+
+    make_pw_repo filmduel pnpm-lock.yaml $'packages:\n  playwright-core@1.64.0:\n    resolution: {}\n  playwright-core@1.65.1(foo):\n    resolution: {}'
+    make_pw_repo gut web/acceptance/uv.lock $'[[package]]\nname = "playwright"\nversion = "1.66.1"\n\n[[package]]\nname = "playwright"\nversion = "1.2.3;id"'
+    stub_pw_installers
+
+    ARCHON_AS_DRY_EXEC=0 run "$W" playwright-browsers
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok npm 1.64.0"* ]]
+    [[ "$output" == *"ok npm 1.65.1"* ]]
+    [[ "$output" == *"ok py 1.66.1"* ]]
+    [ ! -d "$T/home/repos/uncloned" ]
+    [ "$(wc -l < "$T/npx-calls")" -eq 2 ]
+    grep -qx 'GC=1 -y playwright@1.64.0 install chromium' "$T/npx-calls"
+    grep -qx 'GC=1 -y playwright@1.65.1 install chromium' "$T/npx-calls"
+    [ "$(wc -l < "$T/uvx-calls")" -eq 1 ]
+    grep -qx 'GC=1 playwright@1.66.1 install chromium' "$T/uvx-calls"
+}
+
+@test "playwright-browsers: one failure still installs the rest and exits 1; no pins exits 1" {
+    printf 'reli\nfilmduel\n' > "$T/projects"
+    make_pw_repo reli package-lock.json '{"packages":{"node_modules/playwright-core":{"version":"1.65.1"}}}'
+    make_pw_repo filmduel web/acceptance/uv.lock $'[[package]]\nname = "playwright"\nversion = "1.66.1"'
+    stub_pw_installers
+
+    touch "$T/fail-npx"
+    ARCHON_AS_DRY_EXEC=0 run "$W" playwright-browsers
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED npm 1.65.1"* ]]
+    [[ "$output" == *"ok py 1.66.1"* ]]
+
+    make_pw_repo reli README.md "no lockfiles"
+    rm -rf "$T/home/repos/filmduel"
+    ARCHON_AS_DRY_EXEC=0 run "$W" playwright-browsers
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: no Playwright pins found"* ]]
+}

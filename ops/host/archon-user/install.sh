@@ -40,7 +40,9 @@
 #      ~/.claude/settings.json, ~/.cargo/config.toml (build-dir), the
 #      pgrep/pidwait shims in ~/.local/bin (no-self-match), tmp, repos
 #   6. toolchains copied into archon's home (bun, claude, gh, shellcheck, uv,
-#      JDK, Android SDK, Playwright browsers, rustup/cargo, Flutter SDK)
+#      JDK, Android SDK, rustup/cargo, Flutter SDK), plus playwright-cli
+#      installed and checked as archon (Playwright browsers are no longer copied
+#      from the owner; archon-as-archon playwright-browsers matches repo pins)
 #   7. /etc/archon-user/projects, /usr/local/lib/archon-user/bin/archon,
 #      /usr/local/bin/archon-as-archon and its /usr/local/lib/archon-user/fuel_probe.py,
 #      /usr/local/lib/archon-user/{github-origin,workflow-run-flags}.sh,
@@ -111,6 +113,7 @@ OPS_ENTRYPOINTS=(archon-user-install archon-host-install archon-ops-promote)
 BASE_ALLOW=(archon archon-home lost+found .tmp-root)
 DOCKER_BIN=/usr/bin/docker
 APT_DOCKER_ACL=/etc/apt/apt.conf.d/80-archon-user-docker-acl
+PLAYWRIGHT_CLI_VERSION=0.1.27
 
 OWNER_HOME=$(getent passwd "$OWNER" | cut -d: -f6); OWNER_HOME=${OWNER_HOME:-/home/$OWNER}
 OWNER_UID=$(id -u "$OWNER" 2>/dev/null || echo 1000)
@@ -948,6 +951,38 @@ link_claude() {
     elif as_archon ln -sfn "$want" "$link"; then done_ "claude: $1"
     else fail toolchain "could not point $link at $want"; fi
 }
+# install_playwright_cli <version> — install @playwright/cli as $ARCHON_USER
+# into $AH/.local/opt/playwright-cli, check that it opens and closes a blank
+# page, and expose $AH/.local/bin/playwright-cli only while that check passes.
+# Keeps an existing link to the same target so its mtime tracks availability.
+install_playwright_cli() {
+    local ver="$1" dir="$AH/.local/opt/playwright-cli" link="$AH/.local/bin/playwright-cli"
+    local cli_path=/usr/bin:/bin
+    if [ "$DRY" -eq 1 ]; then
+        printf '    DRY-RUN: would install @playwright/cli@%s into %s and link %s (as %s)\n' "$ver" "$dir" "$link" "$ARCHON_USER"
+        return 0
+    fi
+    [ -n "${SANDBOX:-}" ] && [ "$(command id -u)" -ne 0 ] && cli_path="$PATH"
+    # shellcheck disable=SC2016  # expanded by the inner sh, as archon
+    if runuser -u "$ARCHON_USER" -- env -i HOME="$AH" TMPDIR="$AH/tmp" PATH="$cli_path" sh -c '
+        set -e
+        bin="$1/node_modules/.bin/playwright-cli"
+        if [ "$("$bin" --version 2>/dev/null)" != "$3" ]; then
+            mkdir -p "$1"
+            timeout 600 npm install --prefix "$1" --save-exact --ignore-scripts --no-audit --no-fund "@playwright/cli@$3" >&2
+        fi
+        mkdir -p "$TMPDIR" "$(dirname "$2")"
+        cd "$TMPDIR"
+        timeout 60 "$bin" -s=install-check open about:blank >/dev/null
+        timeout 30 "$bin" -s=install-check close >/dev/null
+        [ "$(readlink "$2" 2>/dev/null)" = "$bin" ] || ln -sfn "$bin" "$2"
+    ' sh "$dir" "$link" "$ver"; then
+        done_ "playwright-cli: $ver"
+    else
+        as_archon rm -f "$link"
+        fail toolchain "playwright-cli $ver install or browser check failed"
+    fi
+}
 copy_bin "$OWNER_HOME/.bun/bin/bun" "$AH/.bun/bin/bun"
 as_archon ln -sfn bun "$AH/.bun/bin/bunx"
 # archon's own `archon` on its PATH (the one its agents may call) -> the engine checkout
@@ -961,6 +996,7 @@ if [ -n "$cl" ] && [ -f "$cl" ]; then
 else
     fail toolchain "claude binary not found at $OWNER_HOME/.local/bin/claude"
 fi
+install_playwright_cli "$PLAYWRIGHT_CLI_VERSION"
 copy_bin "$OWNER_HOME/.local/bin/gh" "$AH/.local/bin/gh"
 copy_bin "$OWNER_HOME/.local/bin/shellcheck" "$AH/.local/bin/shellcheck"
 copy_bin /snap/astral-uv/current/bin/uv "$AH/.local/bin/uv"
@@ -969,7 +1005,6 @@ sync_tree "$OWNER_HOME/.sdkman/candidates/java/current" "$AH/.local/opt/jdk"
 sync_tree "$OWNER_HOME/.rustup" "$AH/.rustup" --exclude 'tmp/' --exclude 'downloads/'
 sync_tree "$OWNER_HOME/.cargo/bin" "$AH/.cargo/bin"
 sync_tree "$OWNER_HOME/snap/flutter/common/flutter" "$AH/.local/opt/flutter"
-sync_tree "$OWNER_HOME/.cache/ms-playwright" "$AH/.cache/ms-playwright"
 sync_tree "$OWNER_HOME/Android/Sdk" "$AH/Android/Sdk"
 [ -d "$AH/.local/opt/flutter" ] && as_archon git config --global --add safe.directory "$AH/.local/opt/flutter" 2>/dev/null
 true

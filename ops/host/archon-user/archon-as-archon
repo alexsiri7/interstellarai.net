@@ -69,6 +69,9 @@
 #                                    one opus request; the previous version is put
 #                                    back when that fails and the previous still works
 #   ensure-clones                    clone every factory repo that is missing
+#   playwright-browsers              fetch each cloned factory repo, read the
+#                                    Playwright versions pinned in its lockfiles
+#                                    and install Chromium for each
 #   selftest [abs-path...]           prove what archon can and cannot read; the
 #                                    paths (verify.sh passes every top-level entry
 #                                    of the mounts, which archon cannot list) are
@@ -927,6 +930,56 @@ verb_ensure_clones() {
     return "$rc"
 }
 
+verb_playwright_browsers() {
+    [ "$#" -eq 0 ] || refuse "playwright-browsers takes no arguments"
+    local p clone f pins kind ver rc=0 found=0 ok
+    pins=$(
+        for p in "${PROJECTS[@]}"; do
+            clone="$REPOS_DIR/$p"
+            [ -d "$clone/.git" ] || continue
+            if ! sub_in "$clone" git fetch -q origin </dev/null; then
+                echo "playwright-browsers: warning: git fetch failed for $p; using last fetched state" >&2
+            fi
+            while IFS= read -r f; do
+                [ -n "$f" ] || continue
+                case "$f" in
+                    package-lock.json|*/package-lock.json)
+                        sub_in "$clone" git show "origin/HEAD:$f" </dev/null 2>/dev/null \
+                            | jq -r '.packages // {} | to_entries[] | select(.key | test("(^|/)node_modules/playwright-core$")) | "npm " + (.value.version // empty)' 2>/dev/null || true ;;
+                    pnpm-lock.yaml|*/pnpm-lock.yaml)
+                        sub_in "$clone" git show "origin/HEAD:$f" </dev/null 2>/dev/null \
+                            | grep -oE 'playwright-core@[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' | sed 's/.*@/npm /' || true ;;
+                    uv.lock|*/uv.lock)
+                        sub_in "$clone" git show "origin/HEAD:$f" </dev/null 2>/dev/null \
+                            | awk '$0 == "name = \"playwright\"" { if (getline > 0 && $0 ~ /^version = /) { gsub(/^version = "|"/, ""); print "py " $0 } }' || true ;;
+                esac
+            done < <(sub_in "$clone" git ls-tree -r --name-only origin/HEAD </dev/null 2>/dev/null \
+                | grep -E '(^|/)(package-lock\.json|pnpm-lock\.yaml|uv\.lock)$' || true)
+        done | sort -u
+    )
+    while IFS=' ' read -r kind ver; do
+        [ -n "$kind" ] || continue
+        [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]] || continue
+        found=1
+        ok=0
+        case "$kind" in
+            npm) sub_in "$ARCHON_HOME_DIR" env PLAYWRIGHT_SKIP_BROWSER_GC=1 timeout 3600 npx -y "playwright@$ver" install chromium </dev/null && ok=1 || ok=0 ;;
+            py)  sub_in "$ARCHON_HOME_DIR" env PLAYWRIGHT_SKIP_BROWSER_GC=1 timeout 3600 uvx "playwright@$ver" install chromium </dev/null && ok=1 || ok=0 ;;
+        esac
+        if [ "$ok" -eq 1 ]; then
+            echo "ok $kind $ver"
+        else
+            echo "FAILED $kind $ver"
+            rc=1
+        fi
+    done <<<"$pins"
+    if [ "$found" -eq 0 ]; then
+        echo "FAILED: no Playwright pins found"
+        return 1
+    fi
+    return "$rc"
+}
+
 # selftest — what this user can reach. PASS/FAIL/WARN lines, exit 1 on any FAIL.
 verb_selftest() {
     [ "$#" -le 2000 ] || refuse "selftest: too many paths"
@@ -1097,6 +1150,7 @@ case "$verb" in
                           run_in "$ARCHON_HOME_DIR" bun upgrade ;;
     claude-update)        verb_claude_update "$@" ;;
     ensure-clones)        verb_ensure_clones "$@" ;;
+    playwright-browsers)  verb_playwright_browsers "$@" ;;
     selftest)             verb_selftest "$@" ;;
     "")                   refuse "no verb (see the header of $0)" ;;
     *)                    refuse "verb '$verb'" ;;

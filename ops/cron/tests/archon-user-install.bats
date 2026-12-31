@@ -569,9 +569,9 @@ STUB
 owner_home_fns() {
     PATH="$T/bin:$PATH" bash -c '
         DRY=${STUB_DRY:-0} OWNER=${STUB_OWNER:-owner-stub} OWNER_UID=999999 ARCHON_USER=archon-stub FAILED=()
-        OWNER_HOME=$T/owner AH=$T/ah
+        OWNER_HOME=$T/owner AH=$T/ah SANDBOX=$T
         id() { if [ "$*" = -u ]; then echo "${STUB_UID:-0}"; else command id "$@"; fi; }
-        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^archon_config() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p" "$1")"
+        eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^as_archon()/p; /^as_owner()/p; /^write_file() {/,/^}/p; /^archon_config() {/,/^}/p; /^copy_owner_workflows() {/,/^}/p; /^copy_bin() {/,/^}/p; /^sync_tree() {/,/^}/p; /^install_playwright_cli() {/,/^}/p" "$1")"
         shift; "$@"
         echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$@"
 }
@@ -675,4 +675,58 @@ owner_home_fns() {
     run owner_home_fns archon_config
     [[ "$output" != *"root only"* ]]
     [[ "$output" == *"claudeBinaryPath: $T/ah/.local/bin/claude"* ]]
+}
+
+stub_npm_playwright() {
+    cat > "$T/bin/npm" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/npm-calls"
+[ -e "$T/npm-fail" ] && exit 1
+prefix=""
+for ((i = 1; i <= \$#; i++)); do
+    if [ "\${!i}" = --prefix ]; then j=\$((i + 1)); prefix="\${!j}"; break; fi
+done
+mkdir -p "\$prefix/node_modules/.bin"
+cat > "\$prefix/node_modules/.bin/playwright-cli" <<'PW'
+#!/usr/bin/env bash
+if [ "\${1:-}" = --version ]; then echo "0.1.27"; exit 0; fi
+printf '%s\n' "\$*" >> "$T/pw-calls"
+if [[ " \$* " == *" open "* ]] && [ -e "$T/pw-open-fail" ]; then exit 1; fi
+exit 0
+PW
+chmod +x "\$prefix/node_modules/.bin/playwright-cli"
+STUB
+    chmod +x "$T/bin/npm"
+}
+
+@test "step 6: install_playwright_cli links only after a successful open, preserves mtime on repeat, and removes link on failure" {
+    owner_home_stubs
+    stub_npm_playwright
+    mkdir -p "$T/ah/.local/bin" "$T/ah/tmp"
+
+    STUB_DRY=1 run owner_home_fns install_playwright_cli 0.1.27
+    [[ "$output" == *"DRY-RUN: would install @playwright/cli@0.1.27"* ]]
+    [ ! -e "$T/ah/.local/bin/playwright-cli" ]
+
+    run owner_home_fns install_playwright_cli 0.1.27
+    [[ "$output" == *"FAILED=" ]]
+    [ "$(readlink "$T/ah/.local/bin/playwright-cli")" = "$T/ah/.local/opt/playwright-cli/node_modules/.bin/playwright-cli" ]
+    grep -q -- '-s=install-check open about:blank' "$T/pw-calls"
+    grep -q -- '-s=install-check close' "$T/pw-calls"
+    [ "$(wc -l < "$T/npm-calls")" -eq 1 ]
+
+    touch -h -d '2026-01-01 00:00:00 UTC' "$T/ah/.local/bin/playwright-cli"
+    mtime=$(stat -c %Y "$T/ah/.local/bin/playwright-cli")
+    run owner_home_fns install_playwright_cli 0.1.27
+    [[ "$output" == *"FAILED=" ]]
+    [ "$(stat -c %Y "$T/ah/.local/bin/playwright-cli")" = "$mtime" ]
+    [ "$(wc -l < "$T/npm-calls")" -eq 1 ]
+
+    touch "$T/pw-open-fail"
+    run owner_home_fns install_playwright_cli 0.1.27
+    [[ "$output" == *"FAILED=toolchain"* ]]
+    [ ! -e "$T/ah/.local/bin/playwright-cli" ]
+    [ ! -L "$T/ah/.local/bin/playwright-cli" ]
+
+    ! grep -q 'ms-playwright' "$D/install.sh"
 }
