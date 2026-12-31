@@ -34,7 +34,9 @@
 #                 first_seen is the report's updated_at epoch, so a
 #                 maintenance rebase or a skip while a run holds the branch
 #                 does not reset the clock. The reason carries the review's
-#                 "action: <value>".
+#                 "action: <value>", and ends with $DEADLINE_BROWSER_ONLY
+#                 (", only the browser check is open") when only the browser
+#                 check is open.
 #
 # One file per item in DEADLINE_STATE_DIR, "<kind>--<project>--<number>", of
 # key=value lines: first_seen, last_seen (epochs), sha, branch, reason,
@@ -64,7 +66,10 @@
 #     to an agent. ops-merge PRs get one comment per head sha instead.
 #     untrusted items get the ntfy only. A trial salvage whose fix run never
 #     started in the DB (trial_fix_lost) ignores the prior salvage so the PR is
-#     tried again without waiting 24h.
+#     tried again without waiting 24h. A review-not-ready item whose reason
+#     ends with $DEADLINE_BROWSER_ONLY has its 24h salvage withheld while
+#     DEADLINE_BROWSER_CLI is absent, and gets one refund if its prior salvage
+#     predates the link's mtime.
 
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
@@ -77,6 +82,8 @@ DEADLINE_FRESH_SECONDS="${DEADLINE_FRESH_SECONDS:-3600}"
 DEADLINE_GONE_SECONDS="${DEADLINE_GONE_SECONDS:-21600}"
 DEADLINE_SALVAGE_MAX="${DEADLINE_SALVAGE_MAX:-2}"
 DEADLINE_OWNER="${DEADLINE_OWNER:-alexsiri7}"
+DEADLINE_BROWSER_CLI="${DEADLINE_BROWSER_CLI:-/mnt/ext-fast/archon-home/.local/bin/playwright-cli}"
+DEADLINE_BROWSER_ONLY=", only the browser check is open"
 # Per-repo stall markers, read by ops/bin/pipeline-status.
 STALL_STATE_DIR="${STALL_STATE_DIR:-$HOME/.archon/state/stalled}"
 STALL_WINDOW_SECONDS="${STALL_WINDOW_SECONDS:-86400}"
@@ -163,7 +170,7 @@ deadline_prompt() {
   if [ "$kind" = review-not-ready ]; then
     printf '%s' "PR #$num on $DEADLINE_OWNER/$project is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
 Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every finding that report leaves open. \
-A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser: open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser (playwright-cli; see its --help — a report saying the host has none may predate it): open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
 Either way, then remove the archon:in-progress label from that issue, so issue pickup can start other work on this repo. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
     return 0
@@ -191,7 +198,7 @@ _deadline_launch() {
 # after archon_runs_snapshot.
 deadline_escalate() {
   [ -d "$DEADLINE_STATE_DIR" ] || return 0
-  local now f kind project num first last sha branch reason notified salvaged salvaged_at age
+  local now f kind project num first last sha branch reason notified salvaged salvaged_at age cli_mtime
   local -a batch=() batch_files=()
   local launched=0 gate="" ckind rc logf run   # gate: "" unchecked, ok, or why launches are held
   now=$(deadline_now)
@@ -233,6 +240,18 @@ deadline_escalate() {
       log "deadline: $kind $project #$num — trial fix run never started, refunding its salvage"
       salvaged=""
       salvaged_at=0
+    fi
+    if [ "$kind" = review-not-ready ] && [[ "$reason" == *"$DEADLINE_BROWSER_ONLY" ]]; then
+      if [ ! -e "$DEADLINE_BROWSER_CLI" ]; then
+        log "deadline: $kind $project #$num — retry withheld: this host has no browser tool"
+        continue
+      fi
+      cli_mtime=$(stat -c %Y "$DEADLINE_BROWSER_CLI" 2>/dev/null || echo 0)
+      if [ "$salvaged_at" -gt 0 ] && [[ "$cli_mtime" =~ ^[0-9]+$ ]] && [ "$salvaged_at" -lt "$cli_mtime" ]; then
+        log "deadline: $kind $project #$num — browser tool installed after prior retry, refunding its salvage"
+        salvaged=""
+        salvaged_at=0
+      fi
     fi
     [ "$salvaged" = "$sha" ] && continue
     case "$kind" in

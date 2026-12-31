@@ -111,7 +111,7 @@ reason() { field "$1" "$2" reason; }
 # launches in $STUB_ARCHON_ARGV.
 escalate() {
     DEADLINE_NOW=$((T0 + $1)) DEADLINE_STATE_DIR="$D" LOG_DIR="$T/logs" \
-    CRON_DIR="$CRON_DIR" T="$T" bash -c '
+    DEADLINE_BROWSER_CLI="$T/no-such-browser-cli" CRON_DIR="$CRON_DIR" T="$T" bash -c '
         mkdir -p "$LOG_DIR"
         log() { echo "$*" >> "$T/escalate.log"; }
         notify_checked() { printf "%s|%s\n" "$1" "$2" >> "$T/notified"; }
@@ -378,4 +378,23 @@ at_head() { jq -c --arg s "$1" '.body |= sub("`x`"; "`" + $s + "`")'; } # a repo
     printf 'archon-ship-block\tpaused\t/o\tm\trun-2\twait\t0\t0\t/w/proj/archon/task-b\t\t\n' >> "$ARCHON_RUNS_SNAPSHOT"
     run bash -c 'source "$0"; archon_branch_active_run archon/task-a; archon_branch_active_run archon/task-b; archon_branch_active_run archon/task-c || echo none' "$CRON_DIR/lib/archon-active-runs.sh"
     [ "$output" = $'run-1\nrun-2\nnone' ]
+}
+
+@test "a browser-only not-ready report adds the browser-only suffix, unless a blocker or failed lens is also open" {
+    browser_report() {
+        jq -nc --arg row "$1" --arg blk "$2" --arg act "${3:-ask}" \
+          '{user: {login: "alexsiri7", type: "User"}, created_at: "2026-10-26T00:00:00Z", updated_at: "2026-10-26T00:00:00Z",
+            html_url: "https://github.com/alexsiri7/proj/pull/1#issuecomment-1",
+            body: ("<!-- archon-review-report -->\nReviewed commit: `x`\nVerdict: not ready\n**Not ready. Action: `" + $act + "`.**\n\n| Lens | Outcome |\n|---|---|\n| ux | not exercised |\n" + $row + "\n\n### Blocking\n\n" + $blk + "\n")}'
+    }
+    export GH_PR_LIST="[$(draft 71 archon/task-a), $(draft 72 archon/task-b), $(draft 73 archon/task-c), $(draft 74 archon/task-d)]"
+    comments 71 "$(browser_report "| security | passed |" "None. No browser tool (neither playwright-cli nor agent-browser) on this host.")"
+    comments 72 "$(browser_report "| security | passed |" "- **S1**: missing auth check (no browser tool)")"
+    comments 73 "$(browser_report "| security | failed |" "None. No browser tool on this host.")"
+    comments 74 "$(browser_report "| tests | unreadable |" "None. No browser tool on this host." "correct")"
+    tick 0
+    [ "$(reason review-not-ready 71)" = "draft left not ready by its review (action: ask), only the browser check is open" ]
+    [ "$(reason review-not-ready 72)" = "draft left not ready by its review (action: ask)" ]
+    [ "$(reason review-not-ready 73)" = "draft left not ready by its review (action: ask)" ]
+    [ "$(reason review-not-ready 74)" = "draft left not ready by its review (action: correct)" ]
 }

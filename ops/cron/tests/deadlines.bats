@@ -18,6 +18,7 @@ setup() {
     mkdir -p "$T/bin" "$T/base/proj/.git" "$T/base/other/.git" "$T/base/interstellarai.net/.git" "$T/logs"
     export DEADLINE_STATE_DIR="$T/deadlines" STALL_STATE_DIR="$T/stalled"
     export BASE_DIR="$T/base" LOG_DIR="$T/logs"
+    export DEADLINE_BROWSER_CLI="$T/no-such-browser-cli"
     unset _ARCHON_DEADLINES_SH DEADLINE_NOW ARCHON_RUNAS_PROTECTED_REPOS DEADLINE_SALVAGE_MAX
     : > "$T/log"; : > "$T/notified"; : > "$T/gh-calls"
     export ARCHON_ARGV="$T/archon-argv"; : > "$ARCHON_ARGV"
@@ -497,4 +498,48 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
 
 @test "pipeline-status shows review-not-ready PRs" {
     grep -q 'not_ready=$(deadline_kind_note "$REPO" review-not-ready)' "$CRON_DIR/../bin/pipeline-status"
+}
+
+@test "review-not-ready browser-only: withheld without browser CLI, launched once present, refunded once if prior retry predates it" {
+    local rnr_browser="draft left not ready by its review (action: ask)$DEADLINE_BROWSER_ONLY"
+    # 1. With no browser CLI: 12h ntfy fires, 24h salvage is withheld; a draft
+    # with other open findings still gets retried.
+    keep review-not-ready proj 51 s1 archon/task-a "$rnr_browser" 24
+    keep review-not-ready proj 52 s2 archon/task-b "$RNR" 24
+    deadline_escalate
+    sleep 0.1
+    [ "$(grep -c '^Factory: ' "$T/notified")" -eq 1 ]
+    grep -q 'proj review-not-ready #51' "$T/notified"
+    [ "$(salvages)" -eq 1 ]
+    grep -q 'PR #52 ' "$ARCHON_ARGV"
+    ! grep -q 'PR #51 ' "$ARCHON_ARGV"
+    grep -q 'review-not-ready proj #51 — retry withheld: this host has no browser tool' "$T/log"
+    [ -z "$(field review-not-ready--proj--51 salvaged)" ]
+
+    # 2. Browser CLI appears: #51 launches on the next tick, with the CLI hint in its prompt.
+    touch -d "@$((T0 + 25 * H))" "$DEADLINE_BROWSER_CLI"
+    at $((25 * H)); deadline_mark review-not-ready proj 51 s1 archon/task-a "$rnr_browser"
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(salvages)" -ge 2 ] && break; sleep 0.1; done
+    [ "$(salvages)" -eq 2 ]
+    grep -q 'PR #51 ' "$ARCHON_ARGV"
+    grep -q 'playwright-cli; see its --help' "$ARCHON_ARGV"
+    [ "$(field review-not-ready--proj--51 salvaged)" = s1 ]
+    [ "$(field review-not-ready--proj--51 salvaged_at)" = $((T0 + 25 * H)) ]
+
+    # 3. Same SHA later: not retried again; if a prior retry predated the CLI
+    # (simulating a pre-fix retry before DEADLINE_BROWSER_CLI existed), it is
+    # refunded once, then not refunded a second time.
+    touch -d "@$((T0 + 30 * H))" "$DEADLINE_BROWSER_CLI"
+    at $((31 * H)); deadline_mark review-not-ready proj 51 s1 archon/task-a "$rnr_browser"
+    deadline_escalate
+    for _ in 1 2 3 4 5; do [ "$(salvages)" -ge 3 ] && break; sleep 0.1; done
+    [ "$(salvages)" -eq 3 ]
+    [ "$(field review-not-ready--proj--51 salvaged_at)" = $((T0 + 31 * H)) ]
+    grep -q 'browser tool installed after prior retry, refunding its salvage' "$T/log"
+
+    at $((32 * H)); deadline_mark review-not-ready proj 51 s1 archon/task-a "$rnr_browser"
+    deadline_escalate
+    sleep 0.1
+    [ "$(salvages)" -eq 3 ]
 }

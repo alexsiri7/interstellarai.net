@@ -477,23 +477,42 @@ head_unchanged_for() {
   echo $((now - since))
 }
 
-# review_not_ready_action <number> [<headRefOid>] — print "<action> <updated_at>"
-# (action is correct, replan, ask, ...; unknown when it names none) of the PR's
+# review_not_ready_action <number> [<headRefOid>] — print "<action> <updated_at>
+# [browser-only]" (action is correct, replan, ask, ...; unknown when it names
+# none; browser-only when report_browser_only holds) of the PR's
 # latest_review_report when that report says not ready. Exit 1, printing
 # nothing, when it does not, there is none, or the comments cannot be read.
 # Given a head, also exit 1 unless the report reviewed that head: a report on an
 # earlier head is stale.
 review_not_ready_action() {
-  local report reviewed verdict updated action
+  local report reviewed verdict updated body action tag=""
   report=$(latest_review_report "$1") || return 1
   IFS=$'\t' read -r reviewed verdict _ <<<"$report"
   [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
   [ "$verdict" = not-ready ] || return 1
   updated=$(cut -f4 <<<"$report")
-  action=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '*`' \
+  body=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '\r*`') || body=""
+  action=$(printf '%s\n' "$body" \
     | grep -oiE 'action: *[a-z_]+' | head -1 \
     | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-  printf '%s %s\n' "${action:-unknown}" "$updated"
+  report_browser_only "$body" && tag=" browser-only"
+  printf '%s %s%s\n' "${action:-unknown}" "$updated" "$tag"
+}
+
+# report_browser_only <body> — true when a review report (markdown * and
+# backticks already stripped) leaves only the missing browser check open:
+# action is ask, it cites no browser tool, no lens table cell reads failed or
+# unreadable, and the first non-blank line under ### Blocking starts with None.
+report_browser_only() {
+  local body="${1//$'\r'/}"
+  grep -qiE '^action: *ask$' < <(printf '%s\n' "$body" | grep -oiE 'action: *[a-z_]+' | head -1) || return 1
+  grep -qiE 'no browser tool|neither playwright-cli nor agent-browser' <<<"$body" || return 1
+  ! grep -qiE '\| *(failed|unreadable) *\|' <<<"$body" || return 1
+  grep -qiE '^None\.?( |$)' < <(awk '
+    /^### /{ if (on) exit; on = ($0 ~ /^### Blocking *$/); next }
+    /^## /{ if (on) exit }
+    on && NF { print; exit }
+  ' <<<"$body")
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -1266,7 +1285,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       archon_branch_failed_run "$HEAD" >/dev/null && continue
       archon_branch_active_run "$HEAD" >/dev/null && continue
       INFO=$(review_not_ready_action "$PR") || continue
-      read -r ACTION REVIEW_UPDATED <<<"$INFO"
+      read -r ACTION REVIEW_UPDATED BROWSER_ONLY <<<"$INFO"
       TRUST_RC=0
       trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
       if [ "$TRUST_RC" = 1 ]; then
@@ -1275,9 +1294,11 @@ for PROJECT in "${PROJECTS[@]}"; do
       fi
       [ "$TRUST_RC" = 0 ] || continue
       [ -n "$REVIEW_UPDATED" ] && REVIEW_AT=$(date -d "$REVIEW_UPDATED" +%s 2>/dev/null) || continue
-      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION)"
+      REASON="draft left not ready by its review (action: $ACTION)"
+      [ "$BROWSER_ONLY" = browser-only ] && REASON+="$DEADLINE_BROWSER_ONLY"
+      log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION${BROWSER_ONLY:+, $BROWSER_ONLY})"
       deadline_mark review-not-ready "$PROJECT" "$PR" "$SHA" "$HEAD" \
-        "draft left not ready by its review (action: $ACTION)" "$REVIEW_AT"
+        "$REASON" "$REVIEW_AT"
     done <<< "$DRAFT_PRS"
   fi
 
