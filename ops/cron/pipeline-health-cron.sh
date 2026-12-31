@@ -34,7 +34,7 @@
 #      Cargo build dirs idle >2d, stale /tmp dirs); for /mnt/ext-fast, where
 #      the worktrees and Cargo build dirs live, only the three worktree steps;
 #      every failing step is logged
-#  4b. / at 80-84% → the light autoclean, at most once a day
+#  4b. / or $BASE_DIR (/mnt/ext-fast) at 80-84% → the light autoclean, at most once a day
 #  4c. Rust projects: keep <workspace>/.cargo/config.toml pointing each archon
 #      worktree's Cargo build-dir at $BASE_DIR/.archon/cargo-build, and link
 #      ~/.cargo/tmp-build (the build-dir /tmp/.cargo/config.toml gives builds
@@ -2545,26 +2545,38 @@ archon_tick_trim() {
   return 0
 }
 
-# At 80-84% on / the light autoclean runs once a day instead of waiting for
-# the weekly --trim; from 85% check_disk runs it as part of autoclean_root.
-# The marker is written first so a failing trim is not retried every tick. A
-# tick whose run snapshot cannot tell worktrees apart would skip the build
-# output, the bulk of what this trim is for, so it leaves the day's trim to a
-# later tick.
+# At 80-84% on / or $BASE_DIR (/mnt/ext-fast, which holds the archon user's
+# worktrees) the light autoclean runs once a day instead of waiting for the
+# weekly --trim; from 85% check_disk runs autoclean_root (/) or
+# autoclean_worktrees (/mnt/ext-fast) on every tick. The marker is written
+# first so a failing trim is not retried every tick. A tick whose run snapshot
+# cannot tell worktrees apart would skip the build output, the bulk of what
+# this trim is for, so it leaves the day's trim to a later tick.
 check_daily_trim() {
-  local used marker="$STATE_DIR/daily-trim" today
-  used=$(disk_used_pct /)
-  { [ -n "$used" ] && [ "$used" -ge 80 ] && [ "$used" -lt 85 ]; } || return 0
+  local ext="${BASE_DIR:-/mnt/ext-fast}"
+  local mounts=(/)
+  [ "$ext" != "/" ] && mounts+=("$ext")
+  local m u mount="" used=""
+  for m in "${mounts[@]}"; do
+    u=$(disk_used_pct "$m")
+    if [ -n "$u" ] && [ "$u" -ge 80 ] && [ "$u" -lt 85 ]; then
+      mount="$m"
+      used="$u"
+      break
+    fi
+  done
+  [ -n "$mount" ] || return 0
+  local marker="$STATE_DIR/daily-trim" today
   today=$(date +%F)
   [ "$(cat "$marker" 2>/dev/null)" = "$today" ] && return 0
   if ! archon_worktrees_known; then
-    log "disk / at ${used}% (>=80%) — daily light trim deferred: archon runs' worktrees unknown this tick"
+    log "disk $mount at ${used}% (>=80%) — daily light trim deferred: archon runs' worktrees unknown this tick"
     return 0
   fi
   echo "$today" > "$marker"
-  log "disk / at ${used}% (>=80%) — daily light trim"
+  log "disk $mount at ${used}% (>=80%) — daily light trim"
   autoclean_light
-  log "disk / ${used}% → $(disk_used_pct /)% after daily trim"
+  log "disk $mount ${used}% → $(disk_used_pct "$mount")% after daily trim"
 }
 
 # Point Cargo's intermediate build output (deps, incremental, build scripts:
