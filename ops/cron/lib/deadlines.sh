@@ -34,7 +34,8 @@
 #                 first_seen is the report's updated_at epoch, so a
 #                 maintenance rebase or a skip while a run holds the branch
 #                 does not reset the clock. The reason carries the review's
-#                 "action: <value>".
+#                 "action: <value>", and ends in $DEADLINE_BROWSER_ONLY when a
+#                 browser check is all the review left open.
 #   no-verdict    pr-maintenance: a factory PR in a repo with
 #                 .github/unsafe-change.yml whose head carries no unsafe-change
 #                 check at all (when not an ongoing startup_failure outage —
@@ -75,6 +76,11 @@
 #     items park without an ntfy or salvage. A trial salvage whose fix run never
 #     started in the DB (trial_fix_lost) ignores the prior salvage so the PR is
 #     tried again without waiting 24h.
+#     A review-not-ready draft with only the browser check open (#618) is not
+#     salvaged while this host has no $DEADLINE_BROWSER_CLI: it would reach the
+#     same verdict. Once the tool is there, a salvage from before it arrived no
+#     longer counts for the head, so the draft gets one more; the 24h between
+#     two salvages still holds.
 
 [ -n "${_ARCHON_DEADLINES_SH:-}" ] && return 0
 _ARCHON_DEADLINES_SH=1
@@ -94,6 +100,11 @@ DEADLINE_SALVAGE_MAX="${DEADLINE_SALVAGE_MAX:-2}"
 _deadline_repo() {
   if [ -n "${DEADLINE_OWNER:-}" ]; then printf '%s\n' "$DEADLINE_OWNER/$1"; else project_repo "$1"; fi
 }
+# The browser tool reviews drive, linked by `archon-as-archon browser-sync` once
+# it works; the link's mtime is when this host got it.
+DEADLINE_BROWSER_CLI="${DEADLINE_BROWSER_CLI:-/mnt/ext-fast/archon-home/.local/bin/playwright-cli}"
+# Ends the reason of a review-not-ready mark with nothing else open.
+DEADLINE_BROWSER_ONLY=", only the browser check is open"
 # Per-repo stall markers, read by ops/bin/pipeline-status.
 STALL_STATE_DIR="${STALL_STATE_DIR:-$HOME/.archon/state/stalled}"
 STALL_WINDOW_SECONDS="${STALL_WINDOW_SECONDS:-86400}"
@@ -180,7 +191,7 @@ deadline_prompt() {
   if [ "$kind" = review-not-ready ]; then
     printf '%s' "PR #$num on $(_deadline_repo "$project") is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
 Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every finding that report leaves open. \
-A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser: open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
+A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if playwright-cli is on PATH (see playwright-cli --help; a report saying this host has no browser tool may predate it): open the changed screens in it at phone and desktop widths, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
 Either way, then remove the archon:in-progress label from that issue, so issue pickup can start other work on this repo. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
     return 0
@@ -251,6 +262,13 @@ deadline_escalate() {
       log "deadline: $kind $project #$num — trial fix run never started, refunding its salvage"
       salvaged=""
       salvaged_at=0
+    fi
+    if [ "$kind" = review-not-ready ] && [[ "$reason" == *"$DEADLINE_BROWSER_ONLY" ]]; then
+      if [ ! -e "$DEADLINE_BROWSER_CLI" ]; then
+        log "deadline: $kind $project #$num — retry withheld: only the browser check is open and this host has no browser tool"
+        continue
+      fi
+      [ "$salvaged_at" -ge "$(stat -c %Y "$DEADLINE_BROWSER_CLI" 2>/dev/null || echo 0)" ] || salvaged=""
     fi
     [ "$salvaged" = "$sha" ] && continue
     case "$kind" in

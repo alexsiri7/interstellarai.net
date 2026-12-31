@@ -155,6 +155,29 @@ NEEDS_HUMAN() { report alexsiri7 "${1:-2026-10-26T21:11:13Z}" "Verdict: not read
     [[ "$(reason review-not-ready 52)" == *"(action: correct)"* ]]
 }
 
+# findings <action> <why> <findings text> — a not-ready report body in the shape reviews write
+findings() {
+    jq -nc --arg a "$1" --arg w "$2" --arg f "$3" \
+      '{user: {login: "alexsiri7", type: "User"}, updated_at: "2026-10-26T00:00:00Z", html_url: "u",
+        body: ("<!-- archon-review-report -->\nReviewed commit: `x`\nVerdict: not ready\n\n## 1. Verdict\n\n**Not ready. Action: `" + $a + "`.** " + $w + "\n\n## 5. Findings\n\n" + $f + "\n\n## 6. Disposition\n\nNone.\n")}'
+}
+
+@test "a draft with only the browser check open is marked so; one with anything else open is not" {
+    local none=$'### Blocking\n\nNone.\n\n### Notes\n\n- **R1** a note' tool="The ux lens had no browser tool on this host."
+    export GH_PR_LIST="[$(for n in 51 52 53 54 55; do draft $n archon/task-$n; [ $n = 55 ] || printf ,; done)]"
+    comments 51 "$(findings ask "$tool" "$none")"
+    comments 52 "$(findings ask "$tool" "No blocking findings.")"
+    comments 53 "$(findings ask "$tool" $'### Blocking\n\n- **R1** it drops the row\n\n### Notes\n\nNone.')"
+    comments 54 "$(findings ask "Someone must choose the price." "$none")"
+    comments 55 "$(findings correct "$tool" "$none")"
+    tick 0
+    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: ask), only the browser check is open" ]
+    [ "$(reason review-not-ready 52)" = "$(reason review-not-ready 51)" ]
+    [ "$(reason review-not-ready 53)" = "draft left not ready by its review (action: ask)" ]
+    [ "$(reason review-not-ready 54)" = "draft left not ready by its review (action: ask)" ]
+    [ "$(reason review-not-ready 55)" = "draft left not ready by its review (action: correct)" ]
+}
+
 # ── negatives ────────────────────────────────────────────────────────────────
 
 @test "a running run on the branch: not marked" {

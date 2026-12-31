@@ -409,7 +409,7 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     grep -q 'fix every finding that report leaves open' "$ARCHON_ARGV"
     grep -q 'only reflects a limit of the factory itself' "$ARCHON_ARGV"
     grep -q 'commit the artifacts (screenshots, logs, reports) to the branch and link them' "$ARCHON_ARGV"
-    grep -q 'if this host has a headless browser' "$ARCHON_ARGV"
+    grep -q 'if playwright-cli is on PATH' "$ARCHON_ARGV"
     grep -q 'Never resolve a finding by weakening, skipping or deleting tests or assertions' "$ARCHON_ARGV"
     grep -q 'If your own review passes and every check is green, mark the PR ready, squash-merge it' "$ARCHON_ARGV"
     grep -q 'remove the archon:in-progress label from that issue' "$ARCHON_ARGV"
@@ -499,6 +499,41 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     deadline_escalate
     [ "$(salvages)" -eq 1 ]
     ! grep -q 'interstellarai.net' "$ARCHON_ARGV"
+}
+
+# due <hours> <num> <reason>: mark the draft at that hour, its review at T0, and escalate
+due() { at $(($1 * H)); deadline_mark review-not-ready proj "$2" s1 archon/task-a "$3" "$T0"; deadline_escalate; }
+# launched <count> — the salvage runs detached; wait for its stub, then compare
+launched() { for _ in 1 2 3 4 5; do [ "$(salvages)" -ge "$1" ] && break; sleep 0.1; done; [ "$(salvages)" -eq "$1" ]; }
+BROWSER_ONLY="draft left not ready by its review (action: ask), only the browser check is open"
+
+@test "review-not-ready: with no browser tool, a browser-only draft gets the ntfy but no salvage" {
+    DEADLINE_BROWSER_CLI="$T/playwright-cli"
+    due 24 51 "$BROWSER_ONLY"
+    due 24 52 "draft left not ready by its review (action: ask)"
+    grep -q 'proj review-not-ready #51, 24h' "$T/notified"
+    launched 1
+    grep -q 'PR #52 ' "$ARCHON_ARGV"
+    [ -z "$(field review-not-ready--proj--51 salvaged)" ]
+    touch "$DEADLINE_BROWSER_CLI"
+    due 25 51 "$BROWSER_ONLY"
+    launched 2
+    grep -q 'PR #51 ' "$ARCHON_ARGV"
+}
+
+@test "review-not-ready: a browser-only draft salvaged before the tool arrived gets one more, 24h later" {
+    DEADLINE_BROWSER_CLI="$T/playwright-cli"
+    ln -s /bin/true "$DEADLINE_BROWSER_CLI"
+    touch -h -d "@$((T0 + 30 * H))" "$DEADLINE_BROWSER_CLI"
+    at $((24 * H)); deadline_mark review-not-ready proj 51 s1 archon/task-a "$BROWSER_ONLY" "$T0"
+    _deadline_set "$(item review-not-ready--proj--51)" salvaged s1
+    _deadline_set "$(item review-not-ready--proj--51)" salvaged_at "$((T0 + 24 * H))"
+    due 40 51 "$BROWSER_ONLY"
+    launched 0
+    due 48 51 "$BROWSER_ONLY"
+    launched 1
+    due 80 51 "$BROWSER_ONLY"
+    launched 1
 }
 
 @test "deadline_kind_note lists a repo's current review-not-ready PRs with action and age" {

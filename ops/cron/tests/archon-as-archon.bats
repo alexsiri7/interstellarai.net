@@ -1229,3 +1229,81 @@ STUB
     run "$W" repo-probe Alex-Siri-ltd/filmduel
     [ "$status" -eq 1 ]
 }
+
+# browser_fixture — stub npm, npx and uvx (each logs its argv to $T/installs;
+# npm leaves a playwright-cli whose `open` fails while $T/no-browser exists), and
+# give reli and filmduel clones of real remotes: npm and uv pins, and a pnpm one.
+browser_fixture() {
+    local b="$T/home/.local/bin" p
+    printf '#!/bin/sh\necho "npx $*" >> "%s/installs"\n' "$T" > "$b/npx"
+    printf '#!/bin/sh\necho "uvx $*" >> "%s/installs"\n' "$T" > "$b/uvx"
+    cat > "$b/npm" <<EOF
+#!/bin/sh
+mkdir -p node_modules/.bin
+cat > node_modules/.bin/playwright-cli <<'CLI'
+#!/bin/sh
+case "\$*" in
+    --version) echo 0.1.27 ;;
+    *" open "*) [ ! -e "$T/no-browser" ] ;;
+esac
+CLI
+chmod +x node_modules/.bin/playwright-cli
+EOF
+    chmod +x "$b/npm" "$b/npx" "$b/uvx"
+    for p in reli filmduel; do
+        rm -rf "$T/home/repos/$p"
+        git init -q -b main "$T/remote/$p"
+        lock_npm "$p" 1.60.0
+    done
+    printf 'packages:\n\n  playwright-core@1.65.1:\n    resolution: {}\n' > "$T/remote/filmduel/pnpm-lock.yaml"
+    mkdir "$T/remote/filmduel/api"
+    printf '[[package]]\nname = "playwright"\nversion = "1.66.1"\n' > "$T/remote/filmduel/api/uv.lock"
+    push_lock filmduel
+    for p in reli filmduel; do git clone -q "$T/remote/$p" "$T/home/repos/$p"; done
+}
+push_lock() { git -C "$T/remote/$1" add -A; git -C "$T/remote/$1" -c user.name=t -c user.email=t@t commit -qm lock; }
+lock_npm() {
+    printf '{"packages": {"node_modules/playwright-core": {"version": "%s"}}}' "$2" > "$T/remote/$1/package-lock.json"
+    push_lock "$1"
+}
+browser_sync() { ARCHON_AS_DRY_EXEC=0 run --separate-stderr "$W" browser-sync; }
+
+@test "browser-sync: installs each version the lockfiles pin upstream now, once" {
+    browser_fixture
+    lock_npm reli 1.64.1
+    lock_npm filmduel 1.64.1
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$(sort "$T/installs")" = "npx -y playwright@1.64.1 install chromium
+npx -y playwright@1.65.1 install chromium
+uvx playwright@1.66.1 install chromium" ]
+    run "$W" browser-sync now
+    [ "$status" -eq 64 ]
+}
+
+@test "browser-sync: playwright-cli is linked once it opens a page, and the link is then left alone" {
+    local link="$T/home/.local/bin/playwright-cli"
+    browser_fixture
+    touch "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED playwright-cli"* ]]
+    [ ! -L "$link" ]
+    grep -q 'playwright@1.66.1' "$T/installs"
+    rm "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$("$link" --version)" = 0.1.27 ]
+    touch -h -d @1000 "$link"
+    browser_sync
+    [ "$(stat -c %Y "$link")" = 1000 ]
+}
+
+@test "browser-sync: a repo that cannot be fetched is reported and fails the sync, the others still install" {
+    browser_fixture
+    mv "$T/remote/reli" "$T/remote/gone"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED fetch reli"* ]]
+    grep -q 'playwright@1.65.1' "$T/installs"
+}
