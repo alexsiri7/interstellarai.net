@@ -1230,15 +1230,18 @@ STUB
     [ "$status" -eq 1 ]
 }
 
-# browser_fixture — stub npm, npx and uvx (each logs its argv to $T/installs;
-# npm leaves a playwright-cli whose `open` fails while $T/no-browser exists), and
+# browser_fixture — stub npm, npx and uvx (npx and uvx log their argv to
+# $T/installs and fail while $T/no-install exists; npm fails while $T/no-npm
+# exists, else leaves a playwright-cli whose `open` fails while $T/no-browser
+# exists), and
 # give reli and filmduel clones of real remotes: npm and uv pins, and a pnpm one.
 browser_fixture() {
     local b="$T/home/.local/bin" p
-    printf '#!/bin/sh\necho "npx $*" >> "%s/installs"\n' "$T" > "$b/npx"
-    printf '#!/bin/sh\necho "uvx $*" >> "%s/installs"\n' "$T" > "$b/uvx"
+    printf '#!/bin/sh\necho "npx $*" >> "%s/installs"\n[ ! -e "%s/no-install" ]\n' "$T" "$T" > "$b/npx"
+    printf '#!/bin/sh\necho "uvx $*" >> "%s/installs"\n[ ! -e "%s/no-install" ]\n' "$T" "$T" > "$b/uvx"
     cat > "$b/npm" <<EOF
 #!/bin/sh
+[ ! -e "$T/no-npm" ] || exit 1
 mkdir -p node_modules/.bin
 cat > node_modules/.bin/playwright-cli <<'CLI'
 #!/bin/sh
@@ -1306,4 +1309,52 @@ uvx playwright@1.66.1 install chromium" ]
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED fetch reli"* ]]
     grep -q 'playwright@1.65.1' "$T/installs"
+}
+
+@test "browser-sync: a failed browser install is reported and fails the sync, the others are still tried" {
+    browser_fixture
+    touch "$T/no-install"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED npm 1.60.0"* ]]
+    [[ "$output" == *"FAILED py 1.66.1"* ]]
+}
+
+@test "browser-sync: an unreadable lockfile fails the sync, the other repos still install" {
+    browser_fixture
+    echo 'not json' > "$T/remote/reli/package-lock.json"
+    push_lock reli
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED pins reli"* ]]
+    grep -q 'playwright@1.65.1' "$T/installs"
+}
+
+@test "browser-sync: a pin that is not a version is never run, and fails the sync" {
+    browser_fixture
+    lock_npm reli https://example.com/x.tgz
+    browser_sync
+    [ "$status" -eq 1 ]
+    grep -q 'playwright@1.65.1' "$T/installs"
+    run ! grep -q 'example.com' "$T/installs"
+}
+
+@test "browser-sync: a later playwright-cli failure fails the sync and leaves the working link alone" {
+    local link="$T/home/.local/bin/playwright-cli"
+    browser_fixture
+    browser_sync
+    [ "$status" -eq 0 ]
+    touch -h -d @1000 "$link"
+    touch "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [ "$(stat -c %Y "$link")" = 1000 ]
+    # An upgrade that cannot be installed: the old version still opens pages.
+    rm "$T/no-browser"
+    touch "$T/no-npm"
+    sed -i 's/0\.1\.27/0.1.0/' "$T/home/.local/opt/playwright-cli/node_modules/.bin/playwright-cli"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED playwright-cli"* ]]
+    [ "$(stat -c %Y "$link")" = 1000 ]
 }
