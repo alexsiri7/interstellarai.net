@@ -44,7 +44,10 @@ quota_reset_epoch() {
     spec="${BASH_REMATCH[1]}"; tz="${BASH_REMATCH[2]}"
     spec="${spec//,/}"; spec="${spec%"${spec##*[![:space:]]}"}"
     local dated='^[A-Za-z]{3}[a-z]*[[:space:]]+[0-9]'
+    local with_year='[[:space:]][0-9]{4}([[:space:]]|$)'
     if [[ "$spec" =~ $dated ]]; then
+      # date would take today's year for a message that names none.
+      [[ "$spec" =~ $with_year ]] || spec="$spec $(TZ="$tz" date -d "@$at" +%Y)"
       when=$(TZ="$tz" date -d "$spec" +%s 2>/dev/null) || when=""
       # "Jan 2" read in late December names next year.
       [ -n "$when" ] && [ "$when" -lt "$at" ] \

@@ -568,6 +568,14 @@ three_repo_outage() {
     [ "$(quota_reset_epoch "$at" "no reset here")" = "$((at + QUOTA_PAUSE_FALLBACK))" ]
 }
 
+@test "quota: a dated reset is resolved from the error's year, not today's" {
+    local at
+    at=$(date -d '2025-12-29 10:00 UTC' +%s)
+    [ "$(quota_reset_epoch "$at" "You've hit your weekly limit · resets Dec 31, 3pm (Europe/London)")" = "$(date -d '2025-12-31 15:00 UTC' +%s)" ]
+    [ "$(quota_reset_epoch "$at" "You've hit your weekly limit · resets Jan 2, 3pm (Europe/London)")" = "$(date -d '2026-01-02 15:00 UTC' +%s)" ]
+    [ "$(quota_reset_epoch "$at" "You've hit your weekly limit · resets Jan 2, 2026, 3pm (Europe/London)")" = "$(date -d '2026-01-02 15:00 UTC' +%s)" ]
+}
+
 @test "quota: a recent rate-limit error holds launches" {
     local spec
     spec=$(TZ=Europe/London date -d '+2 hours' '+%-I%P')
