@@ -88,6 +88,29 @@ _gh_factory_exec() {
 # gh_factory_gh <args...> — gh as the factory identity, bounded in time.
 gh_factory_gh() { _gh_factory_exec gh "$@"; }
 
+# _gh_factory_gh_with_owner_token <owner> <args...> — gh with an App
+# installation token for <owner>, minted and used inside the factory user's
+# shell so the token never reaches an argv. Exits 3 when minting itself fails.
+_gh_factory_gh_with_owner_token() {
+  local owner="$1"; shift
+  # shellcheck disable=SC2016  # expanded by the factory user's shell
+  _gh_factory_exec bash -c 'mint=$1 owner=$2; shift 2; t=$("$mint" --owner "$owner") && [ -n "$t" ] || exit 3; GH_TOKEN=$t exec gh "$@"' \
+    _ "$GH_FACTORY_APP_MINT" "$owner" "$@"
+}
+
+# gh_factory_gh_for <owner-or-repo> <args...> — gh as the factory identity
+# targeting <owner-or-repo>: in App mode with a minted installation token for
+# that owner, else gh's stored account.
+gh_factory_gh_for() {
+  local owner="${1%%/*}"; shift
+  if gh_factory_app_mode; then
+    [ -n "$owner" ] || return 1
+    _gh_factory_gh_with_owner_token "$owner" "$@"
+  else
+    gh_factory_gh "$@"
+  fi
+}
+
 # gh_factory_app_mode — true when the factory acts as the GitHub App
 # (ops/host/factory-gh-app): archon mode and FACTORY_APP_ENABLED=1 in archon's
 # ~/.config/factory-gh-app/app.env, the same switch archon-as-archon reads.
@@ -109,9 +132,7 @@ gh_factory_app_mode() {
 # reaches an argv), else with gh's stored account.
 _gh_factory_rate_limit() {
   if [ -n "${GH_FACTORY_APP_SLUG:-}" ]; then
-    # shellcheck disable=SC2016  # expanded by the factory user's shell
-    _gh_factory_exec bash -c 't=$("$1" --owner "$2") || exit 3; GH_TOKEN=$t exec gh api rate_limit' \
-      _ "$GH_FACTORY_APP_MINT" "$GH_FACTORY_OWNER_LOGIN"
+    _gh_factory_gh_with_owner_token "$GH_FACTORY_OWNER_LOGIN" api rate_limit
   else
     gh_factory_gh api rate_limit
   fi

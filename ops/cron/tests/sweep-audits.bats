@@ -21,8 +21,9 @@ setup() {
     export SWEEP_MAX_AUDITS=1
     export ARCHON_CRON_SECRETS="$TEST_TMP/secrets.env"
     echo 'NTFY_TOPIC=test-topic' > "$ARCHON_CRON_SECRETS"
-    unset CLAUDE_ACCOUNTS CLAUDE_AUTH_STATE_DIR CLAUDE_CONFIG_DIR
+    unset CLAUDE_ACCOUNTS CLAUDE_AUTH_STATE_DIR CLAUDE_CONFIG_DIR GH_TOKEN
     export GH_CALLS="$TEST_TMP/gh-calls"
+    export GH_FACTORY_HOME="$TEST_TMP/archon-home"
     export ARCHON_DB="$TEST_TMP/none.db"
     export LACHESIS_CALL_CMD="$TEST_TMP/lachesis"
     unset LACHESIS_FAIL GH_FAIL GH_COMMENTS_FAIL
@@ -53,10 +54,15 @@ EOF
     cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "\$GH_CALLS"
+echo "\${GH_TOKEN:-none} \$*" >> "$TEST_TMP/gh-tokens"
 case "\$1 \$2" in
   "issue list") echo '[]' ;;
   "api user") echo "\${STUB_FACTORY_LOGIN:-factory-bot}" ;;
-  "api repos/"*) [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; } ;;&
+  "api repos/"*)
+    [ -n "\${GH_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
+    if [ -n "\${STUB_REQUIRE_TOKEN:-}" ] && [ "\${GH_TOKEN:-}" != "\$STUB_REQUIRE_TOKEN" ]; then
+      echo "HTTP 403" >&2; exit 1
+    fi ;;&
   "api repos/"*/comments*) [ -n "\${GH_COMMENTS_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
     cat "$TEST_TMP/issue-comments.json" 2>/dev/null || echo '[]' ;;
   "api repos/"*/issues*)
@@ -667,6 +673,45 @@ EOF
     grep -q '^api repos/Alex-Siri-ltd/filmduel/issues?creator=factory-bot&labels=requirements-gap&state=all&since=' "$GH_CALLS"
     grep -q '^api repos/Alex-Siri-ltd/filmduel/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
     grep -q '^api repos/Alex-Siri-ltd/filmduel/issues/55/comments?since=' "$GH_CALLS"
+    ! grep -q '^api repos/alexsiri7/' "$GH_CALLS" || false
+    [ "$(report | jq -c '[.repo, .kind, .outcome, .issues]')" = '["alexsiri7/filmduel","requirements","findings",[41,55]]' ]
+    [ "$(summary repo)" = filmduel ]
+}
+
+@test "a moved repository in App mode reads findings with an installation token for the origin's owner" {
+    as_archon
+    mkdir -p "$GH_FACTORY_HOME/.config/factory-gh-app"
+    printf 'FACTORY_APP_ID=5968592\nFACTORY_APP_SLUG=alex-siri-ltd-factory\nFACTORY_APP_ENABLED=1\n' \
+      > "$GH_FACTORY_HOME/.config/factory-gh-app/app.env"
+    export GH_FACTORY_APP_MINT="$TEST_TMP/mint"
+    cat > "$GH_FACTORY_APP_MINT" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "${TEST_TMP:-${GH_CALLS%/*}}/mint-calls"
+[ "${1:-}" = --owner ] && [ -n "${2:-}" ] || exit 1
+echo "tok-${2}"
+EOF
+    chmod +x "$GH_FACTORY_APP_MINT"
+    export STUB_REQUIRE_TOKEN="tok-Alex-Siri-ltd"
+
+    local clone="$HOME/.archon/workspaces/alexsiri7/filmduel/source"
+    rm -rf "$clone/.git"
+    git -C "$clone" init -q
+    git -C "$clone" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    offer '{"repo":"alexsiri7/filmduel","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"app/alex-siri-ltd-factory"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx -- '--owner Alex-Siri-ltd' "$TEST_TMP/mint-calls"
+    ! grep -q -- '--owner alexsiri7' "$TEST_TMP/mint-calls" || false
+    [ "$(grep -c '^tok-Alex-Siri-ltd api repos/Alex-Siri-ltd/filmduel/' "$TEST_TMP/gh-tokens")" -eq 4 ]
+    ! grep -q 'tok-Alex-Siri-ltd' "$GH_CALLS" || false
+    ! grep -q '^api user' "$GH_CALLS" || false
+    grep -q '^api repos/Alex-Siri-ltd/filmduel/issues?creator=alex-siri-ltd-factory\[bot\]&labels=requirements-gap&state=all&since=' "$GH_CALLS"
     ! grep -q '^api repos/alexsiri7/' "$GH_CALLS" || false
     [ "$(report | jq -c '[.repo, .kind, .outcome, .issues]')" = '["alexsiri7/filmduel","requirements","findings",[41,55]]' ]
     [ "$(summary repo)" = filmduel ]
