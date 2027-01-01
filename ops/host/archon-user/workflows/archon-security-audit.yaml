@@ -439,7 +439,7 @@ nodes:
          issue withholds its detail, read the report or bug file its Detail line names. If the
          list cannot be read, file the findings anyway.
       4. Link the fix PR to every finding its diff touches, so issue pickup holds those issues
-         until the PR merges or closes. Find the fix PR: read `$ARTIFACTS_DIR/.pr-number`, or
+         while the PR is open. Find the fix PR: read `$ARTIFACTS_DIR/.pr-number`, or
          if that file is missing or empty, look for an open PR on this branch:
          `gh pr list --repo "$ORIGIN_REPO" --head "$(git branch --show-current)" --state open --json number --jq '.[0].number // empty'`.
          If there is no open fix PR, skip linking.
