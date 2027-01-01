@@ -503,28 +503,48 @@ review_not_ready_action() {
 # browser tool, its Findings section (or that section's Blocking part) opens
 # by saying there are none, and nothing else shows as open: every selected lens
 # but ux completed (Review coverage), and the Verdict section names no second
-# thing to do, decision or approval, or unread evidence. The verdict is free
-# prose, so that last test knows only the wordings listed here. <body> comes
-# without markdown emphasis. Findings wording it does not know is a no, and the
-# draft gets its retry.
+# thing to do, decision or approval, or unread evidence. <body> comes without
+# markdown emphasis. Findings wording it does not know is a no, and the draft
+# gets its retry. So is a Review coverage section it cannot read: each of its
+# tables needs Lens as the first column and a State (or Engine state) column,
+# found by name. The verdict is free prose, so that test knows only the wordings
+# listed here and misses any other.
 report_browser_only() {
   [ "$1" = ask ] || return 1
   grep -qiE 'no ([a-z]+ )?browser tool|neither playwright-cli nor agent-browser|no playwright-cli or agent-browser' <<<"$2" || return 1
   awk '
+    function end_coverage() { if (coverage && !tables) other = 1 }
     /^## / {
+      end_coverage()
       h = tolower($0)
-      on = (h ~ /findings *$/); verdict = (h ~ /verdict *$/); coverage = (h ~ /review coverage *$/)
+      on = (h ~ /findings *$/); verdict = (h ~ /verdict *$/); coverage = (h ~ /review coverage/)
+      tables = intable = 0
       next
     }
     verdict && tolower($0) ~ /(two|three|four) things|(^|\. )also |also (needed|required|owed)|could not (be )?(read|fetched|obtained|verified)|approval of|.s approval|sign-?off|decide|decision|must (choose|approve)/ { other = 1 }
-    coverage && /^\|/ {
-      split(tolower($0), cell, "|")
-      if (cell[2] !~ /^ *ux *$/ && cell[3] ~ /^ *yes *$/ && (cell[4] !~ /^ *completed/ || cell[4] ~ /incomplete|fail|not /)) other = 1
+    coverage && !/^ *\|/ { intable = 0 }
+    coverage && /^ *\|/ {
+      n = split(tolower($0), cell, "|")
+      for (i = 1; i <= n; i++) gsub(/^[ \t]+|[ \t]+$/, "", cell[i])
+      if (!intable) {
+        intable = 1; tables++; state = selected = 0
+        for (i = 3; i <= n; i++) {
+          if (cell[i] ~ /^(engine )?state$/) state = i
+          if (cell[i] == "selected") selected = i
+        }
+        if (cell[2] != "lens" || !state) other = 1
+      } else if (state && cell[2] != "ux" && cell[2] !~ /^[-: ]*$/) {
+        if (!selected) {
+          if (cell[state] !~ /^(completed|not selected|skipped( \(not selected\)|, not selected| by (route|selection))?)$/) other = 1
+        } else if (cell[selected] !~ /^no([^a-z]|$)/) {
+          if (cell[selected] !~ /^yes([^a-z]|$)/ || cell[state] != "completed") other = 1
+        }
+      }
     }
     !on || !NF || seen { next }
     /^### / { if (tolower($0) ~ /^### blocking/) { line = ""; in_blocking = 1 } else seen = 1; next }
     line == "" { line = tolower($0); if (in_blocking) seen = 1 }
-    END { exit other || line !~ /^(blocking: *)?none([^a-z]|$)|^no (open )?(blocking )?findings?([^a-z]|$)/ }
+    END { end_coverage(); exit other || line !~ /^(blocking: *)?none([^a-z]|$)|^no (open )?(blocking )?findings?([^a-z]|$)/ }
   ' <<<"$2"
 }
 

@@ -200,6 +200,114 @@ findings() {
     done
 }
 
+# coverage <table or text> — a Review coverage section to end a findings text with
+coverage() { printf '\n\n## 8. Review coverage\n\n%s' "$1"; }
+
+# browser_only_drafts <findings text>... — one browser-only candidate draft per
+# argument, numbered from 51, then one tick
+browser_only_drafts() {
+    local n=51 drafts="" text
+    for text in "$@"; do
+        drafts+="${drafts:+,}$(draft $n archon/task-$n)"
+        comments $n "$(findings ask "The ux lens had no browser tool on this host." "$text")"
+        n=$((n + 1))
+    done
+    export GH_PR_LIST="[$drafts]"
+    tick 0
+}
+
+@test "a decision or approval as the only second open point is not browser-only" {
+    local point
+    local -a texts=()
+    for point in "The wording waits for approval of the owner." "It needs the owner's approval." \
+        "It needs sign-off." "The owner has to decide the price." "A decision on the price is open." \
+        "Someone must choose the price." "Someone must approve the wording."; do
+        texts+=("None."$'\n\n## 1. Verdict\n\n'"$point")
+    done
+    browser_only_drafts "${texts[@]}"
+    local n
+    for n in 51 52 53 54 55 56 57; do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask)" ]
+    done
+}
+
+@test "coverage columns are found by name in each layout reviews write" {
+    local ux="completed, app not exercised (no browser tool)"
+    browser_only_drafts \
+        "None.$(coverage "| Lens | State | Result |
+|---|---|---|
+| code | completed | ok |
+| tests | skipped (not selected) | - |
+| docs | not selected | - |
+| errors | skipped | - |
+| ux | $ux | - |")" \
+        "None.$(coverage "| Lens | Selected | Engine state | Result |
+| --- | --- | --- | --- |
+| code | yes (prior blocker) | completed | ok |
+| docs | no (route) | skipped by route | - |
+| ux | yes | $ux | - |")" \
+        "None.$(coverage "Continuation review.
+
+| Lens | Why it ran | State | Result |
+| --- | --- | --- | --- |
+| code | always | completed | ok |
+| ux | screen change | $ux | - |
+
+Not run: the full suite.
+
+| Lens | State | Result |
+| --- | --- | --- |
+| docs | completed | ok |")"
+    local n
+    for n in 51 52 53; do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask), only the browser check is open" ]
+    done
+}
+
+@test "an unfinished lens in any coverage layout, or coverage that cannot be read, is not browser-only" {
+    browser_only_drafts \
+        "None.$(coverage "| Lens | State | Result |
+|---|---|---|
+| errors | failed | none |")" \
+        "None.$(coverage "| Lens | Why it ran | State | Result |
+|---|---|---|---|
+| errors | completed | failed | none |")" \
+        "None.$(coverage "| Lens | Selected | State | Result |
+|---|---|---|---|
+| errors | yes (reran for R1) | failed | none |")" \
+        "None.$(coverage "| Lens | Selected | State | Result |
+|---|---|---|---|
+| errors | yes | completed, but incomplete | none |")" \
+        "None.$(coverage "| Lens | Selected | State | Result |
+|---|---|---|---|
+| errors | prior blocker | completed | none |")" \
+        "None.$(coverage "- errors: failed, no report")" \
+        "None.$(coverage "The errors lens failed.")" \
+        "None.$(coverage "| Lens | Result |
+|---|---|
+| errors | failed |")" \
+        "None.$(coverage "| Lens | State |
+|---|---|
+| code | completed |
+
+| Lens | Result |
+|---|---|
+| errors | failed |")" \
+        "None.$(coverage "- errors: failed")"
+    local n
+    for n in 51 52 53 54 55 56 57 58 59 60; do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask)" ]
+    done
+}
+
+@test "unreadable coverage that ends the report is not browser-only" {
+    export GH_PR_LIST="[$(draft 51 archon/task-a)]"
+    comments 51 "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" \
+        $'Action: ask. The ux lens had no browser tool.\n\n## Findings\n\nNone.\n\n## Review coverage\n\n- errors: failed')"
+    tick 0
+    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: ask)" ]
+}
+
 # ── negatives ────────────────────────────────────────────────────────────────
 
 @test "a running run on the branch: not marked" {
