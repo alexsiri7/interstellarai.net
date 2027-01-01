@@ -1555,6 +1555,15 @@ STUB
     run ! gh_called '^pr edit 700 --add-label needs-owner-review'
 }
 
+@test "scope: a merge-only author PR failing only unsafe-change with a ready review is not held (#624)" {
+    export GH_PR_LIST="[$(pr 700 false UNSTABLE github-actions[bot] false bot/bump 'Bot PR' | jq -c --arg s "$SHA700" '.headRefOid = $s')]"
+    export GH_PR_VIEW='{"title":"Bot PR","body":"Automated change.","createdAt":"2026-12-01T09:30:00Z","baseRefName":"main","statusCheckRollup":[{"name":"unsafe-change","conclusion":"FAILURE"},{"name":"CI","conclusion":"SUCCESS"}]}'
+    review_report 700 "$SHA700" ready
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
 # ── fail-closed edges (a full disk, a broken tool) ───────────────────────────
 
 @test "scope: jq failing while reading the linked issue holds the PR instead of merging" {
