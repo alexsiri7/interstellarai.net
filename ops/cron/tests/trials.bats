@@ -570,3 +570,43 @@ uncounted_release() {
     trial_settle proj 7
     discarded rework
 }
+
+@test "a recovered node failure or a failure before resume does not turn a moved-branch run into a counted one" {
+    # Retried node_failed that later completed (e.g. review__route) is not standing.
+    run_row failed
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_failed', 'build__deliver__rounds.review__route', json_object('error', 'schema unmet'));
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed', 'build__deliver__rounds.review__route', '{}');"
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    trial_settle proj 7
+    uncounted_release
+
+    # Earlier attempt's node_failed before workflow_resumed is not standing even if that node never re-runs.
+    : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    run_row failed
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_failed', 'build__plan', json_object('error', 'earlier failure'));
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'workflow_failed', NULL, '{}');
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'workflow_resumed', NULL, '{}');
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'workflow_started', NULL, '{}');"
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    trial_settle proj 7
+    uncounted_release
+
+    # A standing unrelated failure after resume still counts, and logs the pattern mismatch.
+    : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    run_row failed
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_failed', 'build__plan', json_object('error', 'earlier failure'));
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'workflow_resumed', NULL, '{}');
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_failed', 'build__deliver__rounds.ci', json_object('error', 'boom'));"
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    run trial_settle proj 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"3/4 standing node_failed matched moved-branch patterns"* ]]
+    discarded retry
+}

@@ -225,14 +225,14 @@ _trial_review_passed() {
   _trial_log "$1: PR #$4 — run $3 used up its rounds ($last) but its review passed the code: not a failure"
 }
 
-# _trial_branch_moved <project> <run-id> <branch> — 0 when every node_failed
-# event of the run failed only because its remote branch moved under it (a
-# non-fast-forward or fetch-first push refusal, or a stale review head), 1 when
-# not (or when the remote is still at the last head any run on this trial branch
-# pushed, meaning the run rewrote its own history), 2 when the DB, the recorded
-# head, or GitHub cannot say yet.
+# _trial_branch_moved <project> <run-id> <branch> — 0 when every standing
+# node_failed event of the run's last attempt failed only because its remote
+# branch moved under it (a non-fast-forward or fetch-first push refusal, or a
+# stale review head), 1 when not (or when the remote is still at the last head
+# a review round on this trial branch recorded, meaning the run rewrote its own
+# history), 2 when the DB, the recorded head, or GitHub cannot say yet.
 _trial_branch_moved() {
-  local db row failed moved push ref out pushed refs head
+  local db row failed moved push ref out recorded refs head
   [[ "$2" =~ ^[A-Za-z0-9-]+$ && "$3" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
   db=$(ship_run_db)
   [ -r "$db" ] || return 2
@@ -245,9 +245,20 @@ _trial_branch_moved() {
                             THEN replace(coalesce(json_extract(e.data, '\$.error'), ''), char(10), ' ')
                             ELSE '' END AS err
                 FROM remote_agent_workflow_events e
-                WHERE e.workflow_run_id = '$2' AND e.event_type = 'node_failed'));" 2>/dev/null) || return 2
+                WHERE e.workflow_run_id = '$2' AND e.event_type = 'node_failed'
+                  AND e.rowid > coalesce((SELECT max(r.rowid) FROM remote_agent_workflow_events r
+                                          WHERE r.workflow_run_id = '$2' AND r.event_type = 'workflow_resumed'), 0)
+                  AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e2
+                                  WHERE e2.workflow_run_id = '$2' AND e2.step_name = e.step_name
+                                    AND e2.rowid > e.rowid
+                                    AND e2.event_type IN ('node_failed', 'node_completed', 'node_skipped',
+                                      'node_skipped_prior_success', 'node_always_run_reset',
+                                      'node_prior_cache_invalidated'))));" 2>/dev/null) || return 2
   IFS=$'\x1f' read -r failed moved push <<<"$row"
-  [ "${failed:-0}" -gt 0 ] && [ "$moved" = "$failed" ] || return 1
+  if ! { [ "${failed:-0}" -gt 0 ] && [ "$moved" = "$failed" ]; }; then
+    _trial_log "$1: run $2 failed (${moved:-0}/${failed:-0} standing node_failed matched moved-branch patterns); counting against trial"
+    return 1
+  fi
   [[ "$push" =~ HEAD:refs/heads/([^[:space:]]+)\ refused ]] || return 0
   ref="${BASH_REMATCH[1]}"
   out=$(sqlite3 -readonly "file:$db?mode=ro" "
@@ -260,11 +271,11 @@ _trial_branch_moved() {
     ORDER BY r.started_at DESC, r.rowid DESC, e.rowid DESC
     LIMIT 1;" 2>/dev/null) || return 2
   [ -n "$out" ] || return 0
-  pushed=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
+  recorded=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
   refs=$(gh api "repos/$(project_repo "$1")/git/matching-refs/heads/$ref" 2>/dev/null) \
     && jq -e 'type == "array"' <<<"$refs" >/dev/null 2>&1 || return 2
   head=$(jq -r --arg r "refs/heads/$ref" '.[] | select(.ref == $r) | .object.sha' <<<"$refs" 2>/dev/null) || return 2
-  [ "$head" != "$pushed" ]
+  [ "$head" != "$recorded" ]
 }
 
 # trial_left_draft <project> <branch> — 0 when the branch's newest run is one
