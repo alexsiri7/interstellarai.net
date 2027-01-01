@@ -178,7 +178,7 @@ _deadline_protected() { # <project> — a repo whose PRs need a human merge
 deadline_prompt() {
   local kind="$1" project="$2" num="$3" reason="$4" what
   if [ "$kind" = review-not-ready ]; then
-    printf '%s' "PR #$num on $(_deadline_repo "$project") is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
+    archon_pr_run_message "$num" "on $(_deadline_repo "$project") is a draft whose archon review left it not ready ($reason). Maintenance runs may have pushed since the review, so the report may describe an earlier head. \
 Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines. Check out the PR's branch and fix every finding that report leaves open. \
 A finding, or an ask or needs_human action, that only reflects a limit of the factory itself, not a decision a human must make (for example \"attach screenshots to the PR\": no workflow node can upload an image), you resolve yourself: commit the artifacts (screenshots, logs, reports) to the branch and link them from the PR body or a comment. A browser check the review could not make, you make yourself if this host has a headless browser: open the changed screens in it, take screenshots, and commit and link them the same way. Never resolve a finding by weakening, skipping or deleting tests or assertions. \
 Push, then review the result yourself against the PR's linked issue and the review report. If your own review passes and every check is green, mark the PR ready, squash-merge it, and close the issue it refers to (Refs #N or Closes #N in the PR body; Refs does not close it on merge). If it does not pass, leave one clear comment on the PR saying what is still wrong and the exact decision a human must make, and do not merge. \
@@ -187,7 +187,7 @@ Either way, then remove the archon:in-progress label from that issue, so issue p
   elif [ "$kind" = needs-author ]; then
     what="Issue #$num on $(_deadline_repo "$project") has waited over 24 hours for an answer from its author (label needs-author). Review the issue, its open question and any linked PR. If you can settle it from the repo, the issue and its specs, do the work, open a PR, and merge it only if your own review of it passes and every check is green."
   else
-    what="PR #$num on $(_deadline_repo "$project") has been parked for over 24 hours: $reason. Review the PR: its diff, its linked issue and its CI. If it is sound, fix what it needs, push, and merge it only if your own review of it passes and every check is green."
+    what=$(archon_pr_run_message "$num" "on $(_deadline_repo "$project") has been parked for over 24 hours: $reason. Review the PR: its diff, its linked issue and its CI. If it is sound, fix what it needs, push, and merge it only if your own review of it passes and every check is green.")
   fi
   printf '%s %s' "$what" "Otherwise leave one clear comment on it saying what is wrong and the exact decision a human must make, and change nothing else. Never write to, migrate or delete production data. Do not touch ops/ or .github/."
 }

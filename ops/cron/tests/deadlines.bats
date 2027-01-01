@@ -28,6 +28,8 @@ STUB
     chmod +x "$T/bin/archon"
     export PATH="$T/bin:$PATH"
 
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$CRON_DIR/lib/archon-active-runs.sh"
     log() { echo "$*" >> "$T/log"; }
     notify_checked() { printf '%s|%s\n' "$1" "$2" >> "$T/notified"; return "${NOTIFY_RC:-0}"; }
     quota_may_launch() { return "${QUOTA_RC:-0}"; }
@@ -168,7 +170,7 @@ keep() {
     deadline_escalate
     [ "$(salvages)" -eq 1 ]
     [ "$(field failed-run--proj--7 salvaged)" = s1 ]
-    grep -q 'PR #7 on alexsiri7/proj has been parked for over 24 hours: left by failed archon run r1, out of review retries (2/2)' "$ARCHON_ARGV"
+    grep -q '^workflow run archon-assist PR #7 on alexsiri7/proj has been parked for over 24 hours: left by failed archon run r1, out of review retries (2/2)' "$ARCHON_ARGV"
     grep -q 'merge it only if your own review of it passes' "$ARCHON_ARGV"
     grep -q 'leave one clear comment' "$ARCHON_ARGV"
     grep -q 'Never write to, migrate or delete production data' "$ARCHON_ARGV"
@@ -404,7 +406,7 @@ RNR="draft left not ready by its review (action: needs_human), head b446757 unch
     deadline_escalate
     [ "$(salvages)" -eq 1 ]
     [ "$(field review-not-ready--proj--51 salvaged)" = s1 ]
-    grep -q 'PR #51 on alexsiri7/proj is a draft whose archon review left it not ready (draft left not ready by its review (action: needs_human)' "$ARCHON_ARGV"
+    grep -q '^workflow run archon-assist PR #51 on alexsiri7/proj is a draft whose archon review left it not ready (draft left not ready by its review (action: needs_human)' "$ARCHON_ARGV"
     grep -q 'Read its latest review report: the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines' "$ARCHON_ARGV"
     grep -q 'fix every finding that report leaves open' "$ARCHON_ARGV"
     grep -q 'only reflects a limit of the factory itself' "$ARCHON_ARGV"

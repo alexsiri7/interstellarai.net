@@ -311,7 +311,7 @@ covering_pr() {
     runs=$(ship_runs "$project") || true
     # shellcheck disable=SC2086 # $others is space-separated #N tokens from jq
     if archon_branch_active_run "$head" >/dev/null \
-        || archon_run_active "$BASE_DIR/$project" "$project" '^archon-(pr-maintenance|assist)$' "^PR #$pr([^0-9]|$)" \
+        || archon_pr_run_active "$BASE_DIR/$project" "$project" "$pr" \
         || { [ -n "$others" ] && grep -qxF "$(printf 'fix %s\n' $others)" <<<"$runs"; }; then
       printf '%s live\n' "$pr"; return 0
     fi

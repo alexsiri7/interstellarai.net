@@ -31,6 +31,8 @@ setup() {
     file_stuck_issue() { :; }
     ci_view_refused() { return 1; }
     source "$(dirname "$BATS_TEST_FILENAME")/../lib/check-runs.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$(dirname "$BATS_TEST_FILENAME")/../lib/archon-active-runs.sh"
     trust_filter_prs() { cat; }
     trust_comments_ok() { :; }
     archon_runs_known() { :; }
@@ -70,7 +72,7 @@ teardown() { rm -rf "$STATE_DIR"; }
     QUOTA_HELD=0; HEALTH_LAUNCH_CHECKED=0
     check_pr_ci_retry proj
     [ "$(cat "$STATE_DIR/prciretry/proj-pr1483")" = "sha1:1" ]
-    grep -q "PR #1483 has failing CI" "$ASSIST"
+    grep -q "^archon workflow run archon-assist PR #1483 has failing CI" "$ASSIST"
 }
 
 @test "a blocked factory identity holds the launch too" {

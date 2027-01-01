@@ -3015,7 +3015,7 @@ check_pr_ci_retry() {
     (
       cd "$repo_dir"
       CLAUDECODE=0 nohup archon workflow run archon-assist \
-        "PR #$pr_num has failing CI checks. Check out the branch, look at the CI failure logs with 'gh pr checks $pr_num' and 'gh run view', diagnose the failure, fix it, commit, and push. The PR title is: $pr_title" \
+        "$(archon_pr_run_message "$pr_num" "has failing CI checks. Check out the branch, look at the CI failure logs with 'gh pr checks $pr_num' and 'gh run view', diagnose the failure, fix it, commit, and push. The PR title is: $pr_title")" \
         > "$logf" 2>&1 &
       disown
     )
@@ -3149,7 +3149,7 @@ check_stuck_prs() {
     (
       cd "$repo_dir"
       CLAUDECODE=0 nohup archon workflow run archon-pr-maintenance \
-        "PR #$pr_num" \
+        "$(archon_pr_run_message "$pr_num")" \
         > "$logf" 2>&1 &
       disown
     )

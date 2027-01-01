@@ -128,6 +128,7 @@ STUB
     # Nothing is running: no live process, no run in the archon DB.
     pgrep() { return 1; }
     archon_run_active() { return 1; }
+    archon_pr_run_active() { return 1; }
     archon_run_active_msg() { :; }
     archon_run_active_msgs() { :; }
     archon_branch_active_run() { return 1; }
@@ -3304,21 +3305,38 @@ pr_json() {
     ARCHON_RUNS_SNAPSHOT_OK=1
     load_fn pick_and_fire
 
-    # Maintenance run in its own task worktree naming "PR #111" holds #112.
-    printf 'archon-pr-maintenance\trunning\t%s\tPR #111\tr-maint\t\t0\t0\t/wt/task-archon-pr-maintenance-1\t\t\t0\t\n' \
-        "$BASE_DIR/testproj" > "$ARCHON_RUNS_SNAPSHOT"
+    # Maintenance run in its own task worktree naming the PR holds #112.
+    printf 'archon-pr-maintenance\trunning\t%s\t%s\tr-maint\t\t0\t0\t/wt/task-archon-pr-maintenance-1\t\t\t0\t\n' \
+        "$BASE_DIR/testproj" "$(archon_pr_run_message 111)" > "$ARCHON_RUNS_SNAPSHOT"
     pick_and_fire testproj
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
     [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
     grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
 
-    # Assist runs naming PR #111 (review correction, CI retry, deadline salvage) also hold #112.
-    local msg
-    for msg in \
-        "PR #111 on alexsiri7/testproj is green, but its latest archon review report says ready: false, action: correct." \
-        "PR #111 has failing CI checks. Check out the branch" \
-        "PR #111 on alexsiri7/testproj has been parked for over 24 hours: failed-run."; do
+    # Assist runs produced by the real PR-prompt writers (review correction,
+    # draft salvage, parked salvage, CI retry) also hold #112.
+    local corr_msg draft_salvage_msg parked_salvage_msg ci_retry_msg msg
+    corr_msg=$(
+        export PROJECT=testproj
+        # shellcheck disable=SC1090
+        source <(awk '/^correction_prompt\(\)/{p=1} p{print} p && /^}$/{p=0}' "$(dirname "$SCRIPT_FILE")/pr-maintenance-cron.sh")
+        correction_prompt 111
+    )
+    draft_salvage_msg=$(
+        unset _ARCHON_DEADLINES_SH
+        # shellcheck source=../lib/deadlines.sh
+        source "$(dirname "$SCRIPT_FILE")/lib/deadlines.sh"
+        deadline_prompt review-not-ready testproj 111 "draft left not ready"
+    )
+    parked_salvage_msg=$(
+        unset _ARCHON_DEADLINES_SH
+        # shellcheck source=../lib/deadlines.sh
+        source "$(dirname "$SCRIPT_FILE")/lib/deadlines.sh"
+        deadline_prompt failed-run testproj 111 "left by failed run r1"
+    )
+    ci_retry_msg=$(archon_pr_run_message 111 "has failing CI checks. Check out the branch")
+    for msg in "$corr_msg" "$draft_salvage_msg" "$parked_salvage_msg" "$ci_retry_msg"; do
         SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
         printf 'archon-assist\tpaused\t%s\t%s\tr-assist\twait\t0\t0\t/wt/task-archon-assist-1\t\t\t0\t\n' \
             "$BASE_DIR/testproj" "$msg" > "$ARCHON_RUNS_SNAPSHOT"
@@ -3386,6 +3404,27 @@ pr_json() {
 
     # Once the lookup succeeds with 0 linked PRs, release proceeds normally.
     : > "$GH_ARGV"; : > "$LOGGED"
+    echo "0" > "$T/fixtures/linked-prs"
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 1 ]
+    grep -q -- "issue edit 73 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:queued" "$GH_ARGV"
+}
+
+@test "unstick_stale leaves a held issue in progress while an open PR still references it" {
+    echo '[{"number":73}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-02T00:00:00Z' > "$T/fixtures/events-73"
+    echo '["bug","archon:in-progress"]' > "$T/fixtures/labels-73"
+    echo "1" > "$T/fixtures/linked-prs"
+    load_fn unstick_stale
+
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 0 ]
+    [ "$(gh_calls -- 'issue edit 73 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 73 ')" -eq 0 ]
+    grep -q -- "pr list --repo alexsiri7/testproj --state open --search #73 in:body,title" "$GH_ARGV"
+
+    # Once no open PR references #73, the hold releases.
+    : > "$GH_ARGV"
     echo "0" > "$T/fixtures/linked-prs"
     unstick_stale testproj
     [ "$SUMMARY_STALE" -eq 1 ]

@@ -999,6 +999,8 @@ setup_stuck_prs_env() {
     nohup() { printf '%s\n' "$@" >> "$STATE_DIR/nohup-argv"; }
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     load_fn sha_attempt_decide
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "${SCRIPT_FILE%/*}/lib/archon-active-runs.sh"
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
     load_fn check_stuck_prs
     load_trust
