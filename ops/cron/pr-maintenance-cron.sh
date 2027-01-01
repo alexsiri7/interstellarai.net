@@ -479,21 +479,73 @@ head_unchanged_for() {
 
 # review_not_ready_action <number> [<headRefOid>] — print "<action> <updated_at>"
 # (action is correct, replan, ask, ...; unknown when it names none) of the PR's
-# latest_review_report when that report says not ready. Exit 1, printing
-# nothing, when it does not, there is none, or the comments cannot be read.
+# latest_review_report when that report says not ready, with " browser-only"
+# after it when report_browser_only holds. Exit 1, printing nothing, when it is
+# not not-ready, there is none, or the comments cannot be read.
 # Given a head, also exit 1 unless the report reviewed that head: a report on an
 # earlier head is stale.
 review_not_ready_action() {
-  local report reviewed verdict updated action
+  local report reviewed verdict updated action body only=""
   report=$(latest_review_report "$1") || return 1
   IFS=$'\t' read -r reviewed verdict _ <<<"$report"
   [ -z "${2:-}" ] || [ "$reviewed" = "$2" ] || return 1
   [ "$verdict" = not-ready ] || return 1
   updated=$(cut -f4 <<<"$report")
-  action=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '*`' \
-    | grep -oiE 'action: *[a-z_]+' | head -1 \
+  body=$(printf '%s' "${report##*$'\t'}" | base64 -d 2>/dev/null | tr -d '*`\r' || true)
+  action=$(printf '%s' "$body" | grep -oiE 'action: *[a-z_]+' | head -1 \
     | sed -E 's/^[Aa][Cc][Tt][Ii][Oo][Nn]: *//' | tr '[:upper:]' '[:lower:]' || true)
-  printf '%s %s\n' "${action:-unknown}" "$updated"
+  report_browser_only "$action" "$body" && only=" browser-only"
+  printf '%s %s%s\n' "${action:-unknown}" "$updated" "$only"
+}
+
+# report_browser_only <action> <body> — is a browser check the only thing this
+# not-ready report leaves open? True when it asks a person, says the host has no
+# browser tool, its Findings section (or that section's Blocking part) opens
+# by saying there are none, and nothing else shows as open: every selected lens
+# but ux completed (Review coverage), and the Verdict section names no second
+# thing to do, decision or approval, or unread evidence. <body> comes without
+# markdown emphasis. Findings wording it does not know is a no, and the draft
+# gets its retry. So is a Review coverage section it cannot read: each of its
+# tables needs Lens as the first column and a State (or Engine state) column,
+# found by name. The verdict is free prose, so that test knows only the wordings
+# listed here and misses any other.
+report_browser_only() {
+  [ "$1" = ask ] || return 1
+  grep -qiE 'no ([a-z]+ )?browser tool|neither playwright-cli nor agent-browser|no playwright-cli or agent-browser' <<<"$2" || return 1
+  awk '
+    function end_coverage() { if (coverage && !tables) other = 1 }
+    /^## / {
+      end_coverage()
+      h = tolower($0)
+      on = (h ~ /findings *$/); verdict = (h ~ /verdict *$/); coverage = (h ~ /review coverage/)
+      tables = intable = 0
+      next
+    }
+    verdict && tolower($0) ~ /(two|three|four) things|(^|\. )also |also (needed|required|owed)|could not (be )?(read|fetched|obtained|verified)|approval of|.s approval|sign-?off|decide|decision|must (choose|approve)/ { other = 1 }
+    coverage && !/^ *\|/ { intable = 0 }
+    coverage && /^ *\|/ {
+      n = split(tolower($0), cell, "|")
+      for (i = 1; i <= n; i++) gsub(/^[ \t]+|[ \t]+$/, "", cell[i])
+      if (!intable) {
+        intable = 1; tables++; state = selected = 0
+        for (i = 3; i <= n; i++) {
+          if (cell[i] ~ /^(engine )?state$/) state = i
+          if (cell[i] == "selected") selected = i
+        }
+        if (cell[2] != "lens" || !state) other = 1
+      } else if (state && cell[2] != "ux" && cell[2] !~ /^[-: ]*$/) {
+        if (!selected) {
+          if (cell[state] !~ /^(completed|not selected|skipped( \(not selected\)|, not selected| by (route|selection))?)$/) other = 1
+        } else if (cell[selected] !~ /^no([^a-z]|$)/) {
+          if (cell[selected] !~ /^yes([^a-z]|$)/ || cell[state] != "completed") other = 1
+        }
+      }
+    }
+    !on || !NF || seen { next }
+    /^### / { if (tolower($0) ~ /^### blocking/) { line = ""; in_blocking = 1 } else seen = 1; next }
+    line == "" { line = tolower($0); if (in_blocking) seen = 1 }
+    END { end_coverage(); exit other || line !~ /^(blocking: *)?none([^a-z]|$)|^no (open )?(blocking )?findings?([^a-z]|$)/ }
+  ' <<<"$2"
 }
 
 # report_verdict <body> — ready, not-ready or unknown, for a review report
@@ -1358,7 +1410,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       archon_branch_failed_run "$HEAD" >/dev/null && continue
       archon_branch_active_run "$HEAD" >/dev/null && continue
       INFO=$(review_not_ready_action "$PR") || continue
-      read -r ACTION REVIEW_UPDATED <<<"$INFO"
+      read -r ACTION REVIEW_UPDATED ONLY <<<"$INFO"
       TRUST_RC=0
       trust_comments_ok "$PROJECT" pr "$PR" || TRUST_RC=$?
       if [ "$TRUST_RC" = 1 ]; then
@@ -1369,7 +1421,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       [ -n "$REVIEW_UPDATED" ] && REVIEW_AT=$(date -d "$REVIEW_UPDATED" +%s 2>/dev/null) || continue
       log "$PROJECT: draft PR #$PR — its run finished, its review says not ready (action: $ACTION)"
       deadline_mark review-not-ready "$PROJECT" "$PR" "$SHA" "$HEAD" \
-        "draft left not ready by its review (action: $ACTION)" "$REVIEW_AT"
+        "draft left not ready by its review (action: $ACTION)${ONLY:+$DEADLINE_BROWSER_ONLY}" "$REVIEW_AT"
     done <<< "$DRAFT_PRS"
   fi
 

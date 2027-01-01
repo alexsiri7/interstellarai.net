@@ -1229,3 +1229,154 @@ STUB
     run "$W" repo-probe Alex-Siri-ltd/filmduel
     [ "$status" -eq 1 ]
 }
+
+# browser_fixture — stub npm, npx and uvx (npx and uvx log their argv to
+# $T/installs and fail while $T/no-install exists; npm fails while $T/no-npm
+# exists, else leaves a playwright-cli whose `open` fails while $T/no-browser
+# exists), and
+# give reli and filmduel clones of real remotes: npm and uv pins, and a pnpm one.
+browser_fixture() {
+    local b="$T/home/.local/bin" p
+    printf '#!/bin/sh\necho "npx $*" >> "%s/installs"\n[ ! -e "%s/no-install" ]\n' "$T" "$T" > "$b/npx"
+    printf '#!/bin/sh\necho "uvx $*" >> "%s/installs"\n[ ! -e "%s/no-install" ]\n' "$T" "$T" > "$b/uvx"
+    cat > "$b/npm" <<EOF
+#!/bin/sh
+[ ! -e "$T/no-npm" ] || exit 1
+mkdir -p node_modules/.bin
+cat > node_modules/.bin/playwright-cli <<'CLI'
+#!/bin/sh
+case "\$*" in
+    --version) echo 0.1.27 ;;
+    *" open "*) [ ! -e "$T/no-browser" ] ;;
+esac
+CLI
+chmod +x node_modules/.bin/playwright-cli
+EOF
+    chmod +x "$b/npm" "$b/npx" "$b/uvx"
+    for p in reli filmduel; do
+        rm -rf "$T/home/repos/$p"
+        git init -q -b main "$T/remote/$p"
+        lock_npm "$p" 1.60.0
+    done
+    printf 'packages:\n\n  playwright-core@1.65.1:\n    resolution: {}\n' > "$T/remote/filmduel/pnpm-lock.yaml"
+    mkdir "$T/remote/filmduel/api"
+    printf '[[package]]\nname = "playwright"\nversion = "1.66.1"\n' > "$T/remote/filmduel/api/uv.lock"
+    push_lock filmduel
+    for p in reli filmduel; do git clone -q "$T/remote/$p" "$T/home/repos/$p"; done
+}
+push_lock() { git -C "$T/remote/$1" add -A; git -C "$T/remote/$1" -c user.name=t -c user.email=t@t commit -qm lock; }
+lock_npm() {
+    printf '{"packages": {"node_modules/playwright-core": {"version": "%s"}}}' "$2" > "$T/remote/$1/package-lock.json"
+    push_lock "$1"
+}
+browser_sync() { ARCHON_AS_DRY_EXEC=0 run --separate-stderr "$W" browser-sync; }
+
+@test "browser-sync: installs each version the lockfiles pin upstream now, once" {
+    browser_fixture
+    lock_npm reli 1.64.1
+    lock_npm filmduel 1.64.1
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$(sort "$T/installs")" = "npx -y playwright@1.64.1 install chromium
+npx -y playwright@1.65.1 install chromium
+uvx playwright@1.66.1 install chromium" ]
+    run "$W" browser-sync now
+    [ "$status" -eq 64 ]
+}
+
+@test "browser-sync: playwright-cli is linked once it opens a page, and the link is then left alone" {
+    local link="$T/home/.local/bin/playwright-cli"
+    browser_fixture
+    touch "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED playwright-cli"* ]]
+    [ ! -L "$link" ]
+    grep -q 'playwright@1.66.1' "$T/installs"
+    rm "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$("$link" --version)" = 0.1.27 ]
+    touch -h -d @1000 "$link"
+    browser_sync
+    [ "$(stat -c %Y "$link")" = 1000 ]
+}
+
+@test "browser-sync: a failed CLI upgrade leaves the linked one working; a good one moves the link" {
+    local link="$T/home/.local/bin/playwright-cli" old
+    browser_fixture
+    # A copy, so that its pinned version can be changed.
+    cp "$W" "$T/wrapper"
+    W="$T/wrapper"
+    browser_sync
+    [ "$status" -eq 0 ]
+    old=$(readlink "$link")
+    sed -i 's/^PLAYWRIGHT_CLI_VERSION=.*/PLAYWRIGHT_CLI_VERSION=0.1.28/' "$W"
+    sed -i 's/echo 0\.1\.27/echo 0.1.28/' "$T/home/.local/bin/npm"
+    touch "$T/no-browser"
+    browser_sync
+    [[ "$output" == *"FAILED playwright-cli 0.1.28"* ]]
+    [ "$(readlink "$link")" = "$old" ]
+    [ "$("$link" --version)" = 0.1.27 ]
+    rm "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$("$link" --version)" = 0.1.28 ]
+}
+
+@test "browser-sync: a repo that cannot be fetched is reported and fails the sync, the others still install" {
+    browser_fixture
+    mv "$T/remote/reli" "$T/remote/gone"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED fetch reli"* ]]
+    grep -q 'playwright@1.65.1' "$T/installs"
+}
+
+@test "browser-sync: a failed browser install is reported and fails the sync, the others are still tried" {
+    browser_fixture
+    touch "$T/no-install"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED npm 1.60.0"* ]]
+    [[ "$output" == *"FAILED py 1.66.1"* ]]
+}
+
+@test "browser-sync: an unreadable lockfile fails the sync, the other repos still install" {
+    browser_fixture
+    echo 'not json' > "$T/remote/reli/package-lock.json"
+    push_lock reli
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED pins reli"* ]]
+    grep -q 'playwright@1.65.1' "$T/installs"
+}
+
+@test "browser-sync: a pin that is not a version is never run, and fails the sync" {
+    browser_fixture
+    lock_npm reli https://example.com/x.tgz
+    browser_sync
+    [ "$status" -eq 1 ]
+    grep -q 'playwright@1.65.1' "$T/installs"
+    run ! grep -q 'example.com' "$T/installs"
+}
+
+@test "browser-sync: a later playwright-cli failure fails the sync and leaves the working link alone" {
+    local link="$T/home/.local/bin/playwright-cli"
+    browser_fixture
+    browser_sync
+    [ "$status" -eq 0 ]
+    touch -h -d @1000 "$link"
+    touch "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [ "$(stat -c %Y "$link")" = 1000 ]
+    # An upgrade that cannot be installed: the old version still opens pages.
+    rm "$T/no-browser"
+    touch "$T/no-npm"
+    sed -i 's/0\.1\.27/0.1.0/' "$T/home/.local/opt/playwright-cli/0.1.27/node_modules/.bin/playwright-cli"
+    browser_sync
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED playwright-cli"* ]]
+    [ "$(stat -c %Y "$link")" = 1000 ]
+}

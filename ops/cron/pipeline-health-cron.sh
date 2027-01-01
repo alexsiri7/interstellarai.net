@@ -107,6 +107,9 @@
 #  14. Registered project with no clone: an active project whose
 #      $BASE_DIR/<project> has no .git (every cron skips it) → ntfy once per
 #      episode, logged on recovery (#340)
+#  15. Browser sync: once a day, archon-as-archon browser-sync installs the
+#      reviews' browser tool and the Chromium builds the repos pin → ntfy once
+#      per episode, retried every tick (#618)
 #
 # Crontab (logs live under ~/.local/state/archon-cron/logs, which survives a
 # reboot; /tmp does not):
@@ -4049,6 +4052,33 @@ check_doppler_token() {
 }
 
 # ----------------------------------------------------------------------------
+# Check 15: browser sync (#618). Once a day, archon-as-archon's browser-sync installs the
+#   browser tool reviews use and the Chromium builds the repos' lockfiles pin.
+#   The day is marked done only on success, so a failure is retried every tick;
+#   one ntfy per episode. Runs last: a slow download delays no other check.
+# ----------------------------------------------------------------------------
+check_browser_sync() {
+  runas_archon || return 0
+  local marker="$STATE_DIR/browser-sync" alerted="$STATE_DIR/browser-sync-alerted" today out failed
+  today=$(date +%F)
+  [ "$(cat "$marker" 2>/dev/null)" = "$today" ] && return 0
+  if out=$(runas_wrapper browser-sync 2>&1); then
+    echo "$today" > "$marker"
+    rm -f "$alerted"
+    log "browser-sync: $(grep '^ok ' <<<"$out" | tr '\n' ' ')"
+    return 0
+  fi
+  log "browser-sync failed: $out"
+  [ -f "$alerted" ] && return 0
+  failed=$(grep '^FAILED' <<<"$out" | tr '\n' ' ' || true)
+  if notify_checked "Browser sync failed" \
+    "${failed:-$(tail -n 1 <<<"$out")} Log: $LOG_DIR/pipeline-health.log" \
+    high warning; then
+    touch "$alerted"
+  fi
+}
+
+# ----------------------------------------------------------------------------
 # Check 9f: crons silent. A work-loop cron that ticks and finds nothing still
 #   rewrites its throttle stamp, and every other cron writes its log each time
 #   it fires; one that stops (crontab lost, script dying before its gate) does
@@ -4432,4 +4462,5 @@ check_lachesis_pickup_stalls
 check_doppler_token
 check_progress
 check_deadlines
+check_browser_sync
 log "=== done ==="

@@ -40,7 +40,7 @@
 #      ~/.claude/settings.json, ~/.cargo/config.toml (build-dir), the
 #      pgrep/pidwait shims in ~/.local/bin (no-self-match), tmp, repos
 #   6. toolchains copied into archon's home (bun, claude, gh, shellcheck, uv,
-#      JDK, Android SDK, Playwright browsers, rustup/cargo, Flutter SDK)
+#      JDK, Android SDK, rustup/cargo, Flutter SDK)
 #   7. /etc/archon-user/projects, /usr/local/lib/archon-user/bin/archon,
 #      /usr/local/bin/archon-as-archon and its /usr/local/lib/archon-user/fuel_probe.py,
 #      /usr/local/lib/archon-user/{github-origin,workflow-run-flags}.sh,
@@ -969,7 +969,6 @@ sync_tree "$OWNER_HOME/.sdkman/candidates/java/current" "$AH/.local/opt/jdk"
 sync_tree "$OWNER_HOME/.rustup" "$AH/.rustup" --exclude 'tmp/' --exclude 'downloads/'
 sync_tree "$OWNER_HOME/.cargo/bin" "$AH/.cargo/bin"
 sync_tree "$OWNER_HOME/snap/flutter/common/flutter" "$AH/.local/opt/flutter"
-sync_tree "$OWNER_HOME/.cache/ms-playwright" "$AH/.cache/ms-playwright"
 sync_tree "$OWNER_HOME/Android/Sdk" "$AH/Android/Sdk"
 [ -d "$AH/.local/opt/flutter" ] && as_archon git config --global --add safe.directory "$AH/.local/opt/flutter" 2>/dev/null
 true
