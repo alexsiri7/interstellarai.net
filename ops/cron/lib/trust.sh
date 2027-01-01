@@ -131,6 +131,16 @@ trust_pr_level() {
   else echo none; fi
 }
 
+_trust_marker() {
+  printf '%s/%s-%s-%s' "$TRUST_STATE_DIR" "$1" "$2" "$3"
+}
+
+# trust_notified <project> <kind> <number> — true when trust_notify_once has
+# already recorded this notification.
+trust_notified() {
+  [ -f "$(_trust_marker "$1" "$2" "$3")" ]
+}
+
 # trust_notify_once <project> <kind> <number> <message> [title] — log + ntfy
 # the owner once per (project, kind, number). The marker is written only once
 # the ntfy went out (or there is no topic to send to), so a failed push is
@@ -138,8 +148,9 @@ trust_pr_level() {
 # uses lib/ntfy.sh's ntfy_alert -u instead.
 trust_notify_once() {
   local project="$1" kind="$2" num="$3" msg="$4" title="${5:-Untrusted $2 on $1}"
-  local marker="$TRUST_STATE_DIR/$project-$kind-$num"
-  [ -f "$marker" ] && return 0
+  local marker
+  trust_notified "$project" "$kind" "$num" && return 0
+  marker=$(_trust_marker "$project" "$kind" "$num")
   mkdir -p "$TRUST_STATE_DIR" 2>/dev/null || true
   # No marker can be written (full disk): notifying now would repeat every
   # tick. The item stays blocked either way; say so in the log only.
