@@ -649,6 +649,29 @@ EOF
     ! grep -q '^api repos/alexsiri7/filmduel/issues?creator=factory-bot&state=all&since=' "$GH_CALLS" || false
 }
 
+@test "a moved repository reads findings from the checkout's origin and reports the registered name to Lachesis" {
+    local clone="$HOME/.archon/workspaces/alexsiri7/filmduel/source"
+    rm -rf "$clone/.git"
+    git -C "$clone" init -q
+    git -C "$clone" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    offer '{"repo":"alexsiri7/filmduel","kind":"requirements","capability":null,"model":"claude"}'
+    echo '[{"number":41,"created_at":"2999-01-01T00:00:00Z"}]' > "$TEST_TMP/issues-labelled.json"
+    echo '[{"number":55,"title":"Write down the existing behaviour no requirement describes (3 items from the requirements audit)","created_at":"2020-01-01T00:00:00Z","updated_at":"2999-01-01T00:00:00Z"}]' \
+      > "$TEST_TMP/issues.json"
+    echo '[{"user":{"login":"factory-bot"},"created_at":"2999-01-01T00:00:00Z","body":"Added 3 items from the requirements audit."}]' \
+      > "$TEST_TMP/issue-comments.json"
+
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q '^api repos/Alex-Siri-ltd/filmduel/pulls?' "$GH_CALLS"
+    grep -q '^api repos/Alex-Siri-ltd/filmduel/issues?creator=factory-bot&labels=requirements-gap&state=all&since=' "$GH_CALLS"
+    grep -q '^api repos/Alex-Siri-ltd/filmduel/issues?creator=factory-bot&state=all&since=' "$GH_CALLS"
+    grep -q '^api repos/Alex-Siri-ltd/filmduel/issues/55/comments?since=' "$GH_CALLS"
+    ! grep -q '^api repos/alexsiri7/' "$GH_CALLS" || false
+    [ "$(report | jq -c '[.repo, .kind, .outcome, .issues]')" = '["alexsiri7/filmduel","requirements","findings",[41,55]]' ]
+    [ "$(summary repo)" = filmduel ]
+}
+
 @test "GitHub unreadable after the run: reported failed, not clean, and notified" {
     export GH_FAIL=1
     run "$SCRIPT"
