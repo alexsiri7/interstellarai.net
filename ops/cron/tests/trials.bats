@@ -29,6 +29,7 @@ case "$1 $2" in
 esac
 printf 'gh %s\n' "${*//$'\n'/ }" >> "$CALLS"
 [ "$1 $2" = "pr close" ] && [ -e "$T/close-fails" ] && exit 1
+[ "$1 $2" = "issue edit" ] && [ -e "$T/edit-fails" ] && exit 1
 exit 0
 STUB
     cat > "$T/bin/lachesis" <<'STUB'
@@ -609,4 +610,25 @@ uncounted_release() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"3/4 standing node_failed matched moved-branch patterns"* ]]
     discarded retry
+}
+
+@test "a moved-branch discard whose PR closed on an earlier tick still releases uncounted on retry" {
+    run_row failed
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    echo "9 OPEN" > "$T/pr"
+    touch "$T/edit-fails"
+
+    # Tick 1: PR #9 closes uncounted, then releasing the issue fails transiently.
+    trial_settle proj 7
+    grep -q '^gh pr close 9 --repo alexsiri7/proj --comment .*not held against the model.*<!-- lachesis:automated -->' "$CALLS"
+    run ! grep -q '^report_run_outcome ' "$CALLS"
+    run ! trial_failed_before proj 7
+    trial_branch proj "$BRANCH"
+
+    # Tick 2: PR #9 is now CLOSED; issue release succeeds and remains uncounted.
+    echo "9 CLOSED" > "$T/pr"
+    rm "$T/edit-fails"; : > "$CALLS"
+    trial_settle proj 7
+    uncounted_release
+    run ! grep -q 'pr close' "$CALLS"
 }

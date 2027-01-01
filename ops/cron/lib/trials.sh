@@ -251,9 +251,7 @@ _trial_branch_moved() {
                   AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e2
                                   WHERE e2.workflow_run_id = '$2' AND e2.step_name = e.step_name
                                     AND e2.rowid > e.rowid
-                                    AND e2.event_type IN ('node_failed', 'node_completed', 'node_skipped',
-                                      'node_skipped_prior_success', 'node_always_run_reset',
-                                      'node_prior_cache_invalidated'))));" 2>/dev/null) || return 2
+                                    AND e2.event_type IN ('node_failed', 'node_completed', 'node_skipped'))));" 2>/dev/null) || return 2
   IFS=$'\x1f' read -r failed moved push <<<"$row"
   if ! { [ "${failed:-0}" -gt 0 ] && [ "$moved" = "$failed" ]; }; then
     _trial_log "$1: run $2 failed (${moved:-0}/${failed:-0} standing node_failed matched moved-branch patterns); counting against trial"
