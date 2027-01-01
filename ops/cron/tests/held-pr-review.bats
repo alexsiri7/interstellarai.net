@@ -42,12 +42,15 @@ case "$1 $2" in
   "pr list") cat "$GH/list-$repo.json" 2>/dev/null || echo '[]' ;;
   "pr view") cat "$GH/view-$3.json" ;;
   "pr diff")
+    [ -n "${GH_DIFF_FAILS:-}" ] && exit 1
     case " $* " in
       *" --name-only "*) cat "$GH/files-$3" ;;
       *) cat "$GH/diff-$3" ;;
     esac ;;
   "api --paginate") p="${3%/events}"; cat "$GH/events-${p##*/}.json" 2>/dev/null || echo '[]' ;;
-  "issue view") cat "$GH/issue-$3.json" 2>/dev/null || echo '{"title":"Fix the thing","body":"Please fix it.","labels":[]}' ;;
+  "issue view")
+    [ "${GH_ISSUE_BODY_FAIL:-}" = "$3" ] && [[ " $* " == *" --json body "* ]] && exit 1
+    cat "$GH/issue-$3.json" 2>/dev/null || echo '{"title":"Fix the thing","body":"Please fix it.","labels":[]}' ;;
   "pr comment")
     [ -n "${GH_COMMENT_FAILS:-}" ] && exit 1
     while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s\n' "$2" >> "$T/comments"; shift; done ;;
@@ -569,4 +572,62 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(calls claude)" -eq 2 ]
     [ "$(calls curl)" -eq 1 ]
     [ "$(calls 'gh pr edit')" -eq 0 ]
+}
+
+@test "a diff that stays unreadable is queued for the owner after the attempt cap, not skipped forever (#624)" {
+    held catscape 51 "$SHA1" needs-owner-review
+    verdict approve
+    # First failure: transient-safe retry, not queued yet.
+    GH_DIFF_FAILS=1 review catscape
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ "$(calls curl)" -eq 0 ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/catscape-51" ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-51" ]
+    # Second failure reaches the cap: queued for the owner, commented, notified.
+    GH_DIFF_FAILS=1 review catscape
+    [ "$(calls 'gh pr comment')" -eq 1 ]
+    [ "$(calls curl)" -eq 1 ]
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+    [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/catscape-51")" = "owner needs-owner-review" ]
+    [ -f "$OWNER_DIGEST_STATE/pending/catscape-51" ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-51.attempts" ]
+    # Further runs do not re-comment or re-notify; ops-approve --list shows it.
+    GH_DIFF_FAILS=1 review catscape
+    [ "$(calls 'gh pr comment')" -eq 1 ]
+    [ "$(calls curl)" -eq 1 ]
+    run "$CRON/ops-approve.sh" --list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"https://github.com/alexsiri7/catscape/pull/51 — Fix the header"* ]]
+    [[ "$output" == *"its diff could not be read"* ]]
+}
+
+@test "persistent read failures (restatement, launch record, merge precondition) reach the cap and send one ntfy (#624)" {
+    # 1. Linked issue unreadable / missing restatement.
+    held catscape 52 "$SHA1" needs-owner-review
+    echo '{"title":"Bug: x","body":"RAW","labels":[{"name":"archon:auto-approved"},{"name":"archon:restated"}]}' > "$GH/issue-30.json"
+    # 2. Corrupt launch record on a PR touching an owner path.
+    held catscape 53 "$SHA1" needs-owner-review
+    files 53 .github/CODEOWNERS
+    view_set 53 '.headRefName = "archon/task-archon-ship-corrupt" | .body = "Fixes #31" | .closingIssuesReferences = [{number: 31}]'
+    mkdir -p "$TRUST_LAUNCH_DIR"
+    printf '1\tx\tarchon/task-archon-ship-corrupt\n' > "$TRUST_LAUNCH_DIR/catscape"
+    # 3. Merge precondition lookup fails when reading linked issue #32's body.
+    held catscape 54 "$SHA1" needs-owner-review
+    view_set 54 '.body = "Fixes #32" | .closingIssuesReferences = [{number: 32}]'
+
+    verdict approve
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [[ "$output" == *"PR #52: skipped: could not read a linked issue, or its restatement is not on record"* ]]
+    [[ "$output" == *"PR #53: skipped: could not read a linked issue's label history, or which issue its run was launched for"* ]]
+    [[ "$output" == *"PR #54: skipped: could not read it or a linked issue for a merge precondition"* ]]
+    [ "$(calls curl)" -eq 0 ]
+
+    for _ in 2 3 4; do
+        GH_ISSUE_BODY_FAIL=32 review catscape
+    done
+    [ "$(calls claude)" -eq 0 ]
+    [ "$(calls 'gh pr edit')" -eq 0 ]
+    for n in 52 53 54; do
+        [ "$(grep -c "^curl .*PR #$n on catscape" "$T/argv")" -eq 1 ]
+    done
 }
