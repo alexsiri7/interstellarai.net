@@ -1302,6 +1302,28 @@ uvx playwright@1.66.1 install chromium" ]
     [ "$(stat -c %Y "$link")" = 1000 ]
 }
 
+@test "browser-sync: a failed CLI upgrade leaves the linked one working; a good one moves the link" {
+    local link="$T/home/.local/bin/playwright-cli" old
+    browser_fixture
+    # A copy, so that its pinned version can be changed.
+    cp "$W" "$T/wrapper"
+    W="$T/wrapper"
+    browser_sync
+    [ "$status" -eq 0 ]
+    old=$(readlink "$link")
+    sed -i 's/^PLAYWRIGHT_CLI_VERSION=.*/PLAYWRIGHT_CLI_VERSION=0.1.28/' "$W"
+    sed -i 's/echo 0\.1\.27/echo 0.1.28/' "$T/home/.local/bin/npm"
+    touch "$T/no-browser"
+    browser_sync
+    [[ "$output" == *"FAILED playwright-cli 0.1.28"* ]]
+    [ "$(readlink "$link")" = "$old" ]
+    [ "$("$link" --version)" = 0.1.27 ]
+    rm "$T/no-browser"
+    browser_sync
+    [ "$status" -eq 0 ]
+    [ "$("$link" --version)" = 0.1.28 ]
+}
+
 @test "browser-sync: a repo that cannot be fetched is reported and fails the sync, the others still install" {
     browser_fixture
     mv "$T/remote/reli" "$T/remote/gone"
@@ -1352,7 +1374,7 @@ uvx playwright@1.66.1 install chromium" ]
     # An upgrade that cannot be installed: the old version still opens pages.
     rm "$T/no-browser"
     touch "$T/no-npm"
-    sed -i 's/0\.1\.27/0.1.0/' "$T/home/.local/opt/playwright-cli/node_modules/.bin/playwright-cli"
+    sed -i 's/0\.1\.27/0.1.0/' "$T/home/.local/opt/playwright-cli/0.1.27/node_modules/.bin/playwright-cli"
     browser_sync
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED playwright-cli"* ]]

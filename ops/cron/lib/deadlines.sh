@@ -78,7 +78,8 @@
 #     tried again without waiting 24h.
 #     A review-not-ready draft with only the browser check open (#618) is not
 #     salvaged while this host has no $DEADLINE_BROWSER_CLI: it would reach the
-#     same verdict. Once the tool is there, a salvage from before it arrived no
+#     same verdict. Once the tool is there, a salvage from before it (or its
+#     latest version) arrived no
 #     longer counts for the head, so the draft gets one more; the 24h between
 #     two salvages still holds.
 
@@ -101,7 +102,7 @@ _deadline_repo() {
   if [ -n "${DEADLINE_OWNER:-}" ]; then printf '%s\n' "$DEADLINE_OWNER/$1"; else project_repo "$1"; fi
 }
 # The browser tool reviews drive, linked by `archon-as-archon browser-sync` once
-# it works; the link's mtime is when this host got it.
+# it works; the link's mtime is when this host got its current version.
 DEADLINE_BROWSER_CLI="${DEADLINE_BROWSER_CLI:-/mnt/ext-fast/archon-home/.local/bin/playwright-cli}"
 # Ends the reason of a review-not-ready mark with nothing else open.
 DEADLINE_BROWSER_ONLY=", only the browser check is open"

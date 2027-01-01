@@ -183,6 +183,23 @@ findings() {
     [ "$(reason review-not-ready 55)" = "draft left not ready by its review (action: correct)" ]
 }
 
+@test "a second open point in the verdict or an unfinished lens is not browser-only" {
+    local none="None, blocking or note." tool="The ux lens had no browser tool on this host."
+    local table=$'\n\n## 8. Review coverage\n\n| Lens | Selected | State | Result |\n| --- | --- | --- | --- |\n| code | yes | completed | no findings |\n| ux | yes | completed, app not exercised | no browser tool |\n| docs | no | skipped | not selected |'
+    export GH_PR_LIST="[$(for n in 51 52 53 54 55; do draft $n archon/task-$n; [ $n = 55 ] || printf ,; done)]"
+    comments 51 "$(findings ask "$tool" "$none$table")"
+    comments 52 "$(findings ask "$tool" "$none$table"$'\n| errors | yes | failed, no report | none |')"
+    comments 53 "$(findings ask "$tool The dev-site report the PR names could not be read." "$none$table")"
+    comments 54 "$(findings ask "$tool"$'\n\nA person has to do two things:' "$none$table")"
+    comments 55 "$(findings ask "$tool"$'\n\nAlso needed before merge: the owner\'s approval of the wording.' "$none$table")"
+    tick 0
+    [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: ask), only the browser check is open" ]
+    local n
+    for n in 52 53 54 55; do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask)" ]
+    done
+}
+
 # ── negatives ────────────────────────────────────────────────────────────────
 
 @test "a running run on the branch: not marked" {

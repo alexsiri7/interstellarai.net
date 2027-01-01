@@ -500,18 +500,31 @@ review_not_ready_action() {
 
 # report_browser_only <action> <body> — is a browser check the only thing this
 # not-ready report leaves open? True when it asks a person, says the host has no
-# browser tool, and its Findings section (or that section's Blocking part) opens
-# by saying there are none. <body> comes without markdown emphasis. Wording it
-# does not know is a no, and the draft gets its retry.
+# browser tool, its Findings section (or that section's Blocking part) opens
+# by saying there are none, and nothing else shows as open: every selected lens
+# but ux completed (Review coverage), and the Verdict section names no second
+# thing to do, decision or approval, or unread evidence. The verdict is free
+# prose, so that last test knows only the wordings listed here. <body> comes
+# without markdown emphasis. Findings wording it does not know is a no, and the
+# draft gets its retry.
 report_browser_only() {
   [ "$1" = ask ] || return 1
   grep -qiE 'no ([a-z]+ )?browser tool|neither playwright-cli nor agent-browser|no playwright-cli or agent-browser' <<<"$2" || return 1
   awk '
-    /^## / { on = (tolower($0) ~ /findings *$/); next }
-    !on || !NF { next }
-    /^### / { if (tolower($0) ~ /^### blocking/) { line = ""; in_blocking = 1; next } exit }
-    line == "" { line = tolower($0); if (in_blocking) exit }
-    END { exit line !~ /^(blocking: *)?none([^a-z]|$)|^no (open )?(blocking )?findings?([^a-z]|$)/ }
+    /^## / {
+      h = tolower($0)
+      on = (h ~ /findings *$/); verdict = (h ~ /verdict *$/); coverage = (h ~ /review coverage *$/)
+      next
+    }
+    verdict && tolower($0) ~ /(two|three|four) things|(^|\. )also |also (needed|required|owed)|could not (be )?(read|fetched|obtained|verified)|approval of|.s approval|sign-?off|decide|decision|must (choose|approve)/ { other = 1 }
+    coverage && /^\|/ {
+      split(tolower($0), cell, "|")
+      if (cell[2] !~ /^ *ux *$/ && cell[3] ~ /^ *yes *$/ && (cell[4] !~ /^ *completed/ || cell[4] ~ /incomplete|fail|not /)) other = 1
+    }
+    !on || !NF || seen { next }
+    /^### / { if (tolower($0) ~ /^### blocking/) { line = ""; in_blocking = 1 } else seen = 1; next }
+    line == "" { line = tolower($0); if (in_blocking) seen = 1 }
+    END { exit other || line !~ /^(blocking: *)?none([^a-z]|$)|^no (open )?(blocking )?findings?([^a-z]|$)/ }
   ' <<<"$2"
 }
 

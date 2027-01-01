@@ -1024,10 +1024,12 @@ playwright_pins() {
 
 # install_playwright_cli — the pinned CLI, linked onto archon's PATH only once it
 # has opened a page: the ux lens takes the command's presence as "this host has a
-# browser", and the link's mtime is when it got one (lib/deadlines.sh). So a
-# correct link is never rewritten, nor removed when a later check fails.
+# browser", and the link's mtime is when it got this version (lib/deadlines.sh).
+# Each version has its own directory, so an upgrade that fails leaves the linked
+# one working. A correct link is never rewritten, nor removed when a later check
+# fails.
 install_playwright_cli() {
-    local dir="$ARCHON_HOME_DIR/.local/opt/playwright-cli" link="$ARCHON_HOME_DIR/.local/bin/playwright-cli"
+    local dir="$ARCHON_HOME_DIR/.local/opt/playwright-cli/$PLAYWRIGHT_CLI_VERSION" link="$ARCHON_HOME_DIR/.local/bin/playwright-cli"
     local bin="$dir/node_modules/.bin/playwright-cli" scratch rc=0
     mkdir -p "$dir" "$ARCHON_HOME_DIR/tmp" || return 1
     if [ "$(sub_in "$dir" "$bin" --version 2>/dev/null </dev/null)" != "$PLAYWRIGHT_CLI_VERSION" ]; then
