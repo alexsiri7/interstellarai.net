@@ -163,8 +163,6 @@ STUB
 
     # shellcheck disable=SC1090
     source <(grep -E '^(INGEST|ARCHON)_LABELS=\(|^(STUCK_AGE|LAUNCH_BLOCKED_COOLDOWN|TRIAGE_SKIP_WINDOW)_SECONDS=|^SHIP_INPUT_MAX=' "$SCRIPT_FILE")
-    # shellcheck disable=SC1090
-    source <(awk -v q="'" '$0 ~ "^COVER_REFS_JQ=" { p = 1; print; next } p { print; if (substr($0, length($0)) == q) p = 0 }' "$SCRIPT_FILE")
     # shellcheck source=../lib/human-labels.sh
     source "$(dirname "$SCRIPT_FILE")/lib/human-labels.sh"
     # shellcheck source=../lib/archon-projects.sh
@@ -3178,6 +3176,65 @@ pr_json() {
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit 66 ')" -eq 0 ]
     [ "$(gh_calls -- 'issue comment 66 ')" -eq 0 ]
+}
+
+@test "cover: a trusted same-repo PR with a closing keyword holds the issue" {
+    echo '[{"number":66},{"number":68}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-ship-66 $'Fix auth\n\nCloses #66')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 1 ]
+    grep -q -- "issue comment 66 .*PR #65" "$GH_ARGV"
+}
+
+@test "cover: when labelling fails, hold_covered posts no hold comment and does not launch" {
+    echo '[{"number":66}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+    export GH_EDIT_RC=1
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 0 ]
+    grep -q "#66 — open PR #65 covers it, but could not label it archon:in-progress" "$LOGGED"
+}
+
+@test "cover: an unknown run list holds a spec-change PR launch without affecting ordinary PRs" {
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112')" > "$T/fixtures/prs.json"
+    archon_runs_known() { return 1; }
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — could not read the run list" "$LOGGED"
+
+    # Same on the Lachesis pickup path.
+    lachesis_on
+    next_offers alexsiri7/testproj 112
+    issue_json 112
+    : > "$GH_ARGV"; : > "$LOGGED"
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    grep -q "#112 — could not read the run list" "$LOGGED"
+
+    # An ordinary covering PR and an uncovered candidate are unaffected.
+    LACHESIS_PICKUP_ON=0
+    echo '[{"number":66},{"number":68}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
+    : > "$GH_ARGV"; : > "$LOGGED"
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
 }
 
 @test "unstick_stale does not hand settle a run log older than the in-progress label" {
