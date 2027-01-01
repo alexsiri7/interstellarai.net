@@ -631,3 +631,88 @@ calls() { grep -c "^$1" "$T/argv" || true; }
         [ "$(grep -c "^curl .*PR #$n on catscape" "$T/argv")" -eq 1 ]
     done
 }
+
+@test "transient read failures keep retrying and recover without spending the review-call cap (#624)" {
+    # 1. Missing restatement for two ticks, then screening writes it.
+    held catscape 55 "$SHA1" needs-owner-review
+    echo '{"title":"Bug: x","body":"RAW","labels":[{"name":"archon:auto-approved"},{"name":"archon:restated"}]}' > "$GH/issue-30.json"
+    # 2. Corrupt launch record for two ticks, then fixed.
+    held catscape 56 "$SHA1" needs-owner-review
+    files 56 .github/CODEOWNERS
+    view_set 56 '.headRefName = "archon/task-archon-ship-recover" | .body = "Fixes #31" | .closingIssuesReferences = [{number: 31}]'
+    mkdir -p "$TRUST_LAUNCH_DIR"
+    printf '1\tx\tarchon/task-archon-ship-recover\n' > "$TRUST_LAUNCH_DIR/catscape"
+    # 3. Merge precondition read fails for two ticks, then recovers; PR still has its full Claude attempt budget.
+    held catscape 57 "$SHA1" needs-owner-review
+    view_set 57 '.body = "Fixes #32" | .closingIssuesReferences = [{number: 32}]'
+
+    verdict approve; access safe
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [ "$(calls claude)" -eq 0 ]
+    for n in 55 56 57; do
+        [ "$(grep -c "^curl .*PR #$n on catscape" "$T/argv")" -eq 1 ]
+    done
+
+    # Recover all three reads; fail the first Claude call on #57 to prove its review-call cap was not spent.
+    mkdir -p "$SCREEN_RESTATE_DIR"
+    echo '{"v":1,"source":"feedback","type":"bug_report","summary":"Header fix","error_class":"","frames":[],"files":[],"repro":""}' > "$SCREEN_RESTATE_DIR/catscape-30.json"
+    printf '1\t31\tarchon/task-archon-ship-recover\n' > "$TRUST_LAUNCH_DIR/catscape"
+    CLAUDE_OUT='{"type":"result","is_error":true,"result":"transient"}' review catscape
+    [ "$(calls claude)" -eq 3 ]
+
+    # Second Claude call succeeds and approves all three PRs.
+    verdict approve; access safe
+    review catscape
+    for n in 55 56 57; do
+        [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-$n")" = approve ]
+    done
+    [ ! -e "$HELD_REVIEW_STATE/catscape-57.read-fails" ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-57.attempts" ]
+}
+
+@test "a failed review call followed by one diff failure does not queue the PR for the owner (#624)" {
+    held catscape 58 "$SHA1" needs-owner-review
+    # Run 1: single transient diff failure.
+    GH_DIFF_FAILS=1 review catscape
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    # Run 2: diff recovers (clearing its failure count), review call fails once.
+    CLAUDE_OUT='{"type":"result","is_error":true,"result":"transient"}' review catscape
+    [ "$(calls claude)" -eq 1 ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-58.diff-fails" ]
+    # Run 3: another single transient diff failure must not combine with either the review attempt or the earlier cleared diff failure.
+    GH_DIFF_FAILS=1 review catscape
+    [ "$(calls 'gh pr comment')" -eq 0 ]
+    [ ! -e "$OWNER_DIGEST_STATE/pending/catscape-58" ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-58" ]
+    # Run 4: diff recovers and review succeeds.
+    verdict approve
+    review catscape
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(cut -d' ' -f2 "$HELD_REVIEW_STATE/catscape-58")" = approve ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-58.diff-fails" ]
+}
+
+@test "a later head that fails review calls or persistent reads sends its own ntfy (#624)" {
+    # PR #59: review call failures across SHA1 then SHA2.
+    held catscape 59 "$SHA1" needs-owner-review
+    # PR #60: persistent read failures across SHA1 then SHA2.
+    held catscape 60 "$SHA1" needs-owner-review
+    view_set 60 '.body = "Fixes #32" | .closingIssuesReferences = [{number: 32}]'
+
+    export CLAUDE_OUT='{"type":"result","is_error":true,"result":"Not logged in"}'
+    for _ in 1 2 3; do
+        GH_ISSUE_BODY_FAIL=32 review catscape
+    done
+    [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 1 ]
+    [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 1 ]
+
+    # Push a new head on both PRs; both must notify again once at SHA2.
+    view_set 59 ".headRefOid = \"$SHA2\""
+    view_set 60 ".headRefOid = \"$SHA2\""
+    for _ in 1 2 3; do
+        GH_ISSUE_BODY_FAIL=32 review catscape
+    done
+    [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 2 ]
+    [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 2 ]
+}

@@ -19,7 +19,7 @@
 #     re-held, reviewable again, once it is CLEAN/UNSTABLE/BLOCKED with every
 #     other check green; under `hold`, skipped (left to whoever applied it).
 #   - Its diff is too large even without its test data (or stays unreadable
-#     for HELD_REVIEW_ATTEMPTS runs), it touches the factory's own checks or
+#     for HELD_REVIEW_ATTEMPTS consecutive runs), it touches the factory's own checks or
 #     access and comes from an issue only screening vetted, or its text or a
 #     linked issue's states a precondition to meet before it merges
 #     (lib/merge-precondition.sh, #325): no Claude call; the label stays, one
@@ -50,10 +50,12 @@
 #
 # Env: HELD_REVIEW_CLAUDE_DIR, HELD_REVIEW_MODEL, HELD_REVIEW_TIMEOUT,
 # HELD_REVIEW_MAX (reviews per run), HELD_REVIEW_MAX_DIFF_BYTES,
-# HELD_REVIEW_ATTEMPTS (failed attempts per head before one ntfy, or queueing
-# for the owner when the diff stays unreadable). State in
-# HELD_REVIEW_STATE (lib/held-review.sh), plus <project>-<pr>.attempts,
-# "<sha> <n>": failed attempts at that head.
+# HELD_REVIEW_ATTEMPTS (failed review calls per head before stopping and
+# sending one ntfy; also consecutive runs before queueing an unreadable diff
+# for the owner, or sending one ntfy per head on persistent pre-review read
+# failures while continuing to retry). State in HELD_REVIEW_STATE
+# (lib/held-review.sh), plus per-head "<sha> <n>" counters:
+# <project>-<pr>.attempts (review calls), .diff-fails, .read-fails.
 set -uo pipefail
 
 export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
@@ -219,7 +221,9 @@ hold_for_owner() {
   gh pr comment "$NUM" --repo "$REPO" \
     --body "Waiting for the owner: $1. The owner approves it with \`ops/cron/ops-approve.sh\`, which merges it."$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 || return 1
   held_review_set "$PROJECT" "$NUM" "$HEAD_SHA" owner "$LABEL" || return 1
-  rm -f "$HELD_REVIEW_STATE/$PROJECT-$NUM.attempts"
+  rm -f "$HELD_REVIEW_STATE/$PROJECT-$NUM.attempts" \
+        "$HELD_REVIEW_STATE/$PROJECT-$NUM.diff-fails" \
+        "$HELD_REVIEW_STATE/$PROJECT-$NUM.read-fails"
   decide owner "$1"
 }
 
@@ -319,9 +323,24 @@ linked_issues_text() {
   done
 }
 
-# record_attempt / skip <why> / field <jq> — for the PR the main loop is on.
-record_attempt() {
-  mkdir -p "$HELD_REVIEW_STATE" && echo "$HEAD_SHA $((N + 1))" > "$ATTEMPTS"
+# head_count <file> / note_read_failure <why> / skip <why> / field <jq> — for
+# the PR the main loop is on.
+head_count() {
+  local sha="" n=0
+  read -r sha n <<<"$(cat "$1" 2>/dev/null)"
+  { [ -n "$HEAD_SHA" ] && [ "$sha" = "$HEAD_SHA" ] && [[ "$n" =~ ^[0-9]+$ ]]; } || n=0
+  printf '%s' "$n"
+}
+note_read_failure() {
+  local n
+  n=$(( $(head_count "$READ_FAILS") + 1 ))
+  mkdir -p "$HELD_REVIEW_STATE" && echo "$HEAD_SHA $n" > "$READ_FAILS"
+  if [ "$n" -ge "$HELD_REVIEW_ATTEMPTS" ]; then
+    trust_notify_once "$PROJECT" held-review-read-failed "$NUM-${HEAD_SHA:0:10}" \
+      "held-pr-review could not read PR #$NUM on $PROJECT at ${HEAD_SHA:0:10} ($1) for $n runs (will keep retrying; see held-pr-review.log). https://github.com/$REPO/pull/$NUM" \
+      "Held PR review failing"
+  fi
+  skip "$1 (read failure $n)"
 }
 skip() { log "$PROJECT: PR #$NUM: skipped: $*"; N_SKIPPED=$((N_SKIPPED + 1)); }
 field() { printf '%s' "$VIEW" | jq -r "$1" 2>/dev/null; }
@@ -340,7 +359,8 @@ for PROJECT in "${PROJECTS[@]}"; do
   OPEN=" $(printf '%s' "$LIST" | jq -r '[.[].number] | join(" ")' 2>/dev/null) "
   for f in "$HELD_REVIEW_STATE/$PROJECT-"*; do
     [ -f "$f" ] || continue
-    n="${f##*/}"; n="${n#"$PROJECT-"}"; n="${n%.attempts}"
+    n="${f##*/}"; n="${n#"$PROJECT-"}"
+    n="${n%.attempts}"; n="${n%.diff-fails}"; n="${n%.read-fails}"
     [[ "$n" =~ ^[0-9]+$ ]] || continue
     [[ "$OPEN" == *" $n "* ]] || rm -f "$f"
   done
@@ -384,31 +404,25 @@ for PROJECT in "${PROJECTS[@]}"; do
 
     ISSUES=$(linked_issue_numbers <<<"$VIEW")
     NOTE_ON="${ISSUES%%$'\n'*}"; NOTE_ON="${NOTE_ON:-$NUM}"
-
-    ATTEMPTS="$HELD_REVIEW_STATE/$PROJECT-$NUM.attempts"
-    N=0; read -r TRIED_SHA N <<<"$(cat "$ATTEMPTS" 2>/dev/null)"
-    { [ "${TRIED_SHA:-}" = "$HEAD_SHA" ] && [[ "${N:-}" =~ ^[0-9]+$ ]]; } || N=0
-    if [ "$N" -ge "$HELD_REVIEW_ATTEMPTS" ]; then
-      trust_notify_once "$PROJECT" held-review-failed "$NUM" \
-        "held-pr-review could not review PR #$NUM on $PROJECT at ${HEAD_SHA:0:10} in $N attempts (see held-pr-review.log). https://github.com/$REPO/pull/$NUM" \
-        "Held PR review failing"
-      skip "review failed $N times at this head"; continue
-    fi
+    DIFF_FAILS="$HELD_REVIEW_STATE/$PROJECT-$NUM.diff-fails"
+    READ_FAILS="$HELD_REVIEW_STATE/$PROJECT-$NUM.read-fails"
 
     if ! gh pr diff "$NUM" --repo "$REPO" --name-only > "$TMP/files" 2>/dev/null \
        || ! gh pr diff "$NUM" --repo "$REPO" > "$TMP/diff" 2>/dev/null; then
-      if [ $((N + 1)) -ge "$HELD_REVIEW_ATTEMPTS" ]; then
+      DIFF_N=$(( $(head_count "$DIFF_FAILS") + 1 ))
+      if [ "$DIFF_N" -ge "$HELD_REVIEW_ATTEMPTS" ]; then
         if hold_for_owner "its diff could not be read (often because it is too large for GitHub to render)"; then
           N_OWNER=$((N_OWNER + 1))
         else
           skip "could not read the diff, and could not queue, comment or record it; next run"
         fi
       else
-        record_attempt
-        skip "could not read the diff (attempt $((N + 1)) of $HELD_REVIEW_ATTEMPTS)"
+        mkdir -p "$HELD_REVIEW_STATE" && echo "$HEAD_SHA $DIFF_N" > "$DIFF_FAILS"
+        skip "could not read the diff (attempt $DIFF_N of $HELD_REVIEW_ATTEMPTS)"
       fi
       continue
     fi
+    rm -f "$DIFF_FAILS"
     if HITS=$(held_review_owner_hits "$TMP/files" "$TMP/diff" "$PROJECT"); then
       HITS=$(printf '%s\n' "$HITS" | paste -sd ';' - | sed 's/;/; /g')
     else
@@ -426,8 +440,8 @@ for PROJECT in "${PROJECTS[@]}"; do
       continue
     fi
     if ! linked_issues_text "$ISSUES" "$TMP/issues"; then
-      record_attempt
-      skip "could not read a linked issue, or its restatement is not on record (attempt $((N + 1)) of $HELD_REVIEW_ATTEMPTS)"; continue
+      note_read_failure "could not read a linked issue, or its restatement is not on record"
+      continue
     fi
     # Text from a public form must not decide who has access, whatever a review
     # says of the result. The issues it may have been launched for count as linked ones.
@@ -444,8 +458,8 @@ for PROJECT in "${PROJECTS[@]}"; do
         esac
       done
       if [ "$SOURCE_READ" != ok ]; then
-        record_attempt
-        skip "could not read a linked issue's label history, or which issue its run was launched for (attempt $((N + 1)) of $HELD_REVIEW_ATTEMPTS)"; continue
+        note_read_failure "could not read a linked issue's label history, or which issue its run was launched for"
+        continue
       fi
       if [ -n "$SCREENED" ]; then
         if hold_for_owner "it is built from text nobody vetted (issue #$SCREENED came through a public form) and touches $HITS"; then
@@ -461,8 +475,8 @@ for PROJECT in "${PROJECTS[@]}"; do
     PRECONDITION=0
     merge_precondition_find "$REPO" "$VIEW" >/dev/null || PRECONDITION=$?
     if [ "$PRECONDITION" = 2 ]; then
-      record_attempt
-      skip "could not read it or a linked issue for a merge precondition (attempt $((N + 1)) of $HELD_REVIEW_ATTEMPTS)"; continue
+      note_read_failure "could not read it or a linked issue for a merge precondition"
+      continue
     fi
     if [ "$PRECONDITION" = 0 ]; then
       if hold_for_owner "its text names a precondition only the owner can meet before it merges"; then
@@ -472,9 +486,18 @@ for PROJECT in "${PROJECTS[@]}"; do
       fi
       continue
     fi
+    rm -f "$READ_FAILS"
 
+    ATTEMPTS="$HELD_REVIEW_STATE/$PROJECT-$NUM.attempts"
+    N=$(head_count "$ATTEMPTS")
+    if [ "$N" -ge "$HELD_REVIEW_ATTEMPTS" ]; then
+      trust_notify_once "$PROJECT" held-review-failed "$NUM-${HEAD_SHA:0:10}" \
+        "held-pr-review could not review PR #$NUM on $PROJECT at ${HEAD_SHA:0:10} in $N attempts (see held-pr-review.log). https://github.com/$REPO/pull/$NUM" \
+        "Held PR review failing"
+      skip "review failed $N times at this head"; continue
+    fi
     if [ "$REVIEWS" -ge "$HELD_REVIEW_MAX" ]; then skip "$HELD_REVIEW_MAX reviews already this run"; continue; fi
-    record_attempt
+    mkdir -p "$HELD_REVIEW_STATE" && echo "$HEAD_SHA $((N + 1))" > "$ATTEMPTS"
     REVIEWS=$((REVIEWS + 1))
     review_prompt "$VIEW" "$TMP/issues" "$TMP/diff" > "$TMP/prompt"
     if ! VERDICT_JSON=$(run_review "$TMP/prompt"); then
