@@ -629,8 +629,9 @@ list_prs() {
 # from the base branch) that fails a PR doing anything on the repo's denylist
 # (.github/unsafe-change.yml: CI/deploy/infra paths, secrets/auth paths, new
 # dependencies, process/env/socket code, migrations beyond the app schema).
-# Required before merging a PR built from an issue only automated screening
-# vetted (lib/screen.sh: archon:auto-approved; see pr_screened_issues).
+# Every factory PR in a repo with the policy needs a finished verdict on its
+# head before merging (pr_merge_decision); one from an issue only automated
+# screening vetted additionally needs a fresh pass (pr_scope_decision).
 UNSAFE_CHANGE_CHECK="${UNSAFE_CHANGE_CHECK:-unsafe-change}"
 UNSAFE_CHANGE_POLICY="${UNSAFE_CHANGE_POLICY:-.github/unsafe-change.yml}"
 
@@ -748,6 +749,43 @@ pr_screened_issues() {
   echo "ok$screened"
 }
 
+# unsafe_change_state <view-json> — what the head's unsafe-change check says:
+# SUCCESS, FAILURE (also skipped or neutral: no pass), PENDING (also refused over
+# billing, or why it failed cannot be read) or MISSING. Return 1 when it cannot
+# be parsed.
+unsafe_change_state() {
+  local checks entry rc=0 kept=""
+  checks=$(printf '%s' "$1" | jq -ce --arg c "$UNSAFE_CHANGE_CHECK" \
+    '{statusCheckRollup: [.statusCheckRollup[]? | select((.name // .context) == $c)]}' 2>/dev/null) || return 1
+  ci_view_refused "$(project_repo "$PROJECT")" "$checks" || rc=$?
+  [ "$rc" = 1 ] || { echo PENDING; return; }
+  # The newest run says something, so an older one that was refused says nothing.
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    rc=0
+    ci_view_refused "$(project_repo "$PROJECT")" "{\"statusCheckRollup\":[$entry]}" || rc=$?
+    case "$rc" in 0) ;; 1) kept+="$entry"$'\n' ;; *) echo PENDING; return ;; esac
+  done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
+  # Every other rollup entry of that name must pass: another workflow can publish
+  # a job called unsafe-change too.
+  printf '%s' "$kept" | jq -ser "$_NEWEST_CHECK_RUNS_JQ"'
+    if length == 0 then "MISSING"
+    elif all(outcome == "SUCCESS") then "SUCCESS"
+    elif any(failed_outcome or (outcome | IN("SKIPPED", "NEUTRAL"))) then "FAILURE"
+    else "PENDING" end' 2>/dev/null
+}
+
+# unsafe_change_policy — exit 0 when the repo has an unsafe-change policy, 1 when
+# it has none, 2 when that cannot be read.
+unsafe_change_policy() {
+  local err
+  err=$(gh api "repos/$(project_repo "$PROJECT")/contents/$UNSAFE_CHANGE_POLICY" --jq .path 2>&1 >/dev/null) && return 0
+  [[ "$err" != *"HTTP 404"* ]] || return 1
+  err="${err%%$'\n'*}"
+  log "$PROJECT: could not read $UNSAFE_CHANGE_POLICY${err:+: ${err:0:200}}" >&2
+  return 2
+}
+
 # pr_scope_decision <number> <view-json> <author> <headRefName> — prints ok,
 # wait or hold <why>. ok: the PR has no screened-only source issue
 # (pr_screened_issues), or its unsafe-change check passed after the labels it
@@ -758,31 +796,11 @@ pr_screened_issues() {
 # be established. Every step fails closed: this decision is what keeps a PR
 # built from a screened public issue from merging something on the denylist.
 pr_scope_decision() {
-  local pr="$1" view="$2" screened checks entry rc kept="" state factory=0
+  local pr="$1" view="$2" screened state factory=0
   screened=$(pr_screened_issues "$@")
   case "$screened" in ok|"hold "*) echo "$screened"; return ;; esac
   screened="${screened#ok}"
-  if ! checks=$(printf '%s' "$view" | jq -ce --arg c "$UNSAFE_CHANGE_CHECK" \
-        '{statusCheckRollup: [.statusCheckRollup[]? | select((.name // .context) == $c)]}' 2>/dev/null); then
-    echo "hold could not parse the checks of PR #$pr"; return
-  fi
-  rc=0
-  ci_view_refused "$(project_repo "$PROJECT")" "$checks" || rc=$?
-  [ "$rc" = 1 ] || { echo wait; return; }
-  # The newest run says something, so an older one that was refused says nothing.
-  while IFS= read -r entry; do
-    [ -n "$entry" ] || continue
-    rc=0
-    ci_view_refused "$(project_repo "$PROJECT")" "{\"statusCheckRollup\":[$entry]}" || rc=$?
-    case "$rc" in 0) ;; 1) kept+="$entry"$'\n' ;; *) echo wait; return ;; esac
-  done < <(jq -c '.statusCheckRollup[]' <<<"$checks")
-  # Every other rollup entry of that name must pass: another workflow can publish
-  # a job called unsafe-change too.
-  if ! state=$(printf '%s' "$kept" | jq -ser "$_NEWEST_CHECK_RUNS_JQ"'
-        if length == 0 then "MISSING"
-        elif all(outcome == "SUCCESS") then "SUCCESS"
-        elif any(failed_outcome or (outcome | IN("SKIPPED", "NEUTRAL"))) then "FAILURE"
-        else "PENDING" end' 2>/dev/null); then
+  if ! state=$(unsafe_change_state "$view"); then
     echo "hold could not parse the checks of PR #$pr"; return
   fi
   case "$state" in
@@ -792,12 +810,83 @@ pr_scope_decision() {
     FAILURE) echo "hold $UNSAFE_CHANGE_CHECK check failed (screened issue${screened})" ;;
     PENDING) echo wait ;;
     *)
-      if gh api "repos/$(project_repo "$PROJECT")/contents/$UNSAFE_CHANGE_POLICY" --jq .path >/dev/null 2>&1; then
+      if unsafe_change_policy; then
         echo wait
       else
         echo "hold no $UNSAFE_CHANGE_POLICY in this repo (screened issue${screened})"
       fi ;;
   esac
+}
+
+# pr_merge_decision <number> <view-json> <author> <headRefName> <skip scope 0|1>
+# — pr_scope_decision's answer (ok when <skip scope> is 1: held-pr-review
+# approved the head, or the caller checks only for a missing verdict because it
+# cannot label a hold), or, for a factory PR whose head has no unsafe-change
+# verdict in a repo with the policy: missing when the check left nothing on it,
+# wait while it may still come (#625).
+pr_merge_decision() {
+  local scope=ok state rc=0
+  [ "$5" = 1 ] || scope=$(pr_scope_decision "$1" "$2" "$3" "$4")
+  case "$scope" in "hold "*) echo "$scope"; return ;; esac
+  trust_is_factory_pr "$3" "$4" || { echo "$scope"; return; }
+  state=$(unsafe_change_state "$2") || state=PENDING
+  case "$state" in SUCCESS|FAILURE) echo "$scope"; return ;; esac
+  unsafe_change_policy || rc=$?
+  case "$rc:$state" in
+    1:*) echo "$scope" ;;
+    0:MISSING) echo missing ;;
+    *) echo wait ;;
+  esac
+}
+
+# run_not_started_reason <run url> — GitHub's reason, from the run's public page:
+# the API does not carry it. Nothing when it cannot be read.
+run_not_started_reason() {
+  local page
+  page=$(curl -fsSL --max-time 20 "$1" 2>/dev/null) || return 0
+  printf '%s' "$page" | tr '\n' ' ' \
+    | sed -n 's/.*data-target="annotation-message\.annotationContainer"[^>]*>\(.*\)/\1/p' \
+    | sed 's/<button.*//; s/<[^>]*>//g; s/&quot;/"/g; s/&#39;/'"'"'/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g' \
+    | tr -d '[:cntrl:]' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-400
+}
+
+# report_missing_verdict <number> <headRefOid> <headRefName> — a PR
+# pr_merge_decision called missing.
+report_missing_verdict() {
+  local pr="$1" repo="$(project_repo "$PROJECT")" json err run url wf at last last_at reason
+  log "$PROJECT: PR #$pr — waiting for the $UNSAFE_CHANGE_CHECK check before merging: it left no verdict on ${2:0:7}"
+  if ! json=$(gh api "repos/$repo/actions/runs?head_sha=$2&per_page=100" 2>&1) \
+     || ! run=$(printf '%s' "$json" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '.workflow_runs | arrays
+           | map(select(.name == $c or ((.path // "") | test("/" + $c + "\\.ya?ml$"))))
+           | max_by(.created_at) // {}
+           | if .conclusion == "startup_failure" then "\(.workflow_id) \(.created_at) \(.html_url)" else "-" end' 2>/dev/null); then
+    err="${json%%$'\n'*}"
+    log "$PROJECT: PR #$pr — could not read workflow runs${err:+: ${err:0:200}}; retrying next tick"
+    deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; could not read workflow runs"
+    return 0
+  fi
+  if [ "$run" != - ]; then
+    read -r wf at url <<<"$run"
+    if ! json=$(gh api "repos/$repo/actions/workflows/$wf/runs?status=success&per_page=1" 2>&1) \
+       || ! last=$(printf '%s' "$json" | jq -er '.workflow_runs | arrays | .[0] // {} | "\(.id // 0) \(.created_at // "")"' 2>/dev/null); then
+      err="${json%%$'\n'*}"
+      log "$PROJECT: PR #$pr — could not read workflow history${err:+: ${err:0:200}}; retrying next tick"
+      deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; could not read workflow history"
+      return 0
+    fi
+    read -r last last_at <<<"$last"
+    if [[ ! "$last_at" > "$at" ]]; then
+      if ! trust_notified "$PROJECT" unsafe-change-not-started "$last"; then
+        reason=$(run_not_started_reason "$url")
+        trust_notify_once "$PROJECT" unsafe-change-not-started "$last" \
+          "The $UNSAFE_CHANGE_CHECK check on $PROJECT does not start, so its factory PRs wait unmerged (first: #$pr). Once it starts again, push to each waiting PR or edit its description to run it. GitHub: ${reason:-the reason is on the run page.} $url" \
+          "$UNSAFE_CHANGE_CHECK check not starting on $PROJECT"
+      fi
+      deadline_mark check-not-started "$PROJECT" "$pr" "$2" "$3" "$UNSAFE_CHANGE_CHECK workflow did not start ($url)"
+      return 0
+    fi
+  fi
+  deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; edit its description to start it"
 }
 
 # sync_source_vetted_label <number> <author> <headRefName> — make a factory PR
@@ -897,7 +986,9 @@ The factory cannot confirm it is met. Remove the \`$HOLD_LABEL\` label once it i
 # held_review_merge_gate <number> <headRefOid> <view-json> — what
 # held-pr-review.sh's record (lib/held-review.sh) lets Phase 1 do with an
 # unlabelled PR it lists. Sets HELD_APPROVED=1 when the review approved this
-# very head: the merge skips the scope check and is pinned to that head. Exit
+# very head: the merge skips pr_scope_decision and is pinned to that head (a
+# factory PR in a repo with the policy still needs a finished unsafe-change
+# verdict on its head, which may be a failed one). Exit
 # 1, with a log line, when the PR must not merge this tick: the review blocked
 # this head (Phase 2 corrects it), or the head moved since the review. A moved
 # head is held again for another review, except a $TRUST_HELD_LABEL record
@@ -1326,21 +1417,31 @@ for PROJECT in "${PROJECTS[@]}"; do
     [ -n "$PR" ] || continue
     if [ "$STATE" != CLEAN ] && ! held_review_get "$PROJECT" "$PR" >/dev/null; then
       # Not CLEAN with no held-review record: this got here only because a
-      # required check (usually unsafe-change) failed, so it will never reach
-      # the merge attempt below — but a PR built from a screened issue still
-      # needs the label that routes it to held-pr-review.sh, or it never gets
-      # reviewed at all (#267 R1). Only once its other checks are green: until
-      # then held-pr-review.sh cannot review it and would take the label off
-      # again, while the label keeps Phase 2 and pipeline-health from fixing it.
+      # required check (usually unsafe-change) failed or never started, so it
+      # will never reach the merge attempt below — but a PR built from a
+      # screened issue still needs the label that routes it to
+      # held-pr-review.sh, or it never gets reviewed at all (#267 R1), and a
+      # missing unsafe-change verdict still needs to be reported (#625). Only
+      # once its other checks are green: until then held-pr-review.sh cannot
+      # review it and would take the label off again, while the label keeps
+      # Phase 2 and pipeline-health from fixing it.
       pr_on_hold "$PR" "$HOLD" && continue
       if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) \
-         && [ "$(checks_but_scope "$SCOPE_JSON")" = green ]; then
-        SCOPE=$(pr_scope_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD")
-        case "$SCOPE" in
-          ok|wait) ;;
-          *)
-            log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
-            gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+         && OTHER_CHECKS=$(checks_but_scope "$SCOPE_JSON"); then
+        case "$OTHER_CHECKS" in
+          green)
+            SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
+            case "$SCOPE" in
+              ok|wait) ;;
+              missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
+              *)
+                log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
+                gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+            esac ;;
+          none)
+            if [ "$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then
+              report_missing_verdict "$PR" "$SHA" "$HEAD"
+            fi ;;
         esac
       fi
       continue
@@ -1381,18 +1482,22 @@ for PROJECT in "${PROJECTS[@]}"; do
     # never merges unattended (impackto-ops, 2026-11-22: onboarded before CI).
     if ! jq -e '(.statusCheckRollup // []) | length > 0' <<<"$MERGE_JSON" >/dev/null 2>&1; then
       log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
+      if [ "$(pr_merge_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then
+        report_missing_verdict "$PR" "$SHA" "$HEAD"
+      fi
       continue
     fi
     held_review_merge_gate "$PR" "$SHA" "$MERGE_JSON" || continue
     [ "$STATE" = CLEAN ] || [ "$HELD_APPROVED" = 1 ] || continue
     log "$PROJECT: PR #$PR is $STATE — merging directly"
-    # A PR built from an issue only automated screening vetted merges only
-    # once the repo's unsafe-change scope check passed, or held-pr-review
-    # approved its head.
-    SCOPE=ok
-    [ "$HELD_APPROVED" = 1 ] || SCOPE=$(pr_scope_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD")
+    # Every factory PR in a repo with the policy needs a finished unsafe-change
+    # verdict on its head (even when held-pr-review approved it); a PR from an
+    # issue only automated screening vetted also needs a fresh pass unless
+    # held-pr-review approved this head.
+    SCOPE=$(pr_merge_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD" "$HELD_APPROVED")
     case "$SCOPE" in
       ok) ;;
+      missing) report_missing_verdict "$PR" "$SHA" "$HEAD"; continue ;;
       wait)
         log "$PROJECT: PR #$PR — waiting for the $UNSAFE_CHANGE_CHECK check before merging"
         continue ;;

@@ -47,6 +47,7 @@ setup() {
     cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_ARGV"
+case "$1 $2" in "api repos/"*"/contents/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac   # no unsafe-change policy
 if [ "$1 $2" = "pr list" ]; then printf '%s' "$GH_PR_LIST"; fi
 if [ "$1 $2" = "pr view" ]; then printf '{"title":"t","body":"%s","statusCheckRollup":[]}' "${GH_PR_BODY:-b}"; fi
 [ "$1 $2" = "issue view" ] && printf '{"labels":[]}'

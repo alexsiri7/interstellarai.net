@@ -35,6 +35,15 @@
 #                 maintenance rebase or a skip while a run holds the branch
 #                 does not reset the clock. The reason carries the review's
 #                 "action: <value>".
+#   no-verdict    pr-maintenance: a factory PR in a repo with
+#                 .github/unsafe-change.yml whose head carries no unsafe-change
+#                 check at all (when not an ongoing startup_failure outage —
+#                 including no run, recovery since, or a failed run lookup).
+#                 Gets the 12h ntfy only, never a salvage.
+#   check-not-started  pr-maintenance: a factory PR waiting out an ongoing
+#                 startup_failure outage of unsafe-change (reported once per
+#                 repository outage). Parks the PR for pipeline-health's
+#                 check_progress; never sends a 12h ntfy and never salvages.
 #
 # One file per item in DEADLINE_STATE_DIR, "<kind>--<project>--<number>", of
 # key=value lines: first_seen, last_seen (epochs), sha, branch, reason,
@@ -62,7 +71,8 @@
 #     (ARCHON_RUNAS_PROTECTED_REPOS: the ntfy is enough there). Comments are
 #     re-checked right before the launch: an untrusted thread is never handed
 #     to an agent. ops-merge PRs get one comment per head sha instead.
-#     untrusted items get the ntfy only. A trial salvage whose fix run never
+#     untrusted and no-verdict items get the ntfy only; check-not-started
+#     items park without an ntfy or salvage. A trial salvage whose fix run never
 #     started in the DB (trial_fix_lost) ignores the prior salvage so the PR is
 #     tried again without waiting 24h.
 
@@ -121,7 +131,7 @@ _deadline_write() {
 deadline_mark() {
   local kind="$1" project="$2" num="$3" sha="${4:--}" branch="${5:-}" reason since="${7:-}"
   reason=$(_deadline_clean "${6:-}")
-  case "$kind" in failed-run|ops-merge|untrusted|needs-author|review-not-ready) ;; *) return 0 ;; esac
+  case "$kind" in failed-run|ops-merge|untrusted|needs-author|review-not-ready|no-verdict|check-not-started) ;; *) return 0 ;; esac
   [[ "$num" =~ ^[0-9]+$ && "$project" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
   mkdir -p "$DEADLINE_STATE_DIR" 2>/dev/null || return 0
   local f="$DEADLINE_STATE_DIR/$kind--$project--$num" now first notified salvaged salvaged_at
@@ -215,6 +225,7 @@ deadline_escalate() {
       log "deadline: $kind $project #$num not seen for $(( (now - last) / 3600 ))h — resolved"
       rm -f "$f"; continue
     fi
+    [ "$kind" = check-not-started ] && continue
     [ $((now - last)) -le "$DEADLINE_FRESH_SECONDS" ] || continue
     age=$((now - first))
     [ "$age" -ge "$DEADLINE_NOTIFY_SECONDS" ] || continue

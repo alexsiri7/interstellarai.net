@@ -59,7 +59,17 @@ if [ -n "${GH_JOBS:-}" ]; then
   esac
 fi
 # The unsafe-change policy file on the base branch: present when GH_POLICY is set.
-case "$1 $2" in "api repos/"*"/contents/"*) [ -n "${GH_POLICY:-}" ] && echo ".github/unsafe-change.yml" || exit 1 ;; esac
+case "$1 $2" in "api repos/"*"/contents/"*)
+  [ -z "${GH_POLICY_ERR:-}" ] || { echo "$GH_POLICY_ERR" >&2; exit 1; }
+  [ -n "${GH_POLICY:-}" ] && echo ".github/unsafe-change.yml" || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;; esac
+case "$1 $2" in
+  "api repos/"*"/actions/runs?head_sha="*)
+    [ -z "${GH_HEAD_RUNS_ERR:-}" ] || { echo "$GH_HEAD_RUNS_ERR" >&2; exit 1; }
+    printf '%s' "${GH_HEAD_RUNS:-}"; exit 0 ;;
+  "api repos/"*"/actions/workflows/5/runs?status=success"*)
+    [ -z "${GH_PASSED_RUNS_ERR:-}" ] || { echo "$GH_PASSED_RUNS_ERR" >&2; exit 1; }
+    printf '%s' "${GH_PASSED_RUNS:-}"; exit 0 ;;
+esac
 # repos/<owner>/<repo>/issues/<n>/events: a linked issue's events (fixture: JSON).
 case "$1 $2 $3" in "api --paginate repos/"*"/issues/"*"/events")
   [ -n "${GH_EVENTS_FAIL:-}" ] && exit 1
@@ -88,6 +98,7 @@ STUB
 #!/usr/bin/env bash
 if [ "${1:-}" = -K ]; then set -- "${@:3}" "$(sed -n 's/^url = "\(.*\)"$/\1/p' "$2")"; fi
 printf '%s\n' "$*" >> "$STUB_CURL_ARGV"
+case "$*" in *github.com/*/actions/runs/*) printf '%s' "${CURL_RUN_PAGE:-}" ;; esac
 exit "${CURL_RC:-0}"
 STUB
     chmod +x "$STUB_BIN/gh" "$STUB_BIN/archon" "$STUB_BIN/curl"
@@ -1128,6 +1139,166 @@ vetted() { gh_called '^pr edit 700 --add-label archon:source-vetted$'; }
     run "$CRON_DIR/pr-maintenance-cron.sh"
     ! gh_called '^pr merge'
     ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+}
+
+# ── no unsafe-change verdict on the head (#625) ──────────────────────────────
+
+not_labelled() { ! gh_called '^pr edit 700 --add-label needs-owner-review'; }
+not_started() { # not_started [id and time of the check's last pass]
+    export GH_POLICY=1
+    export GH_HEAD_RUNS='{"workflow_runs":[{"id":9,"name":"CI","workflow_id":4,"conclusion":"success","created_at":"2026-12-31T20:00:02Z"},
+        {"id":8,"name":"unsafe-change","path":".github/workflows/unsafe-change.yml","workflow_id":5,"conclusion":"startup_failure","created_at":"2026-12-31T20:00:00Z","html_url":"https://github.com/alexsiri7/proj/actions/runs/8"}]}'
+    export GH_PASSED_RUNS='{"workflow_runs":[{"id":'"${1:-3}"',"created_at":"'"${2:-2026-12-09T06:38:22Z}"'"}]}'
+    export CURL_RUN_PAGE='<div data-target="annotation-message.annotationContainer" class="text-small">
+        <div>GitHub restricts `pull_request_target` &amp; more. <a href="https://gh.io/x">https://gh.io/x</a></div>
+      </div> <button type="button">Show more</button>'
+}
+ran() { run "$CRON_DIR/pr-maintenance-cron.sh"; [ "$status" -eq 0 ]; }
+
+@test "verdict: a factory PR from an approved issue does not merge without one, and is put on the clock" {
+    approved 44; scoped_pr none
+    export GH_POLICY=1 GH_HEAD_RUNS='{"workflow_runs":[]}'
+    ran
+    [[ "$output" == *"PR #700 — waiting for the unsafe-change check before merging: it left no verdict on abc700"* ]]
+    not_merged; not_labelled
+    [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    [ "$(ntfys)" -eq 0 ]
+    # One that has passed merges, vetted label and all.
+    scoped_pr SUCCESS; vetted_label
+    ran
+    gh_called '^pr merge 700 '
+}
+
+@test "verdict: a check that does not start is reported once per repository, with GitHub's reason" {
+    approved 44; scoped_pr none; not_started
+    ran; ran
+    GH_PR_LIST=$(jq -c '.[0].number = 701' <<<"$GH_PR_LIST")
+    ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 1 ]
+    [ "$(grep -c 'actions/runs/8$' "$STUB_CURL_ARGV")" -eq 1 ]
+    grep -qF 'GitHub: GitHub restricts `pull_request_target` & more. https://gh.io/x https://github.com/alexsiri7/proj/actions/runs/8' "$STUB_CURL_ARGV"
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--701" ]
+    # It passed on another PR since and stopped again: a new outage.
+    not_started 7 2026-12-30T00:00:00Z
+    ran
+    [ "$(ntfys)" -eq 2 ]
+}
+
+@test "verdict: a pending check waits without merging, including past a held-pr-review approval" {
+    approved 44; scoped_pr ""
+    export GH_POLICY=1
+    ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    [ ! -e "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    # A held-pr-review approval at the head still waits while unsafe-change is running.
+    scoped_pr_at "" BLOCKED
+    held_record "$SHA700" approve
+    ran
+    not_merged
+    [ -e "$HOME/.archon/state/held-review/proj-700" ]
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+}
+
+@test "verdict: a head with no other check still reports an outage or goes on the clock, and never merges" {
+    approved 44; scoped_pr none; not_started
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = []' <<<"$GH_PR_VIEW")
+    ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 1 ]
+    [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    # Same when the factory PR has no launch record (unknown source issue): still reports, never merges or labels.
+    rm -rf "$HOME/.archon/state/deadlines" "$HOME/.archon/state/untrusted"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    scoped_pr none; not_started
+    rm -rf "$HOME/.archon/state/launches"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = []' <<<"$GH_PR_VIEW")
+    ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 1 ]
+    [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    # BLOCKED with no checks at all and no launch record: marked no-verdict, never labelled.
+    rm -rf "$HOME/.archon/state/deadlines"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    scoped_pr none BLOCKED
+    rm -rf "$HOME/.archon/state/launches"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = []' <<<"$GH_PR_VIEW")
+    GH_POLICY=1 GH_HEAD_RUNS='{"workflow_runs":[]}' ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 0 ]
+    [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    # BLOCKED with no checks at all, no launch record and no policy: never labelled either.
+    rm -rf "$HOME/.archon/state/deadlines"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    GH_POLICY="" ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    [ ! -e "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    # BLOCKED with another check failing is left alone (neither reported nor marked).
+    rm -rf "$HOME/.archon/state/deadlines"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    approved 44; scoped_pr none BLOCKED
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = [{"name":"CI","conclusion":"FAILURE"}]' <<<"$GH_PR_VIEW")
+    GH_POLICY=1 GH_HEAD_RUNS='{"workflow_runs":[]}' ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+}
+
+@test "verdict: a failed run lookup logs GitHub's error and marks no-verdict" {
+    approved 44; scoped_pr none
+    export GH_POLICY=1
+    GH_HEAD_RUNS_ERR="gh: Internal Server Error (HTTP 500)" ran
+    not_merged
+    [[ "$output" == *"could not read workflow runs: gh: Internal Server Error (HTTP 500)"* ]]
+    [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    rm -rf "$HOME/.archon/state/deadlines"
+    not_started
+    GH_PASSED_RUNS_ERR="gh: Service Unavailable (HTTP 503)" ran
+    not_merged
+    [[ "$output" == *"could not read workflow history: gh: Service Unavailable (HTTP 503)"* ]]
+    [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+}
+
+@test "verdict: once the check starts again, a PR it skipped goes on the clock instead" {
+    approved 44; scoped_pr none; not_started 12 2026-12-31T22:00:00Z
+    ran
+    not_merged
+    [ "$(ntfys)" -eq 0 ]
+    [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+}
+
+@test "verdict: a reason that cannot be read still reports the run" {
+    approved 44; scoped_pr none BLOCKED; not_started
+    CURL_RUN_PAGE="" ran
+    [ "$(ntfys)" -eq 1 ]
+    grep -qF 'the reason is on the run page. https://github.com/alexsiri7/proj/actions/runs/8' "$STUB_CURL_ARGV"
+}
+
+@test "verdict: a held-pr-review approval does not stand in for a missing one" {
+    scoped_pr_at none; not_started
+    held_record "$SHA700" approve
+    ran
+    not_merged
+    [ -e "$HOME/.archon/state/held-review/proj-700" ]
+    [ "$(ntfys)" -eq 1 ]
+}
+
+@test "verdict: a policy that cannot be read waits; a PR the factory did not write needs none" {
+    approved 44; scoped_pr none
+    GH_POLICY_ERR="gh: Bad Gateway (HTTP 502)" ran
+    not_merged; not_labelled
+    [[ "$output" == *"could not read .github/unsafe-change.yml: gh: Bad Gateway (HTTP 502)"* ]]
+    export GH_POLICY=1
+    GH_PR_LIST="[$(pr 700 false CLEAN alexsiri7 false feature/x)]"
+    ran
+    gh_called '^pr merge 700 '
 }
 
 # ── fail-closed edges (a full disk, a broken tool) ───────────────────────────
