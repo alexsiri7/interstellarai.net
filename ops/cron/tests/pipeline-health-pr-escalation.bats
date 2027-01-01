@@ -193,8 +193,6 @@ JSON
     unset _ARCHON_TRUST_SH TRUSTED_AUTHORS TRUSTED_ISSUE_BOTS TRUSTED_MERGE_ONLY_AUTHORS
     # shellcheck source=../lib/trust.sh
     source "$(dirname "$SCRIPT_FILE")/lib/trust.sh"
-    # shellcheck source=../lib/check-runs.sh
-    source "$(dirname "$SCRIPT_FILE")/lib/check-runs.sh"
     load_fn sha_attempt_decide
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
     load_fn check_stuck_prs
@@ -220,10 +218,9 @@ JSON
     BASE_DIR="$STATE_DIR/repos"
     mkdir -p "$BASE_DIR/test-project/.git" "$STATE_DIR/escalated" "$STATE_DIR/stuck-pr"
     MAX_ATTEMPTS=3
+    TRUST_HELD_LABEL=needs-owner-review
     trust_filter_prs() { cat; }
     trust_comments_ok() { return 0; }
-    # shellcheck source=../lib/check-runs.sh
-    source "$(dirname "$SCRIPT_FILE")/lib/check-runs.sh"
     load_fn sha_attempt_decide
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
     load_fn check_stuck_prs
@@ -236,25 +233,4 @@ JSON
 
     check_stuck_prs "test-project"
     [ "$(issues)" -eq 1 ]
-}
-
-@test "check_stuck_prs never escalates a held PR or an UNSTABLE PR failing only unsafe-change (#624)" {
-    BASE_DIR="$STATE_DIR/repos"
-    mkdir -p "$BASE_DIR/test-project/.git" "$STATE_DIR/escalated"
-    MAX_ATTEMPTS=3
-    trust_filter_prs() { cat; }
-    trust_comments_ok() { return 0; }
-    # shellcheck source=../lib/check-runs.sh
-    source "$(dirname "$SCRIPT_FILE")/lib/check-runs.sh"
-    load_fn sha_attempt_decide
-    health_launch_gate() { :; }
-    load_fn check_stuck_prs
-    PR_LIST_FIXTURE='[
-      {"number":61,"title":"held","headRefName":"archon/a","headRefOid":"s61","isDraft":false,"updatedAt":"2026-01-01T00:00:00Z","mergeStateStatus":"UNSTABLE","labels":[{"name":"needs-owner-review"}],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]},
-      {"number":62,"title":"unlabelled","headRefName":"archon/b","headRefOid":"s62","isDraft":false,"updatedAt":"2026-01-01T00:00:00Z","mergeStateStatus":"UNSTABLE","labels":[{"name":"archon:source-vetted"}],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]}]'
-
-    local tick
-    for tick in 1 2 3 4 5; do check_stuck_prs "test-project"; done
-    [ "$(issues)" -eq 0 ]
-    [ ! -e "$STATE_DIR/stuck-pr" ]
 }

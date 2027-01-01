@@ -3048,24 +3048,20 @@ check_stuck_prs() {
   #   - are not CLEAN (would be merged by Phase 1)
   #   - are not BLOCKED (CI failing, caught by check_pr_ci_retry)
   #   - are not held (`hold` or $TRUST_HELD_LABEL)
-  #   - are not UNSTABLE solely because unsafe-change (or safe-change) failed:
-  #     no maintenance retry can turn that check green, and pr-maintenance
-  #     holds it for held-pr-review once reviewed ready (#624)
   #   - haven't been updated in >2h
   # gh's --jq takes no --arg, so the cutoff goes to a standalone jq. A failed
   # listing is logged, never read as "no stuck PRs": that would switch the
   # check off silently, tick after tick.
   local open_prs stuck_prs
   if ! open_prs=$(gh pr list --repo "$(project_repo "$project")" --state open \
-      --json number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus,labels,statusCheckRollup 2>/dev/null) \
-    || ! stuck_prs=$(jq -r --arg cutoff "$cutoff_iso" --arg held "${TRUST_HELD_LABEL:-needs-owner-review}" "$_NEWEST_CHECK_RUNS_JQ"'
+      --json number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus,labels 2>/dev/null) \
+    || ! stuck_prs=$(jq -r --arg cutoff "$cutoff_iso" --arg held "$TRUST_HELD_LABEL" '
     [.[] | select(.headRefName | startswith("archon/"))
          | select(.isDraft == false)
          | select(.mergeStateStatus != "CLEAN")
          | select(.mergeStateStatus != "BLOCKED")
          | select(.updatedAt < $cutoff)
          | select((.labels // []) | map(.name) | (index("hold") or index($held)) | not)
-         | select((.mergeStateStatus == "UNSTABLE" and only_scope_check_failed) | not)
          | [(.number|tostring), .headRefOid, .mergeStateStatus, .title]
          | @tsv] | .[]' <<< "$open_prs" 2>/dev/null); then
     log "$project: stuck-PR listing failed — skipping"

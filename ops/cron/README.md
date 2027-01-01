@@ -277,8 +277,10 @@ Then, for a PR with a screened source issue:
 
 - Check pending: the PR waits.
 - Check passed, but its newest run started before a screened source issue's `archon:auto-approved` or `archon:approved` label last changed: the check read the issue's labels when it ran, so it judged other labels (a "not applicable" from before screening, or a pass from before the owner's approval was taken off). On a factory PR the PR's own `archon:source-vetted` label (below) counts the same way, and no pass counts while the PR still carries it. `pr-maintenance` re-runs it (`gh run rerun`) and the PR waits. If it cannot be re-run, a label history cannot be read, or the re-run has not started by the next tick, the PR is held as for a failed check (#461).
-- Check failed, or the repo has no `.github/unsafe-change.yml` (`UNSAFE_CHANGE_POLICY`): the PR gets `needs-owner-review`, as does any other PR this gate holds, once its other checks are green (by the newest run of each). A non-draft fully trusted PR from an owner-vetted issue whose only failing check is `unsafe-change` (not refused over billing) gets `needs-owner-review` too, once it has a `ready` review report at its current head (#624). Until then it is neither merged nor labelled, so `pr-maintenance` and `pipeline-health` still repair it. Once labelled, the PR is treated like `hold`: `pr-maintenance` leaves it alone in every phase, `pr-review` does not review it, and `pipeline-health` does not start archon-assist on its CI or archon-pr-maintenance on it as stuck. The `unsafe-change` check (and the legacy `safe-change` name) never counts as red CI for that retry, nor as an `UNSTABLE` stuck PR when it is the only failing check. Every step of this decision fails closed, and a rollup with several entries named `unsafe-change` passes only if all of them pass.
+- Check failed, or the repo has no `.github/unsafe-change.yml` (`UNSAFE_CHANGE_POLICY`): the PR gets `needs-owner-review`, as does any other PR this gate holds, once its other checks are green (by the newest run of each). Until then it is neither merged nor labelled, so `pr-maintenance` and `pipeline-health` still repair it. Once labelled, the PR is treated like `hold`: `pr-maintenance` leaves it alone in every phase, `pr-review` does not review it, and `pipeline-health` does not start archon-assist on its CI or archon-pr-maintenance on it as stuck. The `unsafe-change` check (and the legacy `safe-change` name) never counts as red CI for that retry. Every step of this decision fails closed, and a rollup with several entries named `unsafe-change` passes only if all of them pass.
 - A held PR goes to `held-pr-review.sh` (below), not to the owner (#267). Its review either hands the PR back to the factory (approved: `pr-maintenance` merges it pinned to the reviewed head, skipping `pr_scope_decision`, though a factory PR in a repo with the policy still needs a finished `unsafe-change` verdict on that head — a failed one is enough; blocked: a review report Phase 2 corrects, and the corrected head is held and reviewed again), or keeps it for the owner's queue when the access review says it weakens the factory's own checks or grants access.
+
+Any other non-draft fully trusted PR (whether from an owner-vetted issue or with no source issue) whose only failing check is `unsafe-change` (not refused over billing) gets `needs-owner-review` too, once a `ready` review covers its current head (`lib/prior-review.sh`: at that head, or on an earlier head with an unchanged diff and no failed run on the branch; #624). Until then it stays unlabelled so `pr-maintenance` and `pipeline-health` still repair it; once labelled it goes through `held-pr-review.sh` and is treated like `hold` as above.
 
 For any ready factory PR in a repository with `.github/unsafe-change.yml` whose head has no finished `unsafe-change` verdict (only HTTP 404 means no policy; every step fails closed) — when it is `CLEAN` (even with no checks at all, which still never merges) or `UNSTABLE`/`BLOCKED` with no other check failing or pending:
 
@@ -796,8 +798,8 @@ head (reporting a `startup_failure` once per outage and parking its PRs as
 `check-not-started`, marking other heads with no check `no-verdict`), merges a PR from an
 issue only screening vetted once that check passed
 freshly, holds a factory PR whose source issue is unknown, holds any non-draft fully trusted PR
-whose only failing check is `unsafe-change` once it has a `ready` review at its current
-head (#624), and keeps the
+whose only failing check is `unsafe-change` once a `ready` review covers its current
+head (`lib/prior-review.sh`, #624), and keeps the
 `archon:source-vetted` label on the factory PRs that need no such check (#462, #625, see
 "Trust model"). Each tick it also detaches
 the worktree of every completed ship run whose PR is open (`runas_release_branch`; in
@@ -905,6 +907,11 @@ merged, whatever merged it (`lib/merged-reviews.sh`)
 `newest_review_report <project> <pr>`: the comment both `pr-review-cron.sh` and
 `pr-maintenance-cron.sh` take as the PR's latest review report.
 
+`prior_review_ready_covers <project> <pr> <head> <base branch> <head branch>`: whether a
+`ready` review report covers `<head>` (exact head, or unchanged diff with no failed run on
+the branch), shared by `prior_review_plan` and `pr-maintenance-cron.sh`'s `unsafe-change`
+hold (#624).
+
 `prior_review_plan <project> <pr> <head> <base branch> <head branch>`: what the PR's
 newest trusted review report saves `pr-review-cron.sh`, as one of three answers.
 
@@ -946,8 +953,7 @@ issue `archon:skipped` instead of leaving it `archon:in-progress`), zombie-run r
 disk pressure, stall detection, PR-CI retry (fires `archon-assist` on open archon PRs
 with failed CI), stuck-PR unblocking (fires `archon-pr-maintenance` on open non-draft
 archon PRs that are neither CLEAN nor BLOCKED, are not held by `hold` or
-`needs-owner-review`, are not UNSTABLE solely on `unsafe-change`, and have not been
-updated for 2h, trusted
+`needs-owner-review`, and have not been updated for 2h, trusted
 authors and comments only, per-SHA attempt budget as below; a failed PR listing is
 logged rather than read as "nothing stuck"). Both main-CI and PR-CI remediation are
 scoped to the current head SHA with an attempt counter: a new SHA resets the budget,
@@ -1458,8 +1464,8 @@ groups runs by workflow and check name and judges each by its newest run only, s
 a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
 for the check (#414). `checks_but_scope` is how the checks other than `unsafe-change`
 stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one that is
-not CLEAN, only when they are green. `scope_check_failed` and `only_scope_check_failed`
-identify a PR whose newest `unsafe-change` (or `safe-change`) run failed.
+not CLEAN, only when they are green. `scope_check_failed` identifies a PR whose newest
+`unsafe-change` (or `safe-change`) run failed.
 `main_checks_green` reads whether the checks a
 repo's `main` requires are all present and green at its head (every check, where it
 requires none), and prints that head

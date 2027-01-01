@@ -28,11 +28,7 @@ _NEWEST_CHECK_RUNS_JQ='def newest_check_runs:
 def outcome: (.conclusion // .state // "") | ascii_upcase;
 def failed_outcome: outcome
   | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE");
-def scope_check: (.name // .context // "") | IN("unsafe-change", "safe-change");
-def only_scope_check_failed:
-  ([newest_check_runs[] | select(scope_check | not)]
-    | length > 0 and all(outcome | IN("SUCCESS", "NEUTRAL", "SKIPPED")))
-  and ([newest_check_runs[] | select(scope_check)] | any(failed_outcome));'
+def scope_check: (.name // .context // "") | IN("unsafe-change", "safe-change");'
 
 # checks_green <view-json> — exit 0 when there is at least one check and the
 # newest run of every one concluded success, neutral or skipped; 1 when not;
