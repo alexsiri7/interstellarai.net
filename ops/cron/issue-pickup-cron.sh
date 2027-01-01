@@ -311,6 +311,7 @@ covering_pr() {
     runs=$(ship_runs "$project") || true
     # shellcheck disable=SC2086 # $others is space-separated #N tokens from jq
     if archon_branch_active_run "$head" >/dev/null \
+        || archon_run_active "$BASE_DIR/$project" "$project" '^archon-(pr-maintenance|assist)$' "^PR #$pr([^0-9]|$)" \
         || { [ -n "$others" ] && grep -qxF "$(printf 'fix %s\n' $others)" <<<"$runs"; }; then
       printf '%s live\n' "$pr"; return 0
     fi
@@ -763,8 +764,12 @@ unstick_stale() {
     # Skip if any open PR body/title references this issue (GH auto-links
     # "Fixes #N" / "Closes #N", and archon's PRs include "Closes #N").
     local linked_prs
-    linked_prs=$(gh pr list --repo "$gh_repo" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null || echo 0)
-    if [ "${linked_prs:-0}" -gt 0 ]; then
+    if ! linked_prs=$(gh pr list --repo "$gh_repo" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null) \
+        || ! [[ "$linked_prs" =~ ^[0-9]+$ ]]; then
+      log "$project: #$num — could not check for open linked PRs; leaving archon:in-progress"
+      continue
+    fi
+    if [ "$linked_prs" -gt 0 ]; then
       continue
     fi
 
