@@ -446,14 +446,18 @@ nodes:
          Link every open issue skipped in step 3 whose finding the PR's diff fixes wholly or
          partly, and in step 5 link each newly filed issue as soon as it is created, before
          filing the next, whenever the PR's diff fixes that finding wholly or partly. Use
-         `Refs #<ISSUE_NUM>`, never a closing keyword, and add nothing else about the finding:
+         `Refs #<ISSUE_NUM>`, never a closing keyword, and add nothing else about the finding.
+         If linking fails, note the failure in your final answer and continue filing:
          ```bash
          body_file=$(mktemp)
          if gh api "repos/$ORIGIN_REPO/pulls/$PR_NUM" --jq '.body // ""' > "$body_file"; then
-           if ! grep -qiE "^[[:space:]>*-]*refs?:?[[:space:]]+(.*[^0-9])?#${ISSUE_NUM}([^0-9]|$)" "$body_file"; then
+           if ! grep -qxF "Refs #${ISSUE_NUM}" < <(tr -d '\r' < "$body_file"); then
              printf '\nRefs #%s\n' "$ISSUE_NUM" >> "$body_file"
-             gh api --method PATCH "repos/$ORIGIN_REPO/pulls/$PR_NUM" -F "body=@$body_file" >/dev/null
+             gh api --method PATCH "repos/$ORIGIN_REPO/pulls/$PR_NUM" -F "body=@$body_file" >/dev/null \
+               || echo "link failed: PR #$PR_NUM -> #$ISSUE_NUM (PATCH failed)" >&2
            fi
+         else
+           echo "link failed: PR #$PR_NUM -> #$ISSUE_NUM (read failed)" >&2
          fi
          rm -f "$body_file"
          ```
