@@ -1929,6 +1929,18 @@ load_trust() {
     [ ! -f "$STALL_MARKER" ]
 }
 
+@test "check_progress does not count a PR waiting out a startup_failure outage" {
+    setup_progress_env
+    ISSUE_LIST_FIXTURE='[]'
+    PR_LIST_FIXTURE='[{"number":8,"author":{"login":"alexsiri7"},"isCrossRepository":false,"createdAt":"2026-01-01T00:00:00Z","isDraft":false,"mergeStateStatus":"CLEAN","labels":[]}]'
+    stub_gh_for_progress
+    deadline_mark check-not-started test-project 8 abc archon/task-x "unsafe-change workflow did not start"
+
+    check_progress
+
+    [ ! -f "$STALL_MARKER" ]
+}
+
 @test "check_progress counts a PR whose parked mark has gone stale" {
     setup_progress_env
     ISSUE_LIST_FIXTURE='[]'

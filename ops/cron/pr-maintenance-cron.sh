@@ -781,6 +781,8 @@ unsafe_change_policy() {
   local err
   err=$(gh api "repos/alexsiri7/$PROJECT/contents/$UNSAFE_CHANGE_POLICY" --jq .path 2>&1 >/dev/null) && return 0
   [[ "$err" != *"HTTP 404"* ]] || return 1
+  err="${err%%$'\n'*}"
+  log "$PROJECT: could not read $UNSAFE_CHANGE_POLICY${err:+: ${err:0:200}}" >&2
   return 2
 }
 
@@ -849,34 +851,40 @@ run_not_started_reason() {
 # report_missing_verdict <number> <headRefOid> <headRefName> — a PR
 # pr_merge_decision called missing.
 report_missing_verdict() {
-  local pr="$1" repo="alexsiri7/$PROJECT" run url wf at last last_at reason
+  local pr="$1" repo="alexsiri7/$PROJECT" json err run url wf at last last_at reason
   log "$PROJECT: PR #$pr — waiting for the $UNSAFE_CHANGE_CHECK check before merging: it left no verdict on ${2:0:7}"
-  if ! run=$(gh api "repos/$repo/actions/runs?head_sha=$2&per_page=100" 2>/dev/null \
-       | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '.workflow_runs | arrays
+  if ! json=$(gh api "repos/$repo/actions/runs?head_sha=$2&per_page=100" 2>&1) \
+     || ! run=$(printf '%s' "$json" | jq -er --arg c "$UNSAFE_CHANGE_CHECK" '.workflow_runs | arrays
            | map(select(.name == $c or ((.path // "") | test("/" + $c + "\\.ya?ml$"))))
            | max_by(.created_at) // {}
            | if .conclusion == "startup_failure" then "\(.workflow_id) \(.created_at) \(.html_url)" else "-" end' 2>/dev/null); then
-    log "$PROJECT: PR #$pr — could not read why, retrying next tick"
+    err="${json%%$'\n'*}"
+    log "$PROJECT: PR #$pr — could not read workflow runs${err:+: ${err:0:200}}; retrying next tick"
+    deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; could not read workflow runs"
     return 0
   fi
   if [ "$run" != - ]; then
     read -r wf at url <<<"$run"
-    if ! last=$(gh api "repos/$repo/actions/workflows/$wf/runs?status=success&per_page=1" 2>/dev/null \
-         | jq -er '.workflow_runs | arrays | .[0] // {} | "\(.id // 0) \(.created_at // "")"' 2>/dev/null); then
-      log "$PROJECT: PR #$pr — could not read why, retrying next tick"
+    if ! json=$(gh api "repos/$repo/actions/workflows/$wf/runs?status=success&per_page=1" 2>&1) \
+       || ! last=$(printf '%s' "$json" | jq -er '.workflow_runs | arrays | .[0] // {} | "\(.id // 0) \(.created_at // "")"' 2>/dev/null); then
+      err="${json%%$'\n'*}"
+      log "$PROJECT: PR #$pr — could not read workflow history${err:+: ${err:0:200}}; retrying next tick"
+      deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; could not read workflow history"
       return 0
     fi
     read -r last last_at <<<"$last"
     if [[ ! "$last_at" > "$at" ]]; then
-      [ ! -f "$TRUST_STATE_DIR/$PROJECT-unsafe-change-not-started-$last" ] || return 0
-      reason=$(run_not_started_reason "$url")
-      trust_notify_once "$PROJECT" unsafe-change-not-started "$last" \
-        "The $UNSAFE_CHANGE_CHECK check on $PROJECT does not start, so its factory PRs wait unmerged (first: #$pr). Once it starts again, push to each waiting PR or edit its description to run it. GitHub: ${reason:-the reason is on the run page.} $url" \
-        "$UNSAFE_CHANGE_CHECK check not starting on $PROJECT"
+      if ! trust_notified "$PROJECT" unsafe-change-not-started "$last"; then
+        reason=$(run_not_started_reason "$url")
+        trust_notify_once "$PROJECT" unsafe-change-not-started "$last" \
+          "The $UNSAFE_CHANGE_CHECK check on $PROJECT does not start, so its factory PRs wait unmerged (first: #$pr). Once it starts again, push to each waiting PR or edit its description to run it. GitHub: ${reason:-the reason is on the run page.} $url" \
+          "$UNSAFE_CHANGE_CHECK check not starting on $PROJECT"
+      fi
+      deadline_mark check-not-started "$PROJECT" "$pr" "$2" "$3" "$UNSAFE_CHANGE_CHECK workflow did not start ($url)"
       return 0
     fi
   fi
-  deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK verdict on its head; edit its description to start the check"
+  deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; edit its description to start it"
 }
 
 # sync_source_vetted_label <number> <author> <headRefName> — make a factory PR
@@ -1416,14 +1424,17 @@ for PROJECT in "${PROJECTS[@]}"; do
       # Phase 2 and pipeline-health from fixing it.
       pr_on_hold "$PR" "$HOLD" && continue
       if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) \
-         && [ "$(checks_but_scope "$SCOPE_JSON")" = green ]; then
+         && OTHER_CHECKS=$(checks_but_scope "$SCOPE_JSON") \
+         && { [ "$OTHER_CHECKS" = green ] || [ "$OTHER_CHECKS" = none ]; }; then
         SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
         case "$SCOPE" in
           ok|wait) ;;
           missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
           *)
-            log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
-            gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+            if [ "$OTHER_CHECKS" = green ]; then
+              log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
+              gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true
+            fi ;;
         esac
       fi
       continue
@@ -1464,6 +1475,9 @@ for PROJECT in "${PROJECTS[@]}"; do
     # never merges unattended (impackto-ops, 2026-11-22: onboarded before CI).
     if ! jq -e '(.statusCheckRollup // []) | length > 0' <<<"$MERGE_JSON" >/dev/null 2>&1; then
       log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
+      if [ "$(pr_merge_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD" 0)" = missing ]; then
+        report_missing_verdict "$PR" "$SHA" "$HEAD"
+      fi
       continue
     fi
     held_review_merge_gate "$PR" "$SHA" "$MERGE_JSON" || continue

@@ -211,12 +211,26 @@ keep() {
 
 @test "untrusted and no-verdict items get the ntfy only, never a salvage or a comment" {
     keep untrusted proj 7 s1 b "untrusted comments or reviews" 30
-    keep no-verdict proj 8 s2 archon/task-a "no unsafe-change verdict on its head" 30
+    keep no-verdict proj 8 s2 archon/task-a "no unsafe-change check on its head" 30
     deadline_escalate
     [ "$(salvages)" -eq 0 ]
     ! grep -q 'pr comment' "$T/gh-calls"
     grep -q 'untrusted #7' "$T/notified"
     grep -q 'no-verdict #8' "$T/notified"
+}
+
+@test "check-not-started parks a PR without a 12h ntfy or salvage, and prunes once unseen" {
+    keep check-not-started proj 10 s1 archon/task-a "unsafe-change workflow did not start" 30
+    deadline_parked proj 10
+    deadline_escalate
+    [ "$(salvages)" -eq 0 ]
+    ! grep -q '#10' "$T/notified"
+    ! grep -q 'pr comment' "$T/gh-calls"
+    [ -f "$(item check-not-started--proj--10)" ]
+    at $((37 * H))
+    deadline_escalate
+    [ ! -e "$(item check-not-started--proj--10)" ]
+    ! deadline_parked proj 10
 }
 
 @test "an ops PR in the owner's queue gets no ntfy and no comment here" {
