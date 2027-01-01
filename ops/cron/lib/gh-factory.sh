@@ -94,7 +94,7 @@ gh_factory_gh() { _gh_factory_exec gh "$@"; }
 _gh_factory_gh_with_owner_token() {
   local owner="$1"; shift
   # shellcheck disable=SC2016  # expanded by the factory user's shell
-  _gh_factory_exec bash -c 'mint=$1 owner=$2; shift 2; t=$("$mint" --owner "$owner") && [ -n "$t" ] || exit 3; GH_TOKEN=$t exec gh "$@"' \
+  _gh_factory_exec bash -c 'mint=$1 owner=$2; shift 2; t=$("$mint" --owner "$owner") || exit 3; GH_TOKEN=$t exec gh "$@"' \
     _ "$GH_FACTORY_APP_MINT" "$owner" "$@"
 }
 
@@ -104,7 +104,6 @@ _gh_factory_gh_with_owner_token() {
 gh_factory_gh_for() {
   local owner="${1%%/*}"; shift
   if gh_factory_app_mode; then
-    [ -n "$owner" ] || return 1
     _gh_factory_gh_with_owner_token "$owner" "$@"
   else
     gh_factory_gh "$@"
