@@ -219,14 +219,15 @@ _trial_review_passed() {
   _trial_log "$1: PR #$4 — run $3 used up its rounds ($last) but its review passed the code: not a failure"
 }
 
-# _trial_branch_moved <project> <run-id> — 0 when every node_failed event of the
-# run failed only because its remote branch moved under it (a non-fast-forward
-# or fetch-first push refusal, or a stale review head), 1 when not (or when the
-# remote is still at this run's own last pushed head, meaning the run rewrote
-# its own history), 2 when the DB or GitHub cannot say yet.
+# _trial_branch_moved <project> <run-id> <branch> — 0 when every node_failed
+# event of the run failed only because its remote branch moved under it (a
+# non-fast-forward or fetch-first push refusal, or a stale review head), 1 when
+# not (or when the remote is still at the last head any run on this trial branch
+# pushed, meaning the run rewrote its own history), 2 when the DB, the recorded
+# head, or GitHub cannot say yet.
 _trial_branch_moved() {
-  local db row failed moved push ref pushed refs head
-  [[ "$2" =~ ^[A-Za-z0-9-]+$ ]] || return 1
+  local db row failed moved push ref out pushed refs head
+  [[ "$2" =~ ^[A-Za-z0-9-]+$ && "$3" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
   db=$(ship_run_db)
   [ -r "$db" ] || return 2
   row=$(sqlite3 -readonly -separator $'\x1f' "file:$db?mode=ro" "
@@ -234,16 +235,28 @@ _trial_branch_moved() {
       coalesce(max(CASE WHEN push THEN err END), '')
     FROM (SELECT err, err LIKE '%git push % refused:%! [rejected]%(non-fast-forward)%'
                    OR err LIKE '%git push % refused:%! [rejected]%(fetch first)%' AS push
-          FROM (SELECT replace(coalesce(json_extract(e.data, '\$.error'), ''), char(10), ' ') AS err
+          FROM (SELECT CASE WHEN json_valid(e.data)
+                            THEN replace(coalesce(json_extract(e.data, '\$.error'), ''), char(10), ' ')
+                            ELSE '' END AS err
                 FROM remote_agent_workflow_events e
-                WHERE e.workflow_run_id = '$2' AND e.event_type = 'node_failed' AND json_valid(e.data)));" 2>/dev/null) || return 2
+                WHERE e.workflow_run_id = '$2' AND e.event_type = 'node_failed'));" 2>/dev/null) || return 2
   IFS=$'\x1f' read -r failed moved push <<<"$row"
   [ "${failed:-0}" -gt 0 ] && [ "$moved" = "$failed" ] || return 1
   [[ "$push" =~ HEAD:refs/heads/([^[:space:]]+)\ refused ]] || return 0
   ref="${BASH_REMATCH[1]}"
-  pushed=$(ship_run_node_output "$2" build__deliver__rounds.review__mode deliver__rounds.review__mode rounds.review__mode \
-    | jq -r '.head // empty' 2>/dev/null) || pushed=""
-  [ -n "$pushed" ] || return 0
+  out=$(sqlite3 -readonly "file:$db?mode=ro" "
+    SELECT '1:' || CASE WHEN json_valid(e.data) THEN coalesce(json_extract(e.data, '\$.node_output'), '') ELSE '' END
+    FROM remote_agent_workflow_events e
+    JOIN remote_agent_workflow_runs r ON r.id = e.workflow_run_id
+    WHERE (r.id = '$2'
+           OR (substr(r.working_path, -length('/$3')) = '/$3'
+               AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')))
+      AND e.event_type = 'node_completed'
+      AND e.step_name IN ('build__deliver__rounds.review__mode', 'deliver__rounds.review__mode', 'rounds.review__mode')
+    ORDER BY (r.id = '$2') DESC, r.started_at DESC, r.rowid DESC, e.rowid DESC
+    LIMIT 1;" 2>/dev/null) || return 2
+  [ -n "$out" ] || return 0
+  pushed=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
   refs=$(gh api "repos/alexsiri7/$1/git/matching-refs/heads/$ref" 2>/dev/null) \
     && jq -e 'type == "array"' <<<"$refs" >/dev/null 2>&1 || return 2
   head=$(jq -r --arg r "refs/heads/$ref" '.[] | select(.ref == $r) | .object.sha' <<<"$refs" 2>/dev/null) || return 2
@@ -300,8 +313,8 @@ trial_settle() {
     _trial_log "$project: #$issue — run $id completed but its result is not in the DB; leaving PR #$pr alone"
     return 0
   fi
-  if [ "$status" = failed ]; then
-    rc=0; _trial_branch_moved "$project" "$id" || rc=$?
+  if [ "$status" = failed ] && ! trial_failed_before "$project" "$issue"; then
+    rc=0; _trial_branch_moved "$project" "$id" "$branch" || rc=$?
     case "$rc" in
       0) why="the branch it worked on moved under it"; uncounted=1 ;;
       2) _trial_log "$project: #$issue — could not tell whether its branch moved, trying again next tick"

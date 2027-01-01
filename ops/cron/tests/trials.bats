@@ -384,17 +384,19 @@ kept() { # the trial goes on, and its PR waits as any does
     run ! grep -q 'ask_question\|archon:skipped' "$CALLS"
 }
 
-# failed_nodes <leaf-step> <error> — the three node_failed events a failing
-# publish step leaves in the run DB (leaf, round, rounds).
+# failed_nodes <leaf-step> <error> [run-id] — the three node_failed events a
+# failing publish step leaves in the run DB (leaf, round, rounds).
 failed_nodes() {
-    local step
+    local step run="${3:-r1}"
     for step in "build__deliver__rounds.$1" build__deliver__rounds.round build__deliver__rounds; do
         sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
-          VALUES ('r1', 'node_failed', '$step', json_object('error', '$(printf '%s' "$2" | sed "s/'/''/g")'));"
+          VALUES ('$run', 'node_failed', '$step', json_object('error', '$(printf '%s' "$2" | sed "s/'/''/g")'));"
     done
 }
 
 PUSH_REJECTED=$'git push origin HEAD:refs/heads/archon/task-archon-security-audit-1 refused: To https://github.com/alexsiri7/proj.git\n ! [rejected]        HEAD -> archon/task-archon-security-audit-1 (non-fast-forward)\nerror: failed to push some refs to '\''https://github.com/alexsiri7/proj.git'\'''
+PUSH_FETCH_FIRST=$'git push origin HEAD:refs/heads/archon/task-archon-security-audit-1 refused: To https://github.com/alexsiri7/proj.git\n ! [rejected]        HEAD -> archon/task-archon-security-audit-1 (fetch first)\nerror: failed to push some refs to '\''https://github.com/alexsiri7/proj.git'\'''
+PUSH_REJECTED_OWN=$'git push origin HEAD:refs/heads/archon/task-archon-ship-1 refused: To https://github.com/alexsiri7/proj.git\n ! [rejected]        HEAD -> archon/task-archon-ship-1 (non-fast-forward)\nerror: failed to push some refs to '\''https://github.com/alexsiri7/proj.git'\'''
 REVIEW_STALE='this round reviewed aaa1111 but origin/archon/task-archon-security-audit-1 is at bbb2222: push the commits under review'
 
 uncounted_release() {
@@ -467,4 +469,62 @@ uncounted_release() {
     [[ "$output" == *"could not tell whether its branch moved"* ]]
     [ ! -s "$CALLS" ]
     trial_branch proj "$BRANCH"
+}
+
+@test "a failed run whose push was refused (fetch first) after the remote moved past its recorded head is not counted" {
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode '{"head":"aaa1111"}'
+    failed_nodes pr__publish "$PUSH_FETCH_FIRST"
+    printf '[{"ref":"refs/heads/archon/task-archon-security-audit-1","object":{"sha":"bbb2222"}}]\n' > "$T/refs"
+    trial_settle proj 7
+    uncounted_release
+}
+
+@test "a fix run that rewrites history before recording its own head is checked against the branch's earlier head" {
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    node_output r1 build__deliver__rounds.review__mode '{"head":"aaa1111"}'
+    fix_row failed
+    failed_nodes pr__publish "$PUSH_REJECTED_OWN" f1
+    printf '[{"ref":"refs/heads/%s","object":{"sha":"aaa1111"}}]\n' "$BRANCH" > "$T/refs"
+    trial_settle proj 7
+    discarded rework
+}
+
+@test "an unparseable review__mode head or unreadable DB at the moved-branch check retries next tick" {
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode 'not-json'
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    run trial_settle proj 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not tell whether its branch moved"* ]]
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_events WHERE step_name LIKE '%review__mode%'"
+    node_output r1 build__deliver__rounds.review__mode '{}'
+    run trial_settle proj 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not tell whether its branch moved"* ]]
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
+
+    ARCHON_DB="$T/missing.db" run _trial_branch_moved proj r1 "$BRANCH"
+    [ "$status" -eq 2 ]
+}
+
+@test "a counted failure is not reclassified as uncounted on a retry tick after the remote moves" {
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode '{"head":"aaa1111"}'
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    printf '[{"ref":"refs/heads/archon/task-archon-security-audit-1","object":{"sha":"aaa1111"}}]\n' > "$T/refs"
+    touch "$T/lachesis-refuses"
+    trial_settle proj 7
+    trial_failed_before proj 7
+    trial_branch proj "$BRANCH"
+
+    rm "$T/lachesis-refuses"; : > "$CALLS"
+    printf '[{"ref":"refs/heads/archon/task-archon-security-audit-1","object":{"sha":"bbb2222"}}]\n' > "$T/refs"
+    trial_settle proj 7
+    discarded retry
+    run ! grep -q 'not held against the model' "$CALLS"
 }
