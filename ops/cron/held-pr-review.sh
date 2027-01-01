@@ -221,9 +221,7 @@ hold_for_owner() {
   gh pr comment "$NUM" --repo "$REPO" \
     --body "Waiting for the owner: $1. The owner approves it with \`ops/cron/ops-approve.sh\`, which merges it."$'\n\n<!-- lachesis:automated -->' >/dev/null 2>&1 || return 1
   held_review_set "$PROJECT" "$NUM" "$HEAD_SHA" owner "$LABEL" || return 1
-  rm -f "$HELD_REVIEW_STATE/$PROJECT-$NUM.attempts" \
-        "$HELD_REVIEW_STATE/$PROJECT-$NUM.diff-fails" \
-        "$HELD_REVIEW_STATE/$PROJECT-$NUM.read-fails"
+  rm -f "$HELD_REVIEW_STATE/$PROJECT-$NUM".*
   decide owner "$1"
 }
 
@@ -360,7 +358,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   for f in "$HELD_REVIEW_STATE/$PROJECT-"*; do
     [ -f "$f" ] || continue
     n="${f##*/}"; n="${n#"$PROJECT-"}"
-    n="${n%.attempts}"; n="${n%.diff-fails}"; n="${n%.read-fails}"
+    n="${n%%.*}"
     [[ "$n" =~ ^[0-9]+$ ]] || continue
     [[ "$OPEN" == *" $n "* ]] || rm -f "$f"
   done

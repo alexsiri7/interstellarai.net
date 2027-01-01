@@ -591,6 +591,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ "$(cut -d' ' -f2,3 "$HELD_REVIEW_STATE/catscape-51")" = "owner needs-owner-review" ]
     [ -f "$OWNER_DIGEST_STATE/pending/catscape-51" ]
     [ ! -e "$HELD_REVIEW_STATE/catscape-51.attempts" ]
+    [ ! -e "$HELD_REVIEW_STATE/catscape-51.diff-fails" ]
     # Further runs do not re-comment or re-notify; ops-approve --list shows it.
     GH_DIFF_FAILS=1 review catscape
     [ "$(calls 'gh pr comment')" -eq 1 ]
@@ -693,7 +694,7 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     [ ! -e "$HELD_REVIEW_STATE/catscape-58.diff-fails" ]
 }
 
-@test "a later head that fails review calls or persistent reads sends its own ntfy (#624)" {
+@test "a later head gets a fresh failure budget and sends its own ntfy (#624)" {
     # PR #59: review call failures across SHA1 then SHA2.
     held catscape 59 "$SHA1" needs-owner-review
     # PR #60: persistent read failures across SHA1 then SHA2.
@@ -704,15 +705,45 @@ calls() { grep -c "^$1" "$T/argv" || true; }
     for _ in 1 2 3; do
         GH_ISSUE_BODY_FAIL=32 review catscape
     done
+    [ "$(calls claude)" -eq 2 ]
     [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 1 ]
     [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 1 ]
 
-    # Push a new head on both PRs; both must notify again once at SHA2.
+    # Push a new head on both PRs; each gets a fresh failure budget and notifies once at SHA2.
     view_set 59 ".headRefOid = \"$SHA2\""
     view_set 60 ".headRefOid = \"$SHA2\""
-    for _ in 1 2 3; do
-        GH_ISSUE_BODY_FAIL=32 review catscape
-    done
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [ "$(calls claude)" -eq 3 ]
+    [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 1 ]
+    [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 1 ]
+
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [ "$(calls claude)" -eq 4 ]
+    [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 1 ]
+    [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 2 ]
+
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [ "$(calls claude)" -eq 4 ]
     [ "$(grep -c "^curl .*PR #59 on catscape" "$T/argv")" -eq 2 ]
     [ "$(grep -c "^curl .*PR #60 on catscape" "$T/argv")" -eq 2 ]
+}
+
+@test "a persistent read-failure ntfy does not suppress the review-cap ntfy at the same head (#624)" {
+    held catscape 61 "$SHA1" needs-owner-review
+    view_set 61 '.body = "Fixes #32" | .closingIssuesReferences = [{number: 32}]'
+
+    # Persistent read failures at SHA1 send one read-failure ntfy.
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    GH_ISSUE_BODY_FAIL=32 review catscape
+    [ "$(calls claude)" -eq 0 ]
+    [ "$(grep -c "^curl .*PR #61 on catscape" "$T/argv")" -eq 1 ]
+
+    # Reads recover at the same head, then review calls fail to the cap:
+    # the review-cap ntfy must still go out as a second notification.
+    export CLAUDE_OUT='{"type":"result","is_error":true,"result":"Not logged in"}'
+    review catscape
+    review catscape
+    review catscape
+    [ "$(calls claude)" -eq 2 ]
+    [ "$(grep -c "^curl .*PR #61 on catscape" "$T/argv")" -eq 2 ]
 }
