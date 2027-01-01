@@ -308,7 +308,7 @@ covering_pr() {
     # PR's branch; holding until the PR closes would deadlock them, so they
     # wait only while another live run works on that branch or a sibling issue.
     if [[ "$head" != spec-change/* ]]; then printf '%s open\n' "$pr"; return 0; fi
-    runs=$(ship_runs "$project") || runs=""
+    runs=$(ship_runs "$project") || true
     # shellcheck disable=SC2086 # $others is space-separated #N tokens from jq
     if archon_branch_active_run "$head" >/dev/null \
         || { [ -n "$others" ] && grep -qxF "$(printf 'fix %s\n' $others)" <<<"$runs"; }; then

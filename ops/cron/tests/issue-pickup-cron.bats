@@ -3191,6 +3191,44 @@ pr_json() {
     grep -q -- "issue comment 66 .*PR #65" "$GH_ARGV"
 }
 
+@test "cover: Fixes, Resolves, and lists joined by and/& hold every named issue" {
+    echo '[{"number":66},{"number":67},{"number":68},{"number":69},{"number":70},{"number":71},{"number":72},{"number":73}]' > "$T/fixtures/queued.json"
+    printf '[%s,%s,%s]\n' \
+        "$(pr_json 65 archon/task-archon-ship-66 $'Fix auth\n\nFixes #66 and #67')" \
+        "$(pr_json 64 archon/task-archon-ship-68 $'Clean up\n\nResolves #68 & #69')" \
+        "$(pr_json 63 archon/task-archon-security-audit-1 $'Audit\n\nRefs #70 and #71 & #72')" \
+        > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #73" ]
+    for n in 66 67 68 69 70 71 72; do
+        grep -q -- "issue edit $n --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+        [ "$(gh_calls -- "^issue comment $n ")" -eq 1 ]
+    done
+    grep -q -- "issue comment 67 .*PR #65" "$GH_ARGV"
+    grep -q -- "issue comment 69 .*PR #64" "$GH_ARGV"
+    grep -q -- "issue comment 72 .*PR #63" "$GH_ARGV"
+}
+
+@test "cover: a spec-change sibling seen only via pgrep still holds when archon_run_active_msgs exits 1" {
+    set -o pipefail
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112, #113')" > "$T/fixtures/prs.json"
+    pgrep() { echo "123 bun archon workflow run archon-ship --cwd $BASE_DIR/testproj fix #113"; }
+    archon_run_active_msgs() { return 1; }
+    ship_slot_busy() { return 1; }
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+}
+
 @test "cover: when labelling fails, hold_covered posts no hold comment and does not launch" {
     echo '[{"number":66}]' > "$T/fixtures/queued.json"
     printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
