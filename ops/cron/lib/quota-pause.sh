@@ -38,17 +38,23 @@ QUOTA_PAUSE_FALLBACK="${QUOTA_PAUSE_FALLBACK:-7200}"
 # quota_reset_epoch <error-epoch> <message> — the reset the message names, as
 # a unix epoch; the fallback hold when it names none.
 quota_reset_epoch() {
-  local at="$1" msg="$2" spec tz day when
+  local at="$1" msg="$2" spec tz day year when
   local re='resets[[:space:]]+([^(]+)[(]([A-Za-z0-9_/+-]+)[)]'
   if [[ "$msg" =~ $re ]]; then
     spec="${BASH_REMATCH[1]}"; tz="${BASH_REMATCH[2]}"
     spec="${spec//,/}"; spec="${spec%"${spec##*[![:space:]]}"}"
     local dated='^[A-Za-z]{3}[a-z]*[[:space:]]+[0-9]'
+    local with_year='[[:space:]][0-9]{4}([[:space:]]|$)'
     if [[ "$spec" =~ $dated ]]; then
+      # A message with no year means the error's year, or the next when that has
+      # passed ("Jan 2" read in late December); date would take today's year.
+      if [[ ! "$spec" =~ $with_year ]]; then
+        year=$(TZ="$tz" date -d "@$at" +%Y)
+        when=$(TZ="$tz" date -d "$spec $year" +%s 2>/dev/null) || when=""
+        [ -n "$when" ] && [ "$when" -lt "$at" ] && year=$((year + 1))
+        spec="$spec $year"
+      fi
       when=$(TZ="$tz" date -d "$spec" +%s 2>/dev/null) || when=""
-      # "Jan 2" read in late December names next year.
-      [ -n "$when" ] && [ "$when" -lt "$at" ] \
-        && when=$(TZ="$tz" date -d "$spec next year" +%s 2>/dev/null)
     else
       day=$(TZ="$tz" date -d "@$at" +%F 2>/dev/null) \
         && when=$(TZ="$tz" date -d "$day $spec" +%s 2>/dev/null) || when=""
