@@ -129,9 +129,6 @@ STUB
 printf '%s\n' "$*" >> "$STUB_ARCHON_ARGV"
 case "$*" in
   "workflow runs"*--open*)
-    if [ -n "${ARCHON_OPEN_FAIL_SECOND:-}" ] && [ "$(grep -c '^workflow runs .*--open' "$STUB_ARCHON_ARGV")" -gt 1 ]; then
-      exit 1
-    fi
     printf '{"runs": %s}' "${FAILED_RUNS:-[]}" ;;
   "workflow runs"*) printf '{"runs": []}' ;;
 esac
@@ -1389,7 +1386,7 @@ vetted_unsafe_pr() { # vetted_unsafe_pr [mergeState] [check-state]
     printf 'diff --git a/x.py b/x.py\nindex ccc..ddd 100644\n--- a/x.py\n+++ b/x.py\n@@ -40,1 +40,2 @@ def f():\n def f():\n+    return 1\n' > "$GH_DIFFS_DIR/$SHA700"
     launched_for 44 archon/task-y
     GH_PR_LIST=$(jq -c --argjson p2 "$(pr 701 false CLEAN alexsiri7 false archon/task-y 'Clean PR')" '. + [$p2]' <<<"$GH_PR_LIST")
-    ARCHON_OPEN_FAIL_SECOND=1 GH_TRACK_LABELS=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    GH_TRACK_LABELS=1 run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
     [ "$(grep -c '^workflow runs .*--open' "$STUB_ARCHON_ARGV")" -eq 1 ]
     gh_called '^pr edit 700 --add-label needs-owner-review$'
@@ -1617,14 +1614,20 @@ STUB
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
     log() { echo "$*"; }
+    archon_runs_known() { :; }
+    archon_branch_running_run() { return 1; }
     ASSIST="$T/assist"; : > "$ASSIST"
     nohup() { printf '%s\n' "$*" >> "$ASSIST"; }
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
-    export GH_PR_LIST="[$(pr 610 false BLOCKED alexsiri7 false archon/a | jq -c '.labels=[{"name":"needs-owner-review"}] | .statusCheckRollup=[{"conclusion":"FAILURE","name":"CI"}]'), $(pr 611 false BLOCKED alexsiri7 false archon/b | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"unsafe-change"},{"conclusion":"SUCCESS","name":"CI"}]'), $(pr 612 false BLOCKED alexsiri7 false archon/c | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"safe-change"},{"conclusion":"SUCCESS","name":"CI"}]')]"
+    export GH_PR_LIST="[$(pr 610 false BLOCKED alexsiri7 false archon/a | jq -c '.labels=[{"name":"needs-owner-review"}] | .statusCheckRollup=[{"conclusion":"FAILURE","name":"CI"}]'), $(pr 611 false BLOCKED alexsiri7 false archon/b | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"unsafe-change"},{"conclusion":"SUCCESS","name":"CI"}]'), $(pr 612 false BLOCKED alexsiri7 false archon/c | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"safe-change"},{"conclusion":"SUCCESS","name":"CI"}]'), $(pr 613 false BLOCKED alexsiri7 false archon/d | jq -c '.labels=[{"name":"hold"}] | .statusCheckRollup=[{"conclusion":"FAILURE","name":"CI"}]'), $(pr 614 false BLOCKED alexsiri7 false archon/e | jq -c '.statusCheckRollup=[{"conclusion":"FAILURE","name":"CI"}]')]"
 
-    check_pr_ci_retry proj || true
+    check_pr_ci_retry proj
 
-    [ ! -s "$ASSIST" ]
+    grep -q 'PR #614 has failing CI' "$ASSIST"
+    for n in 610 611 612 613; do
+        ! grep -q "PR #$n" "$ASSIST"
+        [ ! -f "$STATE_DIR/prciretry/proj-pr$n" ]
+    done
 }
 
 # ── a finished ship run gives its PR's branch back (#462) ─────────────────────

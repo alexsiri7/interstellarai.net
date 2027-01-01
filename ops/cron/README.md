@@ -1464,9 +1464,7 @@ groups runs by workflow and check name and judges each by its newest run only, s
 a queued rerun, or a run a newer push cancelled, never lets an earlier run speak
 for the check (#414). `checks_but_scope` is how the checks other than `unsafe-change`
 stand: `held-pr-review.sh` reviews a PR, and `pr-maintenance-cron.sh` holds one that is
-not CLEAN, only when they are green. `scope_check_failed` identifies a PR whose newest
-`unsafe-change` (or `safe-change`) run failed.
-`main_checks_green` reads whether the checks a
+not CLEAN, only when they are green. `main_checks_green` reads whether the checks a
 repo's `main` requires are all present and green at its head (every check, where it
 requires none), and prints that head
 

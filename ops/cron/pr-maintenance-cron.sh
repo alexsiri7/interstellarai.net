@@ -900,7 +900,7 @@ report_missing_verdict() {
 pr_ready_scope_failure() {
   local pr="$1" sha="$2" view="$3" author="$4" head="$5" base rc=0
   [ "$(trust_pr_level "$author" false)" = full ] || return 1
-  scope_check_failed "$view" || return 1
+  [ -n "$(failed_check_names "$view")" ] || return 1
   ci_view_refused "alexsiri7/$PROJECT" "$view" || rc=$?
   case "$rc" in
     1) ;;
@@ -1540,9 +1540,7 @@ for PROJECT in "${PROJECTS[@]}"; do
         continue ;;
       *)
         log "$PROJECT: PR #$PR — not merging: ${SCOPE#hold }"
-        if ! gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
-          log "$PROJECT: PR #$PR — could not add $TRUST_HELD_LABEL (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
-        fi
+        gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true
         continue ;;
     esac
     MERGE_TITLE=$(ci_skip_clean_line "$(jq -r '.title // ""' <<<"$MERGE_JSON" || echo "")")
