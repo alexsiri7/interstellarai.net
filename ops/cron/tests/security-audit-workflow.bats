@@ -131,3 +131,53 @@ EOF
     security_finding "" "[Security] SEC-01: missing authorization check"
     security_finding "$SECURITY_FINDING_LABEL" "x"
 }
+
+@test "file-issues appends Refs #N to the fix PR body once and writes nothing if the read fails" {
+    local script bin="$BATS_TEST_TMPDIR/bin" body="$BATS_TEST_TMPDIR/pr-body" patches="$BATS_TEST_TMPDIR/patches"
+    script=$(node_block file-issues | awk '/^ *```bash$/ { b = 1; s = ""; next } b && /^ *```$/ { b = 0; if (s ~ /PATCH/) print s; next } b { s = s $0 "\n" }')
+    [ -n "$script" ]
+    mkdir -p "$bin"
+    printf 'Existing summary.\r\nRefs #66 (SEC-02), #67 (SEC-03)\r\n' > "$body"
+    : > "$patches"
+    cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$2" = --method ] && [ "$3" = PATCH ]; then
+    [ -z "${PATCH_FAILS:-}" ] || exit 1
+    for arg in "$@"; do
+        case "$arg" in
+            body=@*) cp "${arg#body=@}" "$PR_BODY_FILE" ;;
+        esac
+    done
+    echo "$*" >> "$PATCH_LOG"
+    exit 0
+fi
+[ -z "${READ_FAILS:-}" ] || exit 1
+cat "$PR_BODY_FILE"
+EOF
+    chmod +x "$bin/gh"
+
+    # An annotated line pickup does not read for #67 still gets a clean Refs #67 line.
+    export ORIGIN_REPO="example/site" PR_NUM=65 ISSUE_NUM=67 PR_BODY_FILE="$body" PATCH_LOG="$patches"
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    grep -qF 'Existing summary.' "$body"
+    grep -qx 'Refs #67' "$body"
+
+    # A second run (even with CRLF line endings) adds nothing and does not PATCH again.
+    sed -i 's/$/\r/' "$body"
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    [ "$(tr -d '\r' < "$body" | grep -cx 'Refs #67')" -eq 1 ]
+
+    # A failed read writes nothing and reports the failure.
+    run bash -c "cd \"\$1\" && ISSUE_NUM=68 READ_FAILS=1 PATH=\"\$2:\$PATH\" bash -c \"\$3\"" _ "$REPO" "$bin" "$script"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"link failed"* ]]
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    ! grep -q '#68' "$body" || false
+
+    # A failed PATCH reports the failure.
+    run bash -c "cd \"\$1\" && ISSUE_NUM=68 PATCH_FAILS=1 PATH=\"\$2:\$PATH\" bash -c \"\$3\"" _ "$REPO" "$bin" "$script"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"link failed"* ]]
+}

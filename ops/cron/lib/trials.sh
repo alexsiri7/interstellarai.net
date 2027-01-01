@@ -32,7 +32,10 @@
 # on a question or on a wrong plan is not the model's failure: the PR waits, as
 # any PR does, and lib/deadlines.sh has it fixed after a day. Nor is a run
 # whose rounds ran out after its review passed the code, on a conflict with
-# main, a smaller shape or an open thread (_trial_review_passed). Resolving a
+# main, a smaller shape or an open thread (_trial_review_passed). Nor is a
+# failed run whose only failure was its branch moving under it
+# (_trial_branch_moved): its own-branch PR (if any) is closed and the issue is
+# released to run again without counting against the model. Resolving a
 # conflict with main is no fix, and stays pr-maintenance's.
 #
 # One file per open trial, TRIAL_DIR/<project>--<issue>, of key=value lines: at
@@ -96,6 +99,13 @@ _trial_of_branch() {
 
 trial_branch() { _trial_of_branch "$1" "$2" >/dev/null; }
 
+# _trial_branch_runs_sql <branch> — SQL predicate matching this trial's ship or
+# fix runs on <branch> (table alias r).
+_trial_branch_runs_sql() {
+  printf "substr(r.working_path, -length('/%s')) = '/%s' AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '%s')" \
+    "$1" "$1" "$_TRIAL_FIX_WORKFLOW"
+}
+
 # _trial_run <project> <branch> — "<id> <status> <coded 0|1> <finished epoch> <started epoch> <fixes>"
 # of the newest ship or fix run on the branch, nothing when there is none; 2 when the DB
 # cannot be read. <coded>: its implement step started. <fixes>: archon-deliver rows on the branch.
@@ -113,8 +123,7 @@ _trial_run() {
        WHERE substr(f.working_path, -length('/$2')) = '/$2'
          AND f.workflow_name = '$_TRIAL_FIX_WORKFLOW')
     FROM remote_agent_workflow_runs r
-    WHERE substr(r.working_path, -length('/$2')) = '/$2'
-      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')
+    WHERE $(_trial_branch_runs_sql "$2")
     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1;" 2>/dev/null || return 2
 }
 
@@ -216,6 +225,57 @@ _trial_review_passed() {
   _trial_log "$1: PR #$4 — run $3 used up its rounds ($last) but its review passed the code: not a failure"
 }
 
+# _trial_branch_moved <project> <run-id> <branch> — 0 when every standing
+# node_failed event of the run's last attempt failed only because its remote
+# branch moved under it (a non-fast-forward or fetch-first push refusal, or a
+# stale review head), 1 when not (or when the remote is still at the last head
+# a review round on this trial branch recorded, meaning the run rewrote its own
+# history), 2 when the DB, the recorded head, or GitHub cannot say yet.
+_trial_branch_moved() {
+  local db row failed moved push ref out recorded refs head
+  [[ "$2" =~ ^[A-Za-z0-9-]+$ && "$3" =~ ^[A-Za-z0-9._/-]+$ ]] || return 1
+  db=$(ship_run_db)
+  [ -r "$db" ] || return 2
+  row=$(sqlite3 -readonly -separator $'\x1f' "file:$db?mode=ro" "
+    SELECT count(*), coalesce(sum(push OR err LIKE '%this round reviewed % is at %: push the commits under review%'), 0),
+      coalesce(max(CASE WHEN push THEN err END), '')
+    FROM (SELECT err, err LIKE '%git push % refused:%! [rejected]%(non-fast-forward)%'
+                   OR err LIKE '%git push % refused:%! [rejected]%(fetch first)%' AS push
+          FROM (SELECT CASE WHEN json_valid(e.data)
+                            THEN replace(coalesce(json_extract(e.data, '\$.error'), ''), char(10), ' ')
+                            ELSE '' END AS err
+                FROM remote_agent_workflow_events e
+                WHERE e.workflow_run_id = '$2' AND e.event_type = 'node_failed'
+                  AND e.rowid > coalesce((SELECT max(r.rowid) FROM remote_agent_workflow_events r
+                                          WHERE r.workflow_run_id = '$2' AND r.event_type = 'workflow_resumed'), 0)
+                  AND NOT EXISTS (SELECT 1 FROM remote_agent_workflow_events e2
+                                  WHERE e2.workflow_run_id = '$2' AND e2.step_name = e.step_name
+                                    AND e2.rowid > e.rowid
+                                    AND e2.event_type IN ('node_failed', 'node_completed', 'node_skipped'))));" 2>/dev/null) || return 2
+  IFS=$'\x1f' read -r failed moved push <<<"$row"
+  if ! { [ "${failed:-0}" -gt 0 ] && [ "$moved" = "$failed" ]; }; then
+    _trial_log "$1: run $2 failed (${moved:-0}/${failed:-0} standing node_failed matched moved-branch patterns); counting against trial"
+    return 1
+  fi
+  [[ "$push" =~ HEAD:refs/heads/([^[:space:]]+)\ refused ]] || return 0
+  ref="${BASH_REMATCH[1]}"
+  out=$(sqlite3 -readonly "file:$db?mode=ro" "
+    SELECT '1:' || CASE WHEN json_valid(e.data) THEN coalesce(json_extract(e.data, '\$.node_output'), '') ELSE '' END
+    FROM remote_agent_workflow_events e
+    JOIN remote_agent_workflow_runs r ON r.id = e.workflow_run_id
+    WHERE $(_trial_branch_runs_sql "$3")
+      AND e.event_type = 'node_completed'
+      AND e.step_name IN ('build__deliver__rounds.review__mode', 'deliver__rounds.review__mode', 'rounds.review__mode')
+    ORDER BY r.started_at DESC, r.rowid DESC, e.rowid DESC
+    LIMIT 1;" 2>/dev/null) || return 2
+  [ -n "$out" ] || return 0
+  recorded=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
+  refs=$(gh api "repos/$(project_repo "$1")/git/matching-refs/heads/$ref" 2>/dev/null) \
+    && jq -e 'type == "array"' <<<"$refs" >/dev/null 2>&1 || return 2
+  head=$(jq -r --arg r "refs/heads/$ref" '.[] | select(.ref == $r) | .object.sha' <<<"$refs" 2>/dev/null) || return 2
+  [ "$head" != "$recorded" ]
+}
+
 # trial_left_draft <project> <branch> — 0 when the branch's newest run is one
 # _trial_review_passed. It may have left the PR a draft, which no other path
 # than the trial's own fix run works on once its checks are red.
@@ -231,7 +291,7 @@ trial_left_draft() {
 # waits as any PR does: on a question, a new plan, or what was left once its
 # review had passed.
 trial_settle() {
-  local project="$1" issue="$2" f branch at run rc id status coded finished result why="" pr pr_state fixes
+  local project="$1" issue="$2" f branch at run rc id status coded finished result why="" pr pr_state fixes uncounted=0
   f=$(_trial_file "$project" "$issue")
   [ -f "$f" ] || return 1
   branch=$(_trial_get "$f" branch); at=$(_trial_get "$f" at)
@@ -266,7 +326,16 @@ trial_settle() {
     _trial_log "$project: #$issue — run $id completed but its result is not in the DB; leaving PR #$pr alone"
     return 0
   fi
-  if [ "$status" != completed ]; then why="its run $status"
+  if [ "$status" = failed ] && ! trial_failed_before "$project" "$issue"; then
+    rc=0; _trial_branch_moved "$project" "$id" "$branch" || rc=$?
+    case "$rc" in
+      0) why="the branch it worked on moved under it"; uncounted=1 ;;
+      2) _trial_log "$project: #$issue — could not tell whether its branch moved, trying again next tick"
+         return 0 ;;
+    esac
+  fi
+  if [ -n "$why" ]; then :
+  elif [ "$status" != completed ]; then why="its run $status"
   elif [ -z "$pr" ]; then why="it ended without a pull request"
   elif [ "$pr_state" = CLOSED ]; then why="its PR was closed without merging"
   elif why=$(_trial_get "$f" discard); [ -n "$why" ]; then :
@@ -282,32 +351,43 @@ trial_settle() {
     why="its review did not call it ready ($(jq -r '.reason // "no reason given"' <<<"${result:-null}" 2>/dev/null))"
   fi
   [ -n "$why" ] || return 0
-  _trial_discard "$project" "$issue" "$f" "$why" "$pr" "$pr_state" "$finished"
+  _trial_discard "$project" "$issue" "$f" "$why" "$pr" "$pr_state" "$finished" "$uncounted"
   return 0
 }
 
 # _trial_discard — each step is retried next tick until it succeeds, so the
 # issue is never released before its failure is on record and its PR is closed.
+# With uncounted=1 (a branch moved under the run), the PR on the trial's own
+# branch is still closed and the issue released, without recording a failure.
 _trial_discard() {
-  local project="$1" issue="$2" f="$3" why="$4" pr="$5" pr_state="$6" finished="$7"
-  local repo="$(project_repo "$1")" model outcome=retry args state
+  local project="$1" issue="$2" f="$3" why="$4" pr="$5" pr_state="$6" finished="$7" uncounted="${8:-0}"
+  local repo="$(project_repo "$1")" model outcome=retry args state pr_msg issue_msg log_msg
   model=$(_trial_get "$f" model)
   [ -z "$pr" ] || outcome=rework
-  # First, so that no failure below can hand the redo to a model on trial.
-  trial_failed_before "$project" "$issue" || printf '%s#%s\n' "$project" "$issue" >> "$TRIAL_DIR/failed" || return 0
-  if [ -z "$(_trial_get "$f" reported)" ]; then
-    args=$(jq -nc --arg r "$repo" --argjson i "$issue" --arg o "$outcome" --arg m "$model" \
-      '{repo: $r, issue: $i, kind: "implementation", outcome: $o, model: $m}')
-    if lachesis_call report_run_outcome "$args" >/dev/null 2>&1; then
-      echo reported=1 >> "$f"
-    elif [ $(( $(date +%s) - finished )) -lt "$TRIAL_REPORT_SECONDS" ]; then
-      _trial_log "$project: #$issue — trial by $model failed ($why); Lachesis has not taken it yet, trying again next tick"
-      return 0
-    else
-      _trial_log "$project: #$issue — WARNING: Lachesis never took the failure of $model; releasing the issue without it"
+  if [ "$uncounted" != 1 ]; then
+    # First, so that no failure below can hand the redo to a model on trial.
+    trial_failed_before "$project" "$issue" || printf '%s#%s\n' "$project" "$issue" >> "$TRIAL_DIR/failed" || return 0
+    if [ -z "$(_trial_get "$f" reported)" ]; then
+      args=$(jq -nc --arg r "$repo" --argjson i "$issue" --arg o "$outcome" --arg m "$model" \
+        '{repo: $r, issue: $i, kind: "implementation", outcome: $o, model: $m}')
+      if lachesis_call report_run_outcome "$args" >/dev/null 2>&1; then
+        echo reported=1 >> "$f"
+      elif [ $(( $(date +%s) - finished )) -lt "$TRIAL_REPORT_SECONDS" ]; then
+        _trial_log "$project: #$issue — trial by $model failed ($why); Lachesis has not taken it yet, trying again next tick"
+        return 0
+      else
+        _trial_log "$project: #$issue — WARNING: Lachesis never took the failure of $model; releasing the issue without it"
+      fi
     fi
+    pr_msg="Closing this PR: $model wrote it on trial, and $why. No other model repairs a failed trial: a trusted model does the work again from the start. The branch is kept."
+    issue_msg="$model tried this issue and $why. Its result was discarded${pr:+ (PR #$pr)}; a trusted model does the work from the start."
+    log_msg="discarded the trial by $model: $why. A trusted model redoes it"
+  else
+    pr_msg="Closing this PR: $model wrote it on trial, and $why. This is not held against the model; the work runs again from the start. The branch is kept."
+    issue_msg="$model tried this issue, but $why. This is not held against the model; its result was discarded${pr:+ (PR #$pr)} and the work runs again from the start."
+    log_msg="discarded the trial by $model without counting it: $why. The work runs again from the start"
   fi
-  if [ "$pr_state" = OPEN ] && ! gh pr close "$pr" --repo "$repo" --comment "Closing this PR: $model wrote it on trial, and $why. No other model repairs a failed trial: a trusted model does the work again from the start. The branch is kept.
+  if [ "$pr_state" = OPEN ] && ! gh pr close "$pr" --repo "$repo" --comment "$pr_msg
 
 <!-- lachesis:automated -->" >/dev/null 2>&1; then
     _trial_log "$project: #$issue — could not close its PR #$pr, trying again next tick"
@@ -319,9 +399,9 @@ _trial_discard() {
     return 0
   fi
   rm -f "$f"
-  _trial_log "$project: #$issue — discarded the trial by $model: $why. A trusted model redoes it"
+  _trial_log "$project: #$issue — $log_msg"
   [ "$state" = OPEN ] || return 0
-  gh issue comment "$issue" --repo "$repo" --body "$model tried this issue and $why. Its result was discarded${pr:+ (PR #$pr)}; a trusted model does the work from the start.
+  gh issue comment "$issue" --repo "$repo" --body "$issue_msg
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || _trial_log "$project: #$issue — could not comment that its trial was discarded"

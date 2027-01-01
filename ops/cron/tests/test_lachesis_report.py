@@ -460,6 +460,15 @@ class PlanUsageTest(unittest.TestCase):
         self.assertEqual(failed, {self.KEY: False})
         self.assertEqual(since, "2026-10-06 11:00:00")
 
+    def test_a_failed_trial_does_not_report_a_retry_on_the_next_run(self) -> None:
+        runs = [
+            self._run("2026-10-06 10:00:00", status="failed", model="antigravity/gemini-4-neon-high", trial=True),
+            self._run("2026-10-06 11:00:00"),
+        ]
+        calls, failed, _ = lr.plan_usage(runs, [], "factory", {}, "2026-10-06 08:00:00")
+        self.assertEqual([tool for tool, _ in calls], ["report_usage", "report_usage"])
+        self.assertEqual(failed, {self.KEY: False})
+
     def test_a_failed_triage_is_marked_at_once_and_only_once(self) -> None:
         """A failed trial has to be on record before the retry is routed."""
         triage = {"workflow_name": "archon-triage-issue", "user_message": "triage #6"}

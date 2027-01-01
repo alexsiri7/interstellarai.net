@@ -10,6 +10,8 @@ setup() {
     rm -rf "$STATE_DIR"
     mkdir -p "$STATE_DIR"
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "${SCRIPT_FILE%/*}/lib/archon-active-runs.sh"
 
     log() { printf '%s\n' "$*" >> "$STATE_DIR/log"; }
     sleep() { :; }

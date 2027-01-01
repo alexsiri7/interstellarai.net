@@ -1695,7 +1695,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       ACTIONABLE_NEED="maintenance"
       ACTIONABLE_MARKER="$MAINTENANCE_STATE_DIR/${PROJECT}-$PR.launched"
       ACTIONABLE_KEY="$SHA $STATE"
-      ACTIONABLE_RUN=(archon-pr-maintenance "PR #$PR")
+      ACTIONABLE_RUN=(archon-pr-maintenance "$(archon_pr_run_message "$PR")")
     fi
     break
   done <<< "$CANDIDATES"

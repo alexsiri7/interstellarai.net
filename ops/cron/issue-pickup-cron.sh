@@ -282,6 +282,45 @@ blocked_verdict_recent() {
   [ $(( $(date +%s) - $(date -d "$at" +%s) )) -lt "$LAUNCH_BLOCKED_COOLDOWN_SECONDS" ]
 }
 
+# covering_pr <project> <issue> — an open, trusted same-repo PR covering <issue>:
+# prints `<pr> open` (exit 0) for an ordinary PR, or `<pr> live` (exit 0) for a
+# `spec-change/` PR only while another live run works on that branch or a sibling
+# issue it references. Exit 1 when none covers <issue>, 2 when the PRs or (for a
+# matching `spec-change/` PR) the run list cannot be read.
+covering_pr() {
+  local project="$1" issue="$2" prs pr head others runs unknown=""
+  prs=$(gh pr list --repo "$(project_repo "$project")" --state open --limit 200 \
+    --json number,title,headRefName,body,author,isCrossRepository,createdAt 2>/dev/null) \
+    && jq -e 'type == "array"' <<<"$prs" >/dev/null 2>&1 || return 2
+  # Issue numbers on a `Refs #N` line (comma / and / & lists allowed) or after
+  # a closing keyword; prose mentions ("Not fixed here: #68") do not match.
+  prs=$(trust_filter_prs "$project" full <<<"$prs" | jq -r --argjson n "$issue" '
+    def list: "#[0-9]+(?:(?:[ \\t]*,[ \\t]*|[ \\t]+and[ \\t]+|[ \\t]*&[ \\t]*)#[0-9]+)*";
+    def refs: (.body // "")
+      | [scan("(?im)^[ \\t>*-]*refs?:?[ \\t]+(" + list + ")"),
+         scan("(?i)\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \\t]+(" + list + ")")]
+      | [.[][0] | scan("[0-9]+") | tonumber] | unique;
+    .[] | refs as $r | select($r | index($n))
+    | [.number, .headRefName, ($r - [$n] | map("#\(.)") | join(" ")) ] | join("\u001f")' 2>/dev/null) || return 2
+  while IFS=$'\x1f' read -r pr head others; do
+    [ -n "$pr" ] || continue
+    # spec-change/ PRs own their acceptance-test issues, which commit to that
+    # PR's branch; holding until the PR closes would deadlock them, so they
+    # wait only while another live run works on that branch or a sibling issue.
+    if [[ "$head" != spec-change/* ]]; then printf '%s open\n' "$pr"; return 0; fi
+    runs=$(ship_runs "$project") || true
+    # shellcheck disable=SC2086 # $others is space-separated #N tokens from jq
+    if archon_branch_active_run "$head" >/dev/null \
+        || archon_pr_run_active "$BASE_DIR/$project" "$project" "$pr" \
+        || { [ -n "$others" ] && grep -qxF "$(printf 'fix %s\n' $others)" <<<"$runs"; }; then
+      printf '%s live\n' "$pr"; return 0
+    fi
+    archon_runs_known || unknown=1
+  done <<<"$prs"
+  [ -z "$unknown" ] || return 2
+  return 1
+}
+
 has_archon_label() {
   local labels="$1"
   for al in "${ARCHON_LABELS[@]}"; do
@@ -725,8 +764,12 @@ unstick_stale() {
     # Skip if any open PR body/title references this issue (GH auto-links
     # "Fixes #N" / "Closes #N", and archon's PRs include "Closes #N").
     local linked_prs
-    linked_prs=$(gh pr list --repo "$gh_repo" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null || echo 0)
-    if [ "${linked_prs:-0}" -gt 0 ]; then
+    if ! linked_prs=$(gh pr list --repo "$gh_repo" --state open --search "#$num in:body,title" --json number --jq 'length' 2>/dev/null) \
+        || ! [[ "$linked_prs" =~ ^[0-9]+$ ]]; then
+      log "$project: #$num — could not check for open linked PRs; leaving archon:in-progress"
+      continue
+    fi
+    if [ "$linked_prs" -gt 0 ]; then
       continue
     fi
 
@@ -750,11 +793,14 @@ unstick_stale() {
     # A run that ended with a "nothing to deliver" verdict is not stuck: settle
     # it (close or park) instead of paying for the same triage again. Reads the
     # newest run log for this issue, pick_and_fire's or pipeline-health's; see
-    # lib/settle-ship-outcome.sh.
-    local last_log
+    # lib/settle-ship-outcome.sh. A held issue (covering_pr) has no run of its
+    # own, so skip any log older than its in-progress label.
+    local last_log log_mtime=0
     last_log=$(ls -t "$repo_dir"/.archon-logs/$(issue_pickup_log_glob "$num") \
       "$repo_dir"/.archon-logs/health-*-issue-"$num"-*.log 2>/dev/null | head -1)
-    if [ -n "$last_log" ] && "$SCRIPT_DIR/lib/settle-ship-outcome.sh" "$project" "$num" "$last_log"; then
+    [ -n "$last_log" ] && log_mtime=$(stat -c %Y "$last_log" 2>/dev/null || echo 0)
+    if [ -n "$last_log" ] && [ "$log_mtime" -ge "$labeled_sec" ] \
+        && "$SCRIPT_DIR/lib/settle-ship-outcome.sh" "$project" "$num" "$last_log"; then
       SUMMARY_STALE=$((SUMMARY_STALE + 1))
       continue
     fi
@@ -1004,6 +1050,45 @@ ship_slot_busy() {
   return 1
 }
 
+# mark_in_progress <project> <issue> — label <issue> archon:in-progress (and
+# drop archon:queued while label pickup is in use). Returns gh's status.
+mark_in_progress() {
+  local project="$1" issue="$2"
+  # Lachesis pickup: no queue label to remove, and archon:in-progress is what
+  # next_issue passes over, so it must not ride on a removal that can fail.
+  local -a relabel=(--add-label "archon:in-progress")
+  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || relabel=(--remove-label "archon:queued" "${relabel[@]}")
+  gh issue edit "$issue" --repo "$(project_repo "$project")" "${relabel[@]}" 2>/dev/null
+}
+
+# hold_covered <project> <issue> <pr> <open|live> — hold <issue> because open
+# PR #<pr> already covers it (or another live run works on that PR's branch).
+# For an ordinary open PR, mark it archon:in-progress and comment once so
+# next_issue passes over it and unstick_stale releases it once no open PR
+# mentions #<issue> and the hold is at least STUCK_AGE_SECONDS old.
+# For a live run on a spec-change/ PR, set no label (unstick_stale would not
+# release it while the PR stays open); the next tick checks again.
+hold_covered() {
+  local project="$1" issue="$2" pr="$3" mode="$4"
+  if [ "$mode" = live ]; then
+    SUMMARY_NOTE="#$issue waits on a live run on PR #$pr"
+    CLAIM_RESERVED_LABEL="live run on PR #$pr"
+    log "$project: #$issue — another live run is on PR #$pr; not launching this tick"
+    return 0
+  fi
+  SUMMARY_NOTE="#$issue covered by open PR #$pr"
+  CLAIM_RESERVED_LABEL="covered by PR #$pr"
+  if ! mark_in_progress "$project" "$issue"; then
+    log "$project: #$issue — open PR #$pr covers it, but could not label it archon:in-progress; not launching, tried again next tick"
+    return 0
+  fi
+  log "$project: #$issue — held as archon:in-progress: open PR #$pr already covers it"
+  gh issue comment "$issue" --repo "$(project_repo "$project")" --body "Open PR #$pr already covers this issue; holding it as \`archon:in-progress\` so no parallel run starts on the same branch. If this issue is still open once no open PR mentions \`#$issue\` and the hold is at least $((STUCK_AGE_SECONDS / 3600)) hours old, the factory releases it automatically.
+
+<!-- lachesis:automated -->" >/dev/null 2>&1 \
+    || log "$project: #$issue — held for PR #$pr, but could not post the hold comment"
+}
+
 # fire_ship <project> <issue> — mark <issue> archon:in-progress and launch
 # archon-ship on it in the background.
 fire_ship() {
@@ -1045,11 +1130,7 @@ fire_ship() {
   fi
 
   log "$project: picking up issue #$issue"
-  # Lachesis pickup: no queue label to remove, and archon:in-progress is what
-  # next_issue passes over, so it must not ride on a removal that can fail.
-  local -a relabel=(--add-label "archon:in-progress")
-  [ "${LACHESIS_PICKUP_ON:-0}" = 1 ] || relabel=(--remove-label "archon:queued" "${relabel[@]}")
-  gh issue edit "$issue" --repo "$(project_repo "$project")" "${relabel[@]}" 2>/dev/null || true
+  mark_in_progress "$project" "$issue" || true
   SUMMARY_ACTION="pickup #$issue"
 
   cd "$repo_dir"
@@ -1262,7 +1343,7 @@ pick_and_fire() {
   # naming one added after it was queued, a cross-repo dependency), stays
   # queued and is checked again next tick; a body-named blocker is recorded as
   # a native dependency (gh_depend_body_blockers).
-  local issue="" cand rc blockers body
+  local issue="" cand rc blockers body cover cover_pr cover_mode
   for cand in "${candidates[@]}"; do
     if ! trust_comments_ok "$project" issue "$cand"; then
       log "$project: #$cand has comments by untrusted authors (or they could not be read) — not starting archon on it"
@@ -1290,6 +1371,16 @@ pick_and_fire() {
       continue
     elif [ "$rc" = 2 ]; then
       log "$project: #$cand — could not read its blockers; not launching blind"
+      continue
+    fi
+    rc=0; cover=$(covering_pr "$project" "$cand") || rc=$?
+    if [ "$rc" = 0 ]; then
+      read -r cover_pr cover_mode <<<"$cover"
+      claim_ok "$project" "$cand" || continue
+      hold_covered "$project" "$cand" "$cover_pr" "$cover_mode"
+      continue
+    elif [ "$rc" = 2 ]; then
+      log "$project: #$cand — could not check for a covering PR; not launching blind"
       continue
     fi
     rc=0; ship_breaker_check "$project" "$cand" || rc=$?
@@ -1486,12 +1577,12 @@ lachesis_claim_ok() {
 }
 
 # lachesis_try <project> <issue> — launch <issue> unless a check holds it. 0
-# when it launched or a check held it, 2 when claim_ok refused it as reserved
-# for the owner (CLAIM_RESERVED_LABEL) or its triage archon:skipped could not
-# be removed (read again next tick), 3 when it was refused otherwise or waits
-# for screening.
+# when it launched or a check held it, 2 when it was passed over — reserved
+# for the owner (CLAIM_RESERVED_LABEL), covered by an open PR (or a live run on
+# a spec-change/ PR), or its triage archon:skipped could not be removed (read
+# again next tick) — 3 when it was refused otherwise or waits for screening.
 lachesis_try() {
-  local project="$1" issue="$2" view rc
+  local project="$1" issue="$2" view rc cover cover_pr cover_mode
 
   # The issue itself: a stranger's, or a bridge's with a legacy
   # needs-owner-review hold, waits for the owner to vet it (archon:approved
@@ -1551,6 +1642,17 @@ lachesis_try() {
     return
   fi
 
+  rc=0; cover=$(covering_pr "$project" "$issue") || rc=$?
+  if [ "$rc" = 0 ]; then
+    read -r cover_pr cover_mode <<<"$cover"
+    lachesis_claim_ok "$project" "$issue" || return
+    hold_covered "$project" "$issue" "$cover_pr" "$cover_mode"
+    return 2
+  elif [ "$rc" = 2 ]; then
+    log "$project: #$issue — could not check for a covering PR; not launching blind"
+    return
+  fi
+
   rc=0; SHIP_BREAKER_ASK=lachesis_ask ship_breaker_check "$project" "$issue" || rc=$?
   if [ "$rc" = 1 ]; then
     log "$project: #$issue — parked by the ship circuit breaker, not relaunching"
@@ -1578,7 +1680,8 @@ lachesis_try() {
 }
 
 # lachesis_fall_through <project> <offered> — past <offered>, which claim_ok
-# reserved for the owner (a human-intent label or the owner's archon:skipped)
+# reserved for the owner (a human-intent label or the owner's archon:skipped),
+# covering_pr held for an open PR (or a live run on a spec-change/ PR),
 # or whose triage archon:skipped could not be removed this tick, tries the next issues of Lachesis's own
 # backlog order (get_backlog), in the same tick. Lachesis does not know these
 # labels, so next_issue offers <offered> again every tick, and without this
@@ -1633,7 +1736,7 @@ lachesis_fall_through() {
     SUMMARY_NOTE="$refused; ${#held[@]} issues past it wait: only security work is taken past a security issue"
     return 3
   fi
-  log "$project: every issue left is passed over: ${#reserved[@]} carry a human-intent label or an archon:skipped that stays on ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
+  log "$project: every issue left is passed over: ${#reserved[@]} carry a human-intent label, an archon:skipped that stays on, or a covering PR ($(printf '#%s ' "${reserved[@]}" | sed 's/ $//'))"
   SUMMARY_NOTE="$refused; every issue left is passed over (${#reserved[@]})"
   return 4
 }

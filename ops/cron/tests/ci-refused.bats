@@ -20,6 +20,8 @@ setup() {
     CI_REFUSED_PROBE_SECONDS=14400 DEPLOY_LAG_FLOOR_SECONDS=900
     source "$CRON_DIR/lib/ci-refused.sh"
     source "$CRON_DIR/lib/build-drift.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$CRON_DIR/lib/archon-active-runs.sh"
     # shellcheck disable=SC1090
     source <(grep -E '^(TRACKED_(HUMAN|ACTIVE)_LABELS=|declare -A CI_REFUSED_)' "$CRON_DIR/pipeline-health-cron.sh" | sed 's/^declare -A/declare -gA/')
     local fn

@@ -36,6 +36,8 @@
 #   archon_ended_runs_snapshot          # cancelled and failed runs, adopted or not
 #   archon_ended_runs_known || ...      # false when that listing failed
 #   hit=$(archon_ended_run_since "$ARCHON_CORRECTION_WORKFLOW" "$prefix" "$epoch") # "<run_id> <status>"
+#   msg=$(archon_pr_run_message "$pr" [rest])     # user_message for a PR-targeting maintenance/assist run
+#   archon_pr_run_active "$repo_dir" "$project" "$pr" # a live maintenance/assist run works on PR #<pr>
 #   prefix=$(archon_correction_prefix "$project" "$pr") # how a review correction's message starts
 #   marker=$(archon_correction_marker "$project" "$pr") # the head a correction was last launched for
 #   run_id=$(archon_completed_run_since "$ARCHON_CORRECTION_WORKFLOW" "$prefix" "$epoch") # needs no snapshot; 1 none, 2 unknown
@@ -612,11 +614,24 @@ archon_ended_run_since() {
 # shellcheck disable=SC2034  # read by the scripts that source this library
 ARCHON_CORRECTION_WORKFLOW=archon-assist
 
+# archon_pr_run_message <pr> [rest] — user_message for an archon-pr-maintenance
+# or archon-assist run working on PR #<pr>. Writers build their prompt through
+# this so archon_pr_run_active finds the run regardless of wording after it.
+archon_pr_run_message() {
+  if [ -n "${2:-}" ]; then printf 'PR #%s %s' "$1" "$2"; else printf 'PR #%s' "$1"; fi
+}
+
+# archon_pr_run_active <repo_dir> <project> <pr> — exit 0 when a live
+# archon-pr-maintenance or archon-assist run is working on PR #<pr> in <project>.
+archon_pr_run_active() {
+  archon_run_active "$1" "$2" '^archon-(pr-maintenance|assist)$' "^PR #$3([^0-9]|$)"
+}
+
 # archon_correction_prefix <project> <pr> — how the prompt of pr-maintenance's
 # review correction for this PR starts, which finds its runs: the " on " keeps
 # PR #43 from matching #432's.
 archon_correction_prefix() {
-  printf '%s' "PR #$2 on $(project_repo "$1") is green, but its latest archon review report says"
+  archon_pr_run_message "$2" "on $(project_repo "$1") is green, but its latest archon review report says"
 }
 
 # archon_correction_marker <project> <pr> — the file in which pr-maintenance

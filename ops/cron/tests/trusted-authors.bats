@@ -424,6 +424,8 @@ load_trust() {
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
     source "$CRON_DIR/lib/check-runs.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$CRON_DIR/lib/archon-active-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -452,6 +454,8 @@ load_trust() {
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
     source "$CRON_DIR/lib/check-runs.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$CRON_DIR/lib/archon-active-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3
@@ -1356,6 +1360,8 @@ STUB
     source <(awk '/^(check_pr_ci_retry|sha_attempt_decide)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE")
     health_launch_gate() { :; }; build_drift_request() { :; }; ci_view_refused() { return 1; }
     source "$CRON_DIR/lib/check-runs.sh"
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$CRON_DIR/lib/archon-active-runs.sh"
     load_trust
     STATE_DIR="$T/state"; mkdir -p "$STATE_DIR/prciretry" "$STATE_DIR/escalated"
     MAX_ATTEMPTS=3

@@ -98,7 +98,10 @@ case "$*" in
                                                cat "$GH_FIXTURES/comments-$(issue_of "$*")" 2>/dev/null || true ;;
   *"issue view "*"--json body")                cat "$GH_FIXTURES/body-$(sed -E 's/^issue view ([0-9]+).*/\1/' <<<"$*")" 2>/dev/null || echo '{"body":""}' ;;
   *"issue view "*)                             cat "$GH_FIXTURES/labels-$(sed -E 's/^issue view ([0-9]+).*/\1/' <<<"$*")" 2>/dev/null || echo '[]' ;;
-  *"pr list"*)                                 echo 0 ;;
+  *"pr list"*"headRefName"*)                   [ -n "${GH_PRS_FAIL:-}" ] && exit 1
+                                               cat "$GH_FIXTURES/prs.json" ;;
+  *"pr list"*)                                 [ -n "${GH_PRS_FAIL:-}" ] && exit 1
+                                               cat "$GH_FIXTURES/linked-prs" 2>/dev/null || echo 0 ;;
   *dependencies/blocked_by*)                   cat "$GH_FIXTURES/blockers-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
   *sub_issues*)                                cat "$GH_FIXTURES/children-$(issue_of "$*")" 2>/dev/null || echo 0 ;;
   */events*unlabeled*)                         cat "$GH_FIXTURES/label-events-$(issue_of "$*")" 2>/dev/null || true ;;
@@ -120,12 +123,15 @@ STUB
     echo '[]' > "$T/fixtures/queued.json"
     echo '[]' > "$T/fixtures/in-progress.json"
     echo '[]' > "$T/fixtures/skipped.json"
+    echo '[]' > "$T/fixtures/prs.json"
 
     # Nothing is running: no live process, no run in the archon DB.
     pgrep() { return 1; }
     archon_run_active() { return 1; }
+    archon_pr_run_active() { return 1; }
     archon_run_active_msg() { :; }
     archon_run_active_msgs() { :; }
+    archon_branch_active_run() { return 1; }
     archon_runs_known() { return 0; }
     # Keep the archon launch out of the test — it is backgrounded and disowned,
     # so there is nothing to synchronize on. The label edit and the log line
@@ -169,6 +175,7 @@ STUB
     load_fn launch_blockers
     load_fn blocker_refs
     load_fn blocked_verdict_recent
+    load_fn covering_pr
     load_fn gh_depend_body_blockers
     load_fn has_archon_label
     load_fn has_human_label
@@ -177,6 +184,8 @@ STUB
     load_fn ship_slot_busy
     SHIP_SLOTS=2 SHIP_EXTRA_MAX_TOTAL=6 SHIP_ONE_SLOT_REPOS="" EXTRA_FUEL="" EXTRA_LAUNCHED=0
     PROJECTS=(testproj)
+    load_fn mark_in_progress
+    load_fn hold_covered
     load_fn fire_ship
     load_fn claim_ok
     load_fn claim_factory_park
@@ -3029,4 +3038,372 @@ claim_fixture() {
     # The claim comes after the fresh read.
     [ "$(grep -n '^api repos/alexsiri7/testproj/issues/42 --jq' "$GH_ARGV" | cut -d: -f1)" -lt \
       "$(grep -n '^issue edit 42 ' "$GH_ARGV" | cut -d: -f1)" ]
+}
+
+# ── covering_pr: hold issues already covered by an open PR (#627) ────────────
+
+pr_json() {
+    jq -nc --argjson n "$1" --arg h "$2" --arg b "$3" \
+        --arg a "${4:-alexsiri7}" --argjson cross "${5:-false}" \
+        '{number:$n, title:"t", headRefName:$h, body:$b, author:{login:$a}, isCrossRepository:$cross, createdAt:"2026-12-31T16:59:00Z"}'
+}
+
+@test "cover: pick_and_fire holds a covered candidate as in-progress with one comment and launches the next" {
+    echo '[{"number":66},{"number":68}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Security fixes\n\nRefs #66')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 1 ]
+    grep -q -- "issue comment 66 .*PR #65" "$GH_ARGV"
+    grep -qx -- '<!-- lachesis:automated -->' "$GH_ARGV"
+    grep -q "#66 — held as archon:in-progress: open PR #65 already covers it" "$LOGGED"
+    grep -q -- "issue edit 68 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "cover: lachesis_pick holds a covered offer and launches the next backlog issue in the same tick" {
+    lachesis_on
+    next_offers alexsiri7/testproj 66
+    issue_json 66
+    issue_json 68
+    backlog_of 66 68
+    listed_labels 66= 68=
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Security fixes\n\nRefs #66')" > "$T/fixtures/prs.json"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 1 ]
+    grep -q -- "issue comment 66 .*PR #65" "$GH_ARGV"
+    grep -qx -- '<!-- lachesis:automated -->' "$GH_ARGV"
+    grep -q -- "issue edit 68 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "cover: the incident — open audit PR with Refs #66, #67 and a live run on #66 does not launch #67" {
+    lachesis_on
+    next_offers alexsiri7/testproj 67
+    issue_json 67
+    backlog_of 67
+    listed_labels 67=
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Security fixes\n\nRefs #66, #67')" > "$T/fixtures/prs.json"
+    archon_run_active_msgs() { echo 'fix #66'; }
+    echo '{"accounts":[{"current":true,"paused":false,"within_pace":true,"only_reserve_left":false}]}' > "$T/fixtures/fuel.json"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    grep -q -- "issue edit 67 --repo alexsiri7/testproj --add-label archon:in-progress$" "$GH_ARGV"
+    grep -q "#67 — held as archon:in-progress: open PR #65 already covers it" "$LOGGED"
+}
+
+@test "cover: a prose mention and a fork PR's Closes do not hold an issue" {
+    echo '[{"number":68},{"number":75}]' > "$T/fixtures/queued.json"
+    printf '[%s,%s]\n' \
+        "$(pr_json 65 archon/task-archon-security-audit-1 $'Not fixed here: #68 and #75.')" \
+        "$(pr_json 9 stranger-branch $'Closes #68\nRefs #75' stranger true)" \
+        > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    [ "$(gh_calls -- '^issue comment 68 ')" -eq 0 ]
+}
+
+@test "cover: a spec-change PR does not hold its issue unless another live run works on that branch or a sibling" {
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112, #113')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    # No live run on the branch or sibling: launches normally.
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "pickup #112" ]
+
+    # Live run on sibling #113: does not launch and sets no label or comment.
+    SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
+    archon_run_active_msgs() { echo 'fix #113'; }
+    ship_slot_busy() { return 1; }
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+
+    # Live run directly in the spec-change/ worktree: same, no launch and no label.
+    SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
+    archon_run_active_msgs() { :; }
+    archon_branch_active_run() { [ "$1" = spec-change/login ] && echo r-live; }
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+}
+
+@test "cover: an unreadable PR list launches nothing in either mode" {
+    echo '[{"number":66}]' > "$T/fixtures/queued.json"
+    load_fn pick_and_fire
+    export GH_PRS_FAIL=1
+
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    grep -q "#66 — could not check for a covering PR; not launching blind" "$LOGGED"
+
+    lachesis_on
+    next_offers alexsiri7/testproj 66
+    issue_json 66
+    : > "$LOGGED"
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit')" -eq 0 ]
+    grep -q "#66 — could not check for a covering PR; not launching blind" "$LOGGED"
+}
+
+@test "cover: a covered issue the owner labelled archon:skipped is not relabelled" {
+    lachesis_on
+    next_offers alexsiri7/testproj 66
+    issue_json 66
+    claim_fixture 66 open '["bug","archon:skipped"]'
+    label_events 66 2026-12-31T16:00:00Z,labeled,archon:skipped,alexsiri7
+    backlog_of 66
+    listed_labels 66=bug,archon:skipped
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
+
+    lachesis_pick testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 66 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 66 ')" -eq 0 ]
+}
+
+@test "cover: a trusted same-repo PR with a closing keyword holds the issue" {
+    echo '[{"number":66},{"number":68}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-ship-66 $'Fix auth\n\nCloses #66')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 1 ]
+    grep -q -- "issue comment 66 .*PR #65" "$GH_ARGV"
+}
+
+@test "cover: Fixes, Resolves, and lists joined by and/& hold every named issue" {
+    echo '[{"number":66},{"number":67},{"number":68},{"number":69},{"number":70},{"number":71},{"number":72},{"number":73}]' > "$T/fixtures/queued.json"
+    printf '[%s,%s,%s]\n' \
+        "$(pr_json 65 archon/task-archon-ship-66 $'Fix auth\n\nFixes #66 and #67')" \
+        "$(pr_json 64 archon/task-archon-ship-68 $'Clean up\n\nResolves #68 & #69')" \
+        "$(pr_json 63 archon/task-archon-security-audit-1 $'Audit\n\nRefs #70 and #71 & #72')" \
+        > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #73" ]
+    for n in 66 67 68 69 70 71 72; do
+        grep -q -- "issue edit $n --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+        [ "$(gh_calls -- "^issue comment $n ")" -eq 1 ]
+    done
+    grep -q -- "issue comment 67 .*PR #65" "$GH_ARGV"
+    grep -q -- "issue comment 69 .*PR #64" "$GH_ARGV"
+    grep -q -- "issue comment 72 .*PR #63" "$GH_ARGV"
+}
+
+@test "cover: a spec-change sibling seen only via pgrep still holds when archon_run_active_msgs exits 1" {
+    set -o pipefail
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112, #113')" > "$T/fixtures/prs.json"
+    pgrep() { echo "123 bun archon workflow run archon-ship --cwd $BASE_DIR/testproj fix #113"; }
+    archon_run_active_msgs() { return 1; }
+    ship_slot_busy() { return 1; }
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+}
+
+@test "cover: when labelling fails, hold_covered posts no hold comment and does not launch" {
+    echo '[{"number":66}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
+    load_fn pick_and_fire
+    export GH_EDIT_RC=1
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- '^issue comment 66 ')" -eq 0 ]
+    grep -q "#66 — open PR #65 covers it, but could not label it archon:in-progress" "$LOGGED"
+}
+
+@test "cover: an unknown run list holds a spec-change PR launch without affecting ordinary PRs" {
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112')" > "$T/fixtures/prs.json"
+    archon_runs_known() { return 1; }
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — could not check for a covering PR; not launching blind" "$LOGGED"
+
+    # Same on the Lachesis pickup path.
+    lachesis_on
+    next_offers alexsiri7/testproj 112
+    issue_json 112
+    : > "$GH_ARGV"; : > "$LOGGED"
+    lachesis_pick testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    grep -q "#112 — could not check for a covering PR; not launching blind" "$LOGGED"
+
+    # An ordinary covering PR and an uncovered candidate are unaffected.
+    LACHESIS_PICKUP_ON=0
+    echo '[{"number":66},{"number":68}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66')" > "$T/fixtures/prs.json"
+    : > "$GH_ARGV"; : > "$LOGGED"
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "pickup #68" ]
+    grep -q -- "issue edit 66 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "unstick_stale does not hand settle a run log older than the in-progress label" {
+    echo '[{"number":73}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-02T00:00:00Z' > "$T/fixtures/events-73"
+    echo '["bug","archon:in-progress"]' > "$T/fixtures/labels-73"
+    mkdir -p "$T/base/testproj/.archon-logs"
+    local old_log="$T/base/testproj/.archon-logs/cron-issue-73-20260101-000000.log"
+    : > "$old_log"
+    touch -d '2026-01-01T12:00:00Z' "$old_log"
+    stub_settle
+    load_fn unstick_stale
+
+    unstick_stale testproj
+
+    [ ! -s "$SETTLE_RECORD" ]
+    grep -q -- "issue edit 73 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:queued" "$GH_ARGV"
+    [ "$SUMMARY_STALE" -eq 1 ]
+}
+
+@test "cover: live pr-maintenance or assist run naming a spec-change PR holds its issues without false holds" {
+    echo '[{"number":112}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 111 spec-change/login $'Spec change\n\nRefs #112, #113')" > "$T/fixtures/prs.json"
+    ARCHON_RUNS_SNAPSHOT="$T/active-runs.tsv"
+    # Use the real snapshot matchers from lib/archon-active-runs.sh, not stubs.
+    # shellcheck source=../lib/archon-active-runs.sh
+    source "$(dirname "$SCRIPT_FILE")/lib/archon-active-runs.sh"
+    ARCHON_RUNS_SNAPSHOT_OK=1
+    load_fn pick_and_fire
+
+    # Maintenance run in its own task worktree naming the PR holds #112.
+    printf 'archon-pr-maintenance\trunning\t%s\t%s\tr-maint\t\t0\t0\t/wt/task-archon-pr-maintenance-1\t\t\t0\t\n' \
+        "$BASE_DIR/testproj" "$(archon_pr_run_message 111)" > "$ARCHON_RUNS_SNAPSHOT"
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+
+    # Paused assist run with a suffixed PR message also holds #112.
+    SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
+    printf 'archon-assist\tpaused\t%s\t%s\tr-assist\twait\t0\t0\t/wt/task-archon-assist-1\t\t\t0\t\n' \
+        "$BASE_DIR/testproj" "$(archon_pr_run_message 111 "has failing CI checks.")" > "$ARCHON_RUNS_SNAPSHOT"
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
+
+    # Unrelated runs must NOT hold #112: PR #1110 prefix collision, read-only archon-review,
+    # another project's PR #111, and a general pipeline-health diagnostic assist.
+    local row
+    for row in \
+        "$(printf 'archon-pr-maintenance\trunning\t%s\tPR #1110\tr-1\t\t0\t0\t/wt/t1\t\t\t0\t' "$BASE_DIR/testproj")" \
+        "$(printf 'archon-review\trunning\t%s\treview PR #111\tr-2\t\t0\t0\t/wt/t2\t\t\t0\t' "$BASE_DIR/testproj")" \
+        "$(printf 'archon-pr-maintenance\trunning\t%s\tPR #111\tr-3\t\t0\t0\t/wt/t3\t\t\t0\t' "$BASE_DIR/otherproj")" \
+        "$(printf 'archon-assist\trunning\t%s\tPipeline-health-cron detected no progress\tr-4\t\t0\t0\t/wt/t4\t\t\t0\t' "$BASE_DIR/testproj")"; do
+        SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
+        printf '%s\n' "$row" > "$ARCHON_RUNS_SNAPSHOT"
+        pick_and_fire testproj
+        [ "$SUMMARY_ACTION" = "pickup #112" ]
+    done
+}
+
+@test "cover: label pickup does not relabel or comment on a reserved or closed covered candidate" {
+    echo '[{"number":66},{"number":67},{"number":68},{"number":69},{"number":70}]' > "$T/fixtures/queued.json"
+    printf '[%s]\n' "$(pr_json 65 archon/task-archon-security-audit-1 $'Refs #66, #67, #68, #69')" > "$T/fixtures/prs.json"
+    claim_fixture 66 open '["bug","needs-author"]'
+    claim_fixture 67 open '["bug","archon:skipped"]'
+    claim_fixture 68 open '["bug","manual-review"]'
+    claim_fixture 69 closed '["bug","archon:queued"]'
+    load_fn pick_and_fire
+
+    pick_and_fire testproj
+
+    [ "$SUMMARY_ACTION" = "pickup #70" ]
+    local n
+    for n in 66 67 68 69; do
+        [ "$(gh_calls -- "issue edit $n ")" -eq 0 ]
+        [ "$(gh_calls -- "issue comment $n ")" -eq 0 ]
+    done
+    grep -q -- "issue edit 70 --repo alexsiri7/testproj --remove-label archon:queued --add-label archon:in-progress$" "$GH_ARGV"
+}
+
+@test "unstick_stale leaves a held issue in progress when the open-PR lookup fails" {
+    echo '[{"number":73}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-02T00:00:00Z' > "$T/fixtures/events-73"
+    echo '["bug","archon:in-progress"]' > "$T/fixtures/labels-73"
+    load_fn unstick_stale
+
+    GH_PRS_FAIL=1 unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 0 ]
+    [ "$(gh_calls -- 'issue edit 73 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 73 ')" -eq 0 ]
+    grep -q "#73 — could not check for open linked PRs; leaving archon:in-progress" "$LOGGED"
+
+    # Non-numeric garbage from gh pr list also fails closed.
+    : > "$GH_ARGV"; : > "$LOGGED"
+    echo "not-a-number" > "$T/fixtures/linked-prs"
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 0 ]
+    [ "$(gh_calls -- 'issue edit 73 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 73 ')" -eq 0 ]
+
+    # Once the lookup succeeds with 0 linked PRs, release proceeds normally.
+    : > "$GH_ARGV"; : > "$LOGGED"
+    echo "0" > "$T/fixtures/linked-prs"
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 1 ]
+    grep -q -- "issue edit 73 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:queued" "$GH_ARGV"
+}
+
+@test "unstick_stale leaves a held issue in progress while an open PR still references it" {
+    echo '[{"number":73}]' > "$T/fixtures/in-progress.json"
+    echo '2026-01-02T00:00:00Z' > "$T/fixtures/events-73"
+    echo '["bug","archon:in-progress"]' > "$T/fixtures/labels-73"
+    echo "1" > "$T/fixtures/linked-prs"
+    load_fn unstick_stale
+
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 0 ]
+    [ "$(gh_calls -- 'issue edit 73 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 73 ')" -eq 0 ]
+    grep -q -- "pr list --repo alexsiri7/testproj --state open --search #73 in:body,title" "$GH_ARGV"
+
+    # Once no open PR references #73, the hold releases.
+    : > "$GH_ARGV"
+    echo "0" > "$T/fixtures/linked-prs"
+    unstick_stale testproj
+    [ "$SUMMARY_STALE" -eq 1 ]
+    grep -q -- "issue edit 73 --repo alexsiri7/testproj --remove-label archon:in-progress --add-label archon:queued" "$GH_ARGV"
 }
