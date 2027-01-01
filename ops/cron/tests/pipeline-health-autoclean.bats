@@ -645,7 +645,12 @@ make_build_worktree() {
 
 make_daily_trim_sandbox() {
     export CALLS="$STATE_DIR/calls"; : > "$CALLS"
-    disk_used_pct() { echo "$DISK_PCT"; }
+    disk_used_pct() {
+        case "$1" in
+            /) echo "${ROOT_PCT:-${DISK_PCT:-}}" ;;
+            "${BASE_DIR:-/mnt/ext-fast}") echo "${EXT_PCT:-${DISK_PCT:-}}" ;;
+        esac
+    }
     autoclean_light() { echo "autoclean_light" >> "$CALLS"; }
     load_fn check_daily_trim
     # shellcheck disable=SC1091
@@ -666,6 +671,27 @@ make_daily_trim_sandbox() {
     [ "$(cat "$STATE_DIR/daily-trim")" = "$(date +%F)" ]
 }
 
+@test "check_daily_trim runs the light trim once a day when / is low and /mnt/ext-fast is 80-84%" {
+    make_daily_trim_sandbox
+    export ROOT_PCT=46 EXT_PCT=82
+    run check_daily_trim
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"disk /mnt/ext-fast at 82% (>=80%) — daily light trim"* ]]
+    run check_daily_trim
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx autoclean_light "$CALLS")" -eq 1 ]
+    [ "$(cat "$STATE_DIR/daily-trim")" = "$(date +%F)" ]
+}
+
+@test "check_daily_trim does nothing when both / and /mnt/ext-fast are below 80%" {
+    make_daily_trim_sandbox
+    export ROOT_PCT=46 EXT_PCT=79
+    run check_daily_trim
+    [ "$status" -eq 0 ]
+    [ ! -s "$CALLS" ]
+    [ ! -e "$STATE_DIR/daily-trim" ]
+}
+
 @test "check_daily_trim does nothing below 80% or at 85%+" {
     make_daily_trim_sandbox
     local pct
@@ -674,6 +700,9 @@ make_daily_trim_sandbox() {
         run check_daily_trim
         [ "$status" -eq 0 ]
     done
+    export ROOT_PCT=46 EXT_PCT=86
+    run check_daily_trim
+    [ "$status" -eq 0 ]
     [ ! -s "$CALLS" ]
     [ ! -e "$STATE_DIR/daily-trim" ]
 }

@@ -982,10 +982,10 @@ paused run has no `working_path`), Cargo build dirs under
 known artifact patterns after 1 day plus any top-level user-owned *directory* idle for 3
 days except `claude-*`/`tmux-*`/`ssh-*`/`pulse-*`/`dbus-*`/`systemd-*`/`snap-*` and
 dotdirs — regular files there (cron logs, `.archon-active-runs.*`)
-are never removed. When `/` is at 80–84%, the light subset (see "Weekly light trim")
-also runs once a day from the tick (`check_daily_trim`, marker
-`~/.archon/pipeline-health-state/daily-trim`); a tick on which the build-output step
-could not run leaves the day's trim to a later tick. Each tick also keeps
+are never removed. When `/` or `/mnt/ext-fast` (`BASE_DIR`) is at 80–84%, the light
+subset (see "Weekly light trim") also runs once a day from the tick (`check_daily_trim`,
+marker `~/.archon/pipeline-health-state/daily-trim`); a tick on which the build-output
+step could not run leaves the day's trim to a later tick. Each tick also keeps
 `~/.archon/workspaces/{alexsiri7,Alex-Siri-ltd,ext-fast}/<project>/.cargo/config.toml` for every
 project whose `/mnt/ext-fast/<project>` has a `Cargo.toml`
 (`ensure_cargo_build_dir_config`; the file is managed by the script, so edit the script,
