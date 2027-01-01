@@ -901,7 +901,7 @@ pr_ready_scope_failure() {
   local pr="$1" sha="$2" view="$3" author="$4" head="$5" base rc=0
   [ "$(trust_pr_level "$author" false)" = full ] || return 1
   [ -n "$(failed_check_names "$view")" ] || return 1
-  ci_view_refused "alexsiri7/$PROJECT" "$view" || rc=$?
+  ci_view_refused "$(project_repo "$PROJECT")" "$view" || rc=$?
   case "$rc" in
     1) ;;
     0) return 1 ;;
