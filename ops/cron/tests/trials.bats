@@ -22,6 +22,7 @@ setup() {
 case "$1 $2" in
   "api "*/jobs*) printf '{"jobs":[{"id":1,"name":"tests","status":"completed","conclusion":"failure","steps":[],"runner_id":0}]}'; exit 0 ;;
   "api "*/annotations) [ -e "$T/refusal" ] || exit 1; cat "$T/refusal"; exit 0 ;;
+  "api "*/git/matching-refs/*) [ -e "$T/gh-down" ] || [ -e "$T/refs-down" ] && exit 1; cat "$T/refs" 2>/dev/null || echo '[]'; exit 0 ;;
   "pr list") [ -e "$T/gh-down" ] && exit 1; cat "$T/pr" 2>/dev/null; exit 0 ;;
   "pr view") printf '{"mergeStateStatus":"%s","statusCheckRollup":[%s]}' "$(cat "$T/merge-state")" "$(cat "$T/checks" 2>/dev/null)"; exit 0 ;;
   "issue view") cat "$T/issue-state" 2>/dev/null || echo OPEN; exit 0 ;;
@@ -381,4 +382,89 @@ kept() { # the trial goes on, and its PR waits as any does
     [ "$status" -eq 0 ]
     discarded retry
     run ! grep -q 'ask_question\|archon:skipped' "$CALLS"
+}
+
+# failed_nodes <leaf-step> <error> — the three node_failed events a failing
+# publish step leaves in the run DB (leaf, round, rounds).
+failed_nodes() {
+    local step
+    for step in "build__deliver__rounds.$1" build__deliver__rounds.round build__deliver__rounds; do
+        sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+          VALUES ('r1', 'node_failed', '$step', json_object('error', '$(printf '%s' "$2" | sed "s/'/''/g")'));"
+    done
+}
+
+PUSH_REJECTED=$'git push origin HEAD:refs/heads/archon/task-archon-security-audit-1 refused: To https://github.com/alexsiri7/proj.git\n ! [rejected]        HEAD -> archon/task-archon-security-audit-1 (non-fast-forward)\nerror: failed to push some refs to '\''https://github.com/alexsiri7/proj.git'\'''
+REVIEW_STALE='this round reviewed aaa1111 but origin/archon/task-archon-security-audit-1 is at bbb2222: push the commits under review'
+
+uncounted_release() {
+    grep -q '^gh issue edit 7 --repo alexsiri7/proj --remove-label archon:in-progress$' "$CALLS"
+    grep -q '^gh issue comment 7 --repo alexsiri7/proj --body .*not held against the model.*<!-- lachesis:automated -->' "$CALLS"
+    run ! grep -q '^report_run_outcome ' "$CALLS"
+    [ ! -e "$TRIAL_DIR/proj--7" ]
+    run ! trial_failed_before proj 7
+}
+
+@test "a failed run whose push was refused on a moved branch is not counted against the model" {
+    run_row failed
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    trial_settle proj 7
+    uncounted_release
+    run ! grep -q 'pr close' "$CALLS"
+}
+
+@test "a failed run whose review head went stale is not counted against the model" {
+    run_row failed
+    failed_nodes review__publish "$REVIEW_STALE"
+    trial_settle proj 7
+    uncounted_release
+    run ! grep -q 'pr close' "$CALLS"
+}
+
+@test "a moved-branch run with an open PR on the trial's own branch closes that PR without counting" {
+    run_row failed
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    echo "9 OPEN" > "$T/pr"
+    trial_settle proj 7
+    uncounted_release
+    grep -q '^gh pr close 9 --repo alexsiri7/proj --comment .*not held against the model.*<!-- lachesis:automated -->' "$CALLS"
+    run ! grep -q delete-branch "$CALLS"
+}
+
+@test "a refused push for another reason, or a moved push beside an unrelated failure, is still counted" {
+    run_row failed
+    failed_nodes pr__publish $'git push origin HEAD:refs/heads/archon/task-archon-ship-1 refused: remote: Invalid username or token.'
+    trial_settle proj 7
+    discarded retry
+
+    rm "$TRIAL_DIR/failed"; : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    run_row failed
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    sqlite3 "$ARCHON_DB" "INSERT INTO remote_agent_workflow_events
+      VALUES ('r1', 'node_failed', 'build__deliver__rounds.ci', json_object('error', 'boom'));"
+    trial_settle proj 7
+    discarded retry
+}
+
+@test "a refused push while the remote is still at the run's last pushed head is counted as the model's failure" {
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode '{"head":"aaa1111"}'
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    printf '[{"ref":"refs/heads/archon/task-archon-security-audit-1","object":{"sha":"aaa1111"}}]\n' > "$T/refs"
+    trial_settle proj 7
+    discarded retry
+}
+
+@test "an unreadable GitHub ref at the moved-branch check changes nothing this tick" {
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode '{"head":"aaa1111"}'
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    touch "$T/refs-down"
+    run trial_settle proj 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not tell whether its branch moved"* ]]
+    [ ! -s "$CALLS" ]
+    trial_branch proj "$BRANCH"
 }

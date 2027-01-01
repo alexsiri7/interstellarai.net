@@ -27,7 +27,8 @@ Run by lachesis-report.sh every 15 minutes, as asiri:
    launch in the run ledger (lib/quota-pause.sh quota_record_launch), or
    LACHESIS_RUN_ACCOUNT when the ledger names none. A run whose
    previous run on the same issue and workflow failed is also reported as a retry
-   with report_run_outcome (a failed triage is reported as one at once, so a
+   with report_run_outcome, except for a failed coding trial, whose outcome is
+   reported by lib/trials.sh (a failed triage is reported as one at once, so a
    failed trial is on record before its retry is routed). Runs naming no number, or in a repository Lachesis
    does not track, are skipped. A listed project is reported under the owner the
    project list names (lib/project-repo.sh), as route_run is asked: after a move
@@ -636,7 +637,7 @@ def plan_usage(
         calls.append(("report_usage", report))
         if report["kind"] == "implementation" and gave_up(run):
             calls.append(("report_run_outcome", {**retry, "outcome": "rework"}))
-        failed[key] = run["status"] == "failed"
+        failed[key] = run["status"] == "failed" and not run.get("trial")
         # A triage may be a trial, which Lachesis gives to a trusted model only
         # once the failure is recorded: say so now, before the retry is routed.
         if failed[key] and report["kind"] == "triage":
