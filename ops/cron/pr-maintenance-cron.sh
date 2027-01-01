@@ -818,10 +818,12 @@ pr_scope_decision() {
   esac
 }
 
-# pr_merge_decision <number> <view-json> <author> <headRefName> <held approved 0|1>
-# — pr_scope_decision's answer (ok when held-pr-review approved the head), or, for
-# a factory PR whose head has no unsafe-change verdict in a repo with the policy:
-# missing when the check left nothing on it, wait while it may still come (#625).
+# pr_merge_decision <number> <view-json> <author> <headRefName> <skip scope 0|1>
+# — pr_scope_decision's answer (ok when <skip scope> is 1: held-pr-review
+# approved the head, or the caller checks only for a missing verdict because it
+# cannot label a hold), or, for a factory PR whose head has no unsafe-change
+# verdict in a repo with the policy: missing when the check left nothing on it,
+# wait while it may still come (#625).
 pr_merge_decision() {
   local scope=ok state rc=0
   [ "$5" = 1 ] || scope=$(pr_scope_decision "$1" "$2" "$3" "$4")
@@ -1424,16 +1426,20 @@ for PROJECT in "${PROJECTS[@]}"; do
       # Phase 2 and pipeline-health from fixing it.
       pr_on_hold "$PR" "$HOLD" && continue
       if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) \
-         && OTHER_CHECKS=$(checks_but_scope "$SCOPE_JSON") \
-         && { [ "$OTHER_CHECKS" = green ] || [ "$OTHER_CHECKS" = none ]; }; then
-        SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
-        case "$SCOPE" in
-          ok|wait) ;;
-          missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
-          *)
-            if [ "$OTHER_CHECKS" = green ]; then
-              log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
-              gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true
+         && OTHER_CHECKS=$(checks_but_scope "$SCOPE_JSON"); then
+        case "$OTHER_CHECKS" in
+          green)
+            SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
+            case "$SCOPE" in
+              ok|wait) ;;
+              missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
+              *)
+                log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
+                gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+            esac ;;
+          none)
+            if [ "$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then
+              report_missing_verdict "$PR" "$SHA" "$HEAD"
             fi ;;
         esac
       fi
@@ -1475,7 +1481,7 @@ for PROJECT in "${PROJECTS[@]}"; do
     # never merges unattended (impackto-ops, 2026-11-22: onboarded before CI).
     if ! jq -e '(.statusCheckRollup // []) | length > 0' <<<"$MERGE_JSON" >/dev/null 2>&1; then
       log "$PROJECT: PR #$PR is $STATE but reports no CI checks — not merging a PR nothing has tested"
-      if [ "$(pr_merge_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD" 0)" = missing ]; then
+      if [ "$(pr_merge_decision "$PR" "$MERGE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then
         report_missing_verdict "$PR" "$SHA" "$HEAD"
       fi
       continue

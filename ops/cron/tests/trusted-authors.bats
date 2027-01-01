@@ -1212,15 +1212,34 @@ ran() { run "$CRON_DIR/pr-maintenance-cron.sh"; [ "$status" -eq 0 ]; }
     not_merged; not_labelled
     [ "$(ntfys)" -eq 1 ]
     [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
-    # BLOCKED with no checks at all and no startup_failure: marked no-verdict, never labelled.
+    # Same when the factory PR has no launch record (unknown source issue): still reports, never merges or labels.
+    rm -rf "$HOME/.archon/state/deadlines" "$HOME/.archon/state/untrusted"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    scoped_pr none; not_started
+    rm -rf "$HOME/.archon/state/launches"
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup = []' <<<"$GH_PR_VIEW")
+    ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 1 ]
+    [ -f "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
+    # BLOCKED with no checks at all and no launch record: marked no-verdict, never labelled.
     rm -rf "$HOME/.archon/state/deadlines"
     : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
-    approved 44; scoped_pr none BLOCKED
+    scoped_pr none BLOCKED
+    rm -rf "$HOME/.archon/state/launches"
     GH_PR_VIEW=$(jq -c '.statusCheckRollup = []' <<<"$GH_PR_VIEW")
     GH_POLICY=1 GH_HEAD_RUNS='{"workflow_runs":[]}' ran
     not_merged; not_labelled
     [ "$(ntfys)" -eq 0 ]
     [ -f "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    # BLOCKED with no checks at all, no launch record and no policy: never labelled either.
+    rm -rf "$HOME/.archon/state/deadlines"
+    : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
+    GH_POLICY="" ran
+    not_merged; not_labelled
+    [ "$(ntfys)" -eq 0 ]
+    [ ! -e "$HOME/.archon/state/deadlines/no-verdict--proj--700" ]
+    [ ! -e "$HOME/.archon/state/deadlines/check-not-started--proj--700" ]
     # BLOCKED with another check failing is left alone (neither reported nor marked).
     rm -rf "$HOME/.archon/state/deadlines"
     : > "$STUB_GH_ARGV"; : > "$STUB_CURL_ARGV"
