@@ -30,6 +30,8 @@ setup() {
     archon_stalled_tool_calls() { cat "$STALLED_ROWS"; }
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "${SCRIPT_FILE%/*}/lib/project-repo.sh"
     # shellcheck disable=SC1090
     source <(
         awk '/^(check_stalled_tool_calls|abandon_stalled_run)\(\)/{p=1} p{print} p && /^}$/{p=0}' "$SCRIPT_FILE"

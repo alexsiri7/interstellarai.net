@@ -542,7 +542,7 @@ assert_pickup_age() {
     unset PIPELINE_STATUS
     mkdir -p "$T/tree/ops/cron" "$T/tree/ops/bin"
     cp "$SCRIPT" "$T/tree/ops/cron/"
-    ln -s "$CRON/lib" "$CRON/prompts" "$CRON/archon-projects.txt" "$T/tree/ops/cron/"
+    ln -s "$CRON/lib" "$CRON/prompts" "$CRON/archon-projects.seed" "$T/tree/ops/cron/"
     printf '#!/usr/bin/env bash\necho "DEFAULT-PIPELINE-STATUS-MARKER"\n' > "$T/tree/ops/bin/pipeline-status"
     chmod +x "$T/tree/ops/bin/pipeline-status"
     run "$T/tree/ops/cron/morning-pass.sh" --dry-run

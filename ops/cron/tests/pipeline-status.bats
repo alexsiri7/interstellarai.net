@@ -206,7 +206,7 @@ EOF
     [[ "$output" == *"UNRELEASED: 3 commit(s) since v2026.1%s25, oldest 2026-01-01T00:00:00Z"* ]]
 }
 
-@test "with no argv, a duplicated project slug in archon-projects.txt is deduped, not shown twice (#248 R2)" {
+@test "with no argv, a duplicated project slug in the project list is deduped, not shown twice (#248 R2)" {
     local cron_dir="$BATS_TEST_DIRNAME/.."
     local pipeline_status="$cron_dir/../bin/pipeline-status"
 
@@ -232,7 +232,7 @@ EOF
     [ "$(echo "$output" | grep -c '^test-project ')" -eq 1 ]
 }
 
-@test "with no argv, a missing archon-projects.txt exits loudly instead of rendering an empty dashboard (#248 R2)" {
+@test "with no argv, a missing project list exits loudly instead of rendering an empty dashboard (#248 R2)" {
     local cron_dir="$BATS_TEST_DIRNAME/.."
     local pipeline_status="$cron_dir/../bin/pipeline-status"
 

@@ -29,13 +29,17 @@ Run by lachesis-report.sh every 15 minutes, as asiri:
    previous run on the same issue and workflow failed is also reported as a retry
    with report_run_outcome (a failed triage is reported as one at once, so a
    failed trial is on record before its retry is routed). Runs naming no number, or in a repository Lachesis
-   does not track, are skipped.
+   does not track, are skipped. A listed project is reported under the owner the
+   project list names (lib/project-repo.sh), as route_run is asked: after a move
+   archon.db keeps the name it first recorded.
 
 Lachesis is called over MCP (streamable HTTP) with a factory token
 (LACHESIS_FACTORY_TOKEN). Stdlib only. The only Claude spend is that fuel probe,
 one 1-token haiku request.
 
 Env:
+  LACHESIS_PROJECTS       the project list's rows, as project_entries prints them
+                          (lachesis-report.sh sets it)
   LACHESIS_URL            default https://lachesis.interstellarai.net/mcp
   LACHESIS_FACTORY_TOKEN  required (Doppler factory/prd)
   LACHESIS_FUEL_SOURCES   account=path[:path...][;account=...]
@@ -112,6 +116,9 @@ PROBED: dict[str, list[str]] = {"factory": [], "main": ["--account", "main"]}
 
 _NUMBER = re.compile(r"#(\d+)")
 
+# The accounts whose repositories are projects, lower-case.
+OWNERS = ("alexsiri7", "alex-siri-ltd")
+
 
 def log(message: str) -> None:
     print(f"[lachesis-report] {datetime.now(UTC):%Y-%m-%d %H:%M:%S} {message}", flush=True)
@@ -127,7 +134,8 @@ class Lachesis:
 
     def __init__(self, url: str, token: str) -> None:
         self.url = url
-        self.token = token
+        # A stray CR would make http.client refuse the header and quote the token.
+        self.token = token.strip()
         self.session: str | None = None
         self._id = 0
 
@@ -557,6 +565,29 @@ def _reason(node_output: str | None) -> str | None:
     return result.get("reason") if isinstance(result, dict) else None
 
 
+def listed_repos(entries: str) -> dict[str, str]:
+    """Each project's <owner>/<repo> by lower-case name, from the rows of project_entries.
+    A row of a line that could not be read is left out unless it still names an owner's
+    repository, so it costs no other project its report."""
+    listed = {}
+    # Not splitlines(): a CRLF list leaves a carriage return inside a row.
+    for row in entries.split("\n"):
+        match row.split():
+            case [name, full, _state] if full.lower() in (f"{o}/{name.lower()}" for o in OWNERS):
+                listed[name.lower()] = full
+    return listed
+
+
+def under_listed_owner(run: dict[str, Any], listed: dict[str, str]) -> dict[str, Any]:
+    """*run* with the repository to name to Lachesis when the project list has its project:
+    archon's codebase keeps the owner it first recorded. `repo` stays archon's name, which
+    a move does not change."""
+    owner, _, name = (run["repo"] or "").partition("/")
+    if owner.lower() not in OWNERS or name.lower() not in listed:
+        return run
+    return {**run, "listed_repo": listed[name.lower()]}
+
+
 def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:
     """The report_usage arguments for *run*, or None when it cannot be reported."""
     kind = KINDS.get(run["workflow_name"])
@@ -566,7 +597,7 @@ def usage_report(run: dict[str, Any], account: str) -> dict[str, Any] | None:
     if run["tokens_in"] + run["tokens_out"] == 0:
         return None
     return {
-        "repo": run["repo"],
+        "repo": run.get("listed_repo") or run["repo"],
         "issue": int(number.group(1)),
         "model": run["model"],
         "kind": kind,
@@ -593,7 +624,7 @@ def plan_usage(
         report = usage_report(run, run_account(run, ledger, default_account))
         if report is None:
             continue
-        key = f"{report['repo']}#{report['issue']}:{run['workflow_name']}"
+        key = f"{run['repo']}#{report['issue']}:{run['workflow_name']}"
         retry = {
             "repo": report["repo"],
             "issue": report["issue"],
@@ -664,8 +695,9 @@ def main(argv: list[str]) -> int:
         os.environ.get("LACHESIS_MODEL_LEDGER")
         or str(Path.home() / ".local/state/archon-cron/run-models.tsv")
     )
+    listed = listed_repos(os.environ.get("LACHESIS_PROJECTS", ""))
     runs = [
-        coding_model(run, models)
+        under_listed_owner(coding_model(run, models), listed)
         for run in finished_runs(os.environ.get("ARCHON_DB", DEFAULT_DB), state["since"])
     ]
     calls, failed, since = plan_usage(

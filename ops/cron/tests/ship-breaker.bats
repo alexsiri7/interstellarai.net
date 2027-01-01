@@ -66,6 +66,13 @@ run_row() {
     done
 }
 
+@test "a moved project's earlier runs, recorded under its old owner, still count" {
+    export ARCHON_PROJECTS_FILE="$T/projects"
+    echo Alex-Siri-ltd/testproj > "$ARCHON_PROJECTS_FILE"
+    run_row failed 30
+    [ "$(ship_breaker_rows testproj 5 | wc -l)" -eq 1 ]
+}
+
 @test "an issue with fewer failed runs than the threshold may launch" {
     run_row failed 30
     run_row failed 10

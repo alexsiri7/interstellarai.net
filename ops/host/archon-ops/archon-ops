@@ -5,12 +5,18 @@
 # "Passwordless sudo".
 #
 # Installed by ops/host/archon-user/install.sh (step 7, or --install-sudo-ops)
-# as three root:root 0755 copies, dispatched on the name they are called by:
+# as four root:root 0755 copies, dispatched on the name they are called by:
 #
 #   sudo -n /usr/local/sbin/archon-user-install [args]   # snapshot's ops/host/archon-user/install.sh
 #   sudo -n /usr/local/sbin/archon-host-install [args]   # snapshot's ops/host/install.sh
 #   sudo -n /usr/local/sbin/archon-ops-promote           # refresh the snapshot from the live checkout
 #   sudo -n /usr/local/sbin/archon-ops-promote --status  # what is promoted, what would be
+#   sudo -n /usr/local/sbin/archon-project-add <owner/repo>  # let the factory work on one more repo
+#
+# archon-project-add appends one validated name to /etc/archon-user/projects and
+# touches nothing else. ops/cron/onboard-projects.sh calls it for a repository
+# registered in Lachesis, after checking that it is not a fork and that the
+# factory can write to it: root holds no GitHub credential to check that with.
 #
 # The snapshot: /usr/local/lib/archon-ops/releases/<sha>/ops/ holds the ops/
 # tree of one commit of the live checkout (/mnt/ext-fast/interstellarai.net),
@@ -43,6 +49,7 @@ OPS_ROOT=/usr/local/lib/archon-ops
 LIVE=/mnt/ext-fast/interstellarai.net
 OWNER=asiri
 FLAG_FILE=/home/asiri/.config/archon-cron/run-as
+PROJECTS_FILE=/etc/archon-user/projects
 KEEP=5
 ROOT_UID=0
 CHAIN_STOP=/              # check path components up to (and including) this
@@ -54,6 +61,7 @@ if [ "${ARCHON_OPS_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ] && [ -z "${SUDO_USER:-
     OPS_ROOT="${ARCHON_OPS_ROOT:?}"
     LIVE="${ARCHON_OPS_LIVE:-$LIVE}"
     FLAG_FILE="${ARCHON_OPS_FLAG_FILE:-$FLAG_FILE}"
+    PROJECTS_FILE="${ARCHON_OPS_PROJECTS_FILE:-$PROJECTS_FILE}"
     OWNER=$(id -un)
     ROOT_UID=$(id -u)
     CHAIN_STOP="$OPS_ROOT"
@@ -260,6 +268,34 @@ status() {
     echo "run-as flag:   $(flag_now || true) (the ops/** review gate is active only under archon)"
 }
 
+# ------------------------------------------------------------ project list --
+# project_add <owner/repo> — the wrapper's list holds bare names, so the owner
+# is only kept in the line's comment.
+project_add() {
+    need_root
+    local LC_ALL=C
+    local re='^(alexsiri7|Alex-Siri-ltd)/([A-Za-z0-9][A-Za-z0-9._-]{0,99})$' name why tmp dir line
+    if ! { [ "$#" -eq 1 ] && [[ "$1" =~ $re ]]; }; then die "refused: want one alexsiri7/<repo> or Alex-Siri-ltd/<repo>"; fi
+    name="${BASH_REMATCH[2]}"
+    case "$name" in *..*|*.git) die "refused: repository name '$name'" ;; esac
+    if [ ! -f "$PROJECTS_FILE" ] || [ -L "$PROJECTS_FILE" ]; then die "refused: $PROJECTS_FILE is not a plain file"; fi
+    dir=$(dirname "$PROJECTS_FILE")
+    why=$(path_chain_ok "$PROJECTS_FILE" "$ROOT_UID" "$([ "$TEST" = 1 ] && echo "$dir" || echo /)") || die "refused: $why"
+    exec 9<"$dir"; flock 9
+    if awk -v n="${name,,}" '{ sub(/#.*/, ""); gsub(/[[:space:]]/, "") } tolower($0) == n { found = 1 } END { exit !found }' "$PROJECTS_FILE"; then
+        echo "$name is already in $PROJECTS_FILE"
+        return 0
+    fi
+    line="$name  # $1, added $(date +%F) by archon-project-add"
+    tmp=$(mktemp "$PROJECTS_FILE.XXXXXX")
+    # awk, not cat: it ends a last line that has no newline
+    if ! { awk 1 "$PROJECTS_FILE" > "$tmp" && printf '%s\n' "$line" >> "$tmp" && chmod 0644 "$tmp" && mv -T -- "$tmp" "$PROJECTS_FILE"; }; then
+        rm -f -- "$tmp"; die "could not write $PROJECTS_FILE"
+    fi
+    logger -t archon-project-add -- "added $1 to $PROJECTS_FILE" || true
+    echo "added $1 to $PROJECTS_FILE"
+}
+
 verb="$NAME"
 if [ "$NAME" = archon-ops ]; then verb="${1:-}"; shift || true; fi
 case "$verb" in
@@ -269,8 +305,9 @@ case "$verb" in
         case "${1:-}" in
             "") promote ;;
             --status) status ;;
-            -h|--help) sed -n '2,38p' "$0" ;;
+            -h|--help) sed -n '2,/^set -/{/^#/p}' "$0" ;;
             *) die "usage: $NAME [--status]" ;;
         esac ;;
-    *) die "call me as archon-user-install, archon-host-install or archon-ops-promote (or: archon-ops <one of those> ...)" ;;
+    archon-project-add) project_add "$@" ;;
+    *) die "call me as archon-user-install, archon-host-install, archon-ops-promote or archon-project-add (or: archon-ops <one of those> ...)" ;;
 esac

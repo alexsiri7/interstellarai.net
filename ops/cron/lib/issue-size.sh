@@ -9,6 +9,9 @@
 # directory, with the issue fenced as untrusted data. The answer is one number
 # from a fixed list, so all a hostile issue could do is get itself misjudged.
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 [ -n "${_ISSUE_SIZE_SH:-}" ] && return 0
 _ISSUE_SIZE_SH=1
 
@@ -53,7 +56,7 @@ issue_size_read() (
 # with the route switch on, which is what reads the size. Never fails the
 # caller: an issue left unsized is routed as unsized work, to a trusted model.
 issue_size_ensure() {
-  local repo="alexsiri7/$1" issue="$2" known size text
+  local repo="$(project_repo "$1")" issue="$2" known size text
   lachesis_route_enabled || return 0
   known=$(lachesis_call route_run "$(jq -nc --arg r "$repo" --argjson i "$issue" \
     '{kind: "implementation", repo: $r, issue: $i}')" 2>/dev/null) || return 0

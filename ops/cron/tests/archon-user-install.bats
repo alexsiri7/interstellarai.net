@@ -38,7 +38,7 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
     grep -qx 'asiri ALL=(root)   NOPASSWD: ARCHON_SERVE, ARCHON_OPS' <<<"$rules"
     grep -qx 'Cmnd_Alias ARCHON_AS    = /usr/local/bin/archon-as-archon' <<<"$rules"
     grep -qx 'Cmnd_Alias ARCHON_SERVE = /usr/bin/systemctl restart archon-serve.service' <<<"$rules"
-    grep -qx 'Cmnd_Alias ARCHON_OPS   = /usr/local/sbin/archon-user-install, /usr/local/sbin/archon-host-install, /usr/local/sbin/archon-ops-promote' <<<"$rules"
+    grep -qx 'Cmnd_Alias ARCHON_OPS   = /usr/local/sbin/archon-user-install, /usr/local/sbin/archon-host-install, /usr/local/sbin/archon-ops-promote, /usr/local/sbin/archon-project-add' <<<"$rules"
     grep -qx 'Defaults!ARCHON_AS !use_pty' <<<"$rules"
     # no ALL as root or any user, no SETENV, no runas list beyond archon/root
     ! grep -E '\((ALL|[^)]*,)' <<<"$rules" || false
@@ -51,7 +51,7 @@ sudoers_rules() { sed -e 's/#.*//' "$D/sudoers-archon-user" | sed -e ':a' -e '/\
 }
 
 @test "the entrypoints the sudoers names are the ones install.sh installs" {
-    for e in archon-user-install archon-host-install archon-ops-promote; do
+    for e in archon-user-install archon-host-install archon-ops-promote archon-project-add; do
         grep -q "/usr/local/sbin/$e" "$D/sudoers-archon-user"
         grep -q "$e" <(sed -n 's/^OPS_ENTRYPOINTS=(\(.*\))$/\1/p' "$D/install.sh")
     done
@@ -225,7 +225,7 @@ make_live() {
     export ARCHON_OPS_LIVE="$T/live" ARCHON_OPS_FLAG_FILE="$T/flag"
     PATH="$T/bin:$PATH" ARCHON_USER_INSTALL_SANDBOX="$T" run "$D/install.sh" --install-sudo-ops
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    for e in archon-user-install archon-host-install archon-ops-promote; do
+    for e in archon-user-install archon-host-install archon-ops-promote archon-project-add; do
         [ "$(stat -c %a "$T/sbin/$e")" = 755 ]
         cmp -s "$D/../archon-ops/archon-ops" "$T/sbin/$e"
     done
@@ -380,6 +380,23 @@ shipped_workflows() {
         eval "$(sed -n "/^done_()/p; /^fail()/p; /^run() {/,/^}/p; /^install_shipped_workflows() {/,/^}/p" "$1")"
         install_shipped_workflows "$2/src" "$2/wf"
         echo "FAILED=${FAILED[*]}"' sh "$D/install.sh" "$T"
+}
+
+@test "step 7: the wrapper's list is written from the seed's names once, and kept afterwards" {
+    install_projects() {
+        bash -c 'ETC="$2" PROJECTS_SRC="$3"
+            done_() { :; }; fail() { echo "FAILED $*"; }
+            write_file() { printf "%s" "$4" > "$1"; }
+            eval "$(sed -n "/^install_projects() {/,/^}/p" "$1")"; install_projects' sh "$D/install.sh" "$T" "$D/../../cron/archon-projects.seed"
+    }
+    run install_projects
+    [ -z "$output" ]
+    grep -qx punland "$T/projects"; grep -qx leave-now "$T/projects"
+    [ -z "$(grep -v '^#' "$T/projects" | grep -vE '^[A-Za-z0-9._-]+$')" ]
+    echo 'gut-tracker  # added' >> "$T/projects"
+    before=$(cat "$T/projects")
+    run install_projects
+    [ "$(cat "$T/projects")" = "$before" ]
 }
 
 @test "step 5: a shipped workflow that cannot be installed is a failed home step" {

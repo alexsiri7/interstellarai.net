@@ -1,43 +1,31 @@
 #!/usr/bin/env bash
-# Shared loader for the archon-managed project list.
+# Shared loader for the archon-managed project list. Where the list is and what
+# its lines mean: lib/project-repo.sh, sourced here.
 # Usage:
 #   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   source "$SCRIPT_DIR/lib/archon-projects.sh"
 #   load_archon_projects MY_ARRAY
-# Reads from $ARCHON_PROJECTS_FILE (default: archon-projects.txt sibling of the
-# lib/ directory), one project per line. Lines may contain trailing `#`
-# comments; blank lines and comment-only lines are ignored. Duplicates deduped.
-# On missing or empty file, logs to stderr and exits 1.
 
-# Populates the named array arg with the deduped project list.
-# Usage: load_archon_projects PROJECTS
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
+# load_archon_projects <array> — fills the named array with the names of the
+# active projects. With no list, or no active project in it, logs to stderr
+# and exits 1.
 load_archon_projects() {
-    local _out_name="$1"
-    local _lib_dir
-    _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local _file="${ARCHON_PROJECTS_FILE:-$_lib_dir/../archon-projects.txt}"
+    local _out_name="$1" _file
+    local -a _tmp=()
+    _file=$(projects_file)
 
     if [ ! -f "$_file" ]; then
         echo "archon-projects: file not found: $_file" >&2
         exit 1
     fi
 
-    local -a _tmp=()
-    local -A _seen=()
-    local _line
-    while IFS= read -r _line || [ -n "$_line" ]; do
-        # Strip comments (everything from first '#') and all whitespace
-        _line="${_line%%#*}"
-        _line="${_line//[[:space:]]/}"
-        [ -z "$_line" ] && continue
-        if [ -z "${_seen[$_line]:-}" ]; then
-            _seen[$_line]=1
-            _tmp+=("$_line")
-        fi
-    done < "$_file"
+    mapfile -t _tmp < <(project_entries "$_file" | awk '$3 == "active" { print $1 }')
 
     if [ "${#_tmp[@]}" -eq 0 ]; then
-        echo "archon-projects: no projects parsed from $_file (file empty or all comments)" >&2
+        echo "archon-projects: no active projects in $_file" >&2
         exit 1
     fi
 
@@ -51,6 +39,37 @@ load_archon_projects() {
 # without one (#340).
 has_checkout() {
     [ -d "$1/.git" ]
+}
+
+# project_setup_marker <project> — present while onboard-projects.sh is setting
+# the project up.
+project_setup_marker() {
+    printf '%s\n' "$(onboard_state_dir)/setup-${1,,}"
+}
+
+# project_gate_file — the list of projects the wrapper accepts.
+project_gate_file() {
+    printf '%s\n' "${ARCHON_GATE_FILE:-/etc/archon-user/projects}"
+}
+
+# project_in_gate <project> — whether the wrapper accepts the project.
+project_in_gate() {
+    awk '{ sub(/#.*/, ""); print $1 }' "$(project_gate_file)" 2>/dev/null | grep -xF -- "$1" >/dev/null
+}
+
+# project_setup_gap <project> — what a listed project still lacks before a run
+# can be started on it, or nothing. Once runs go through the wrapper it must
+# accept the project too, or a run started on it dies with the issue claimed.
+project_setup_gap() {
+    if ! has_checkout "$BASE_DIR/$1"; then
+        echo "no repo at $BASE_DIR/$1"
+    elif [ "${ARCHON_RUN_AS:-}" != archon ]; then
+        :
+    elif ! project_in_gate "$1"; then
+        echo "$1 is not in $(project_gate_file)"
+    elif [ -e "$(project_setup_marker "$1")" ]; then
+        echo "onboard-projects has not finished setting it up"
+    fi
 }
 
 # github_repo_of <dir> — <owner>/<repo> of <dir>'s origin, when it is a plain

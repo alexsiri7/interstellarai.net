@@ -104,7 +104,7 @@
 #      successful dispatch run, or the newest release-* tag) for over 48h, on
 #      a project daily-release-cron.sh would release → ntfy once per episode
 #      and a marker pipeline-status shows in red (#248)
-#  14. Registered project with no clone: a project in archon-projects.txt whose
+#  14. Registered project with no clone: an active project whose
 #      $BASE_DIR/<project> has no .git (every cron skips it) → ntfy once per
 #      episode, logged on recovery (#340)
 #
@@ -263,7 +263,7 @@ add_to_project() {
   local project_id="${GITHUB_PROJECTS[$slug]:-}"
   [ -z "$project_id" ] && return 0
   local node_id
-  node_id=$(gh api "repos/alexsiri7/$slug/issues/$issue_num" \
+  node_id=$(gh api "repos/$(project_repo "$slug")/issues/$issue_num" \
     --jq '.node_id' 2>/dev/null || echo "")
   [ -z "$node_id" ] && return 0
   gh api graphql -f query="
@@ -719,7 +719,7 @@ factory_close_escalation() {
 # escalation, even at a newer SHA: the attempt budget there is a fresh one.
 # ----------------------------------------------------------------------------
 close_resolved_pr_escalations() {
-  local repo="alexsiri7/$1"
+  local repo="$(project_repo "$1")"
   local issue_num kind pr_num state
   while IFS=$'\t' read -r issue_num kind pr_num; do
     case "$kind" in pr-ci|stuck-pr) ;; *) continue ;; esac
@@ -766,8 +766,9 @@ fire_ship_and_settle() {
 # Check 14: Registered project with no clone. issue-pickup, pr-maintenance,
 #   pr-review, daily-release and the checks below all skip a project whose
 #   $BASE_DIR/<project> is not a git clone with only a log line (#340:
-#   vlc-subtitle-sync, onboarded by #327 without its host clone). Cloning is
-#   an operator step no cron takes; this says it is missing, once per episode.
+#   vlc-subtitle-sync, onboarded by #327 without its host clone).
+#   onboard-projects.sh clones a project registered in Lachesis (#572); this
+#   says the clone is missing, once per episode.
 #   notify_checked, so the marker is written only once ntfy took it.
 # ----------------------------------------------------------------------------
 check_checkout() {
@@ -782,7 +783,7 @@ check_checkout() {
   log "checkout: $project — no clone at $repo_dir; every cron skips it"
   [ -f "$marker" ] && return 0
   if notify_checked "No checkout: $project" \
-    "$project is in ops/cron/archon-projects.txt but $repo_dir is not a git clone, so issue-pickup, pr-maintenance, pr-review and daily-release skip it every tick. Clone it: git clone https://github.com/alexsiri7/$project $repo_dir — or remove it from archon-projects.txt." \
+    "$project is active in $(projects_file) but $repo_dir is not a git clone, so issue-pickup, pr-maintenance, pr-review and daily-release skip it every tick. onboard-projects.sh clones a project registered in Lachesis and retries every 15 minutes: see $LOG_DIR/onboard-projects.log. To stop the project instead, set it to paused in the list." \
     high warning; then
     touch "$marker"
   else
@@ -817,7 +818,7 @@ ci_refused_add() {
 }
 
 ci_refused_scan() {
-  local project="$1" repo="alexsiri7/$1" runs prs main run
+  local project="$1" repo="$(project_repo "$1")" runs prs main run
   if ! runs=$(gh run list --repo "$repo" --status failure --limit 100 \
       --json databaseId,headSha,event,workflowName,attempt,createdAt,updatedAt 2>/dev/null); then
     log "$project: could not list failed runs — not looking for refused CI this tick"
@@ -842,7 +843,7 @@ ci_refused_scan() {
 # main_ci_refused <project> <sha>: ci_run_refused's codes for the push runs at
 # that commit, a re-run still in flight included.
 main_ci_refused() {
-  local repo="alexsiri7/$1" runs id rc verdict=1
+  local repo="$(project_repo "$1")" runs id rc verdict=1
   runs=$(gh run list --repo "$repo" --branch main --event push --commit "$2" --limit 20 \
     --json databaseId,conclusion 2>/dev/null) || return 2
   for id in $(jq -r '.[] | select((.conclusion // "") | IN("", "failure")) | .databaseId' <<< "$runs" 2>/dev/null); do
@@ -861,7 +862,7 @@ ci_refused_judge_probe() {
   now=$(date +%s)
   { read -r project run_id sent state < "$dir/probe"; } 2>/dev/null || return 0
   [ "$state" = pending ] || return 0
-  if jobs=$(_ci_jobs "alexsiri7/$project" "$run_id" latest); then
+  if jobs=$(_ci_jobs "$(project_repo "$project")" "$run_id" latest); then
     verdict=$(jq -r --argjson sent "$sent" '
       if any(.[]; (.runner_id // 0) > 0 and ((.started_at // "1970-01-01T00:00:00Z") | fromdate) >= $sent) then "started"
       elif length > 0 and all(.[]; .status == "completed") then "refused"
@@ -920,7 +921,7 @@ ci_refused_recover() {
   [ "${#lost[@]}" -gt 0 ] || return 0
   if notify_checked "CI runs that need a new commit" \
     "GitHub refused to start these over billing and will not re-run them. Push a new commit to get CI:
-$(for key in "${lost[@]}"; do echo "https://github.com/alexsiri7/${key%/*}/actions/runs/${key#*/}"; done)" \
+$(for key in "${lost[@]}"; do echo "https://github.com/$(project_repo "${key%/*}")/actions/runs/${key#*/}"; done)" \
     default warning; then
     for key in "${lost[@]}"; do touch "$dir/norerun-${key%/*}-${key#*/}"; done
   else
@@ -977,7 +978,7 @@ check_main_ci() {
   # take the newest run of EACH workflow at the current head SHA rather than the
   # single newest run, which alternates between them.
   local runs
-  runs=$(gh run list --repo "alexsiri7/$project" --branch main --event push --limit 20 \
+  runs=$(gh run list --repo "$(project_repo "$project")" --branch main --event push --limit 20 \
     --json databaseId,conclusion,headSha,workflowName 2>/dev/null || echo "")
   [ -n "$runs" ] || return
 
@@ -986,7 +987,7 @@ check_main_ci() {
   # top, and this filed cosmic-match#246 against a SHA 22 commits behind main.
   # A HEAD with no listed push run at all is Check 1b's case, not a red.
   local sha
-  sha=$(gh api "repos/alexsiri7/$project/commits/main" --jq '.sha' 2>/dev/null || echo "")
+  sha=$(gh api "repos/$(project_repo "$project")/commits/main" --jq '.sha' 2>/dev/null || echo "")
   if [ -z "$sha" ] || [ "$sha" = "null" ]; then
     log "$project: commits/main API returned no SHA — transient failure, skipping"
     return
@@ -1002,7 +1003,7 @@ check_main_ci() {
   local -a refused=() unreadable=()
   for run_id in $(echo "$at_head" | jq -r '.[] | select(.conclusion == "failure") | .databaseId'); do
     rc=0
-    ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
+    ci_run_refused "$(project_repo "$project")" "$run_id" || rc=$?
     case "$rc" in
       0) refused+=("$run_id") ;;
       2) unreadable+=("$run_id") ;;
@@ -1032,8 +1033,8 @@ check_main_ci() {
       local issue_num kind
       while IFS=$'\t' read -r issue_num kind _; do
         [ "$kind" = main-ci ] || continue
-        close_escalation "alexsiri7/$project" "$issue_num" "main CI is green at \`$sha\`."
-      done < <(open_escalations "alexsiri7/$project")
+        close_escalation "$(project_repo "$project")" "$issue_num" "main CI is green at \`$sha\`."
+      done < <(open_escalations "$(project_repo "$project")")
     fi
     return
   fi
@@ -1047,7 +1048,7 @@ check_main_ci() {
   # on it — still don't refile, but say so once, since this guard returns
   # before sha_attempt_decide and so before any "factory stuck" escalation.
   local tracked tracked_num tracked_state
-  tracked=$(find_tracked_issue "alexsiri7/$project" "Main CI red")
+  tracked=$(find_tracked_issue "$(project_repo "$project")" "Main CI red")
   if [ -n "$tracked" ]; then
     tracked_num="${tracked%% *}"
     tracked_state="${tracked##* }"
@@ -1060,7 +1061,7 @@ check_main_ci() {
         # marker written ahead of a failed push loses the alert for good.
         if notify_checked "main CI still red: $project" \
           "Open issue #$tracked_num tracks it but no archon run is active.
-https://github.com/alexsiri7/$project/issues/$tracked_num" \
+https://github.com/$(project_repo "$project")/issues/$tracked_num" \
           high warning; then
           touch "$stall_marker"
         else
@@ -1113,9 +1114,9 @@ https://github.com/alexsiri7/$project/issues/$tracked_num" \
       notify "factory stuck: $project main CI red" \
         "main CI red at $sha after $MAX_ATTEMPTS attempts" \
         high warning
-      file_stuck_issue "alexsiri7/$project" "main-ci" "$sha" \
+      file_stuck_issue "$(project_repo "$project")" "main-ci" "$sha" \
         "$project main CI red" \
-        "https://github.com/alexsiri7/$project/actions/runs/$run_id" \
+        "https://github.com/$(project_repo "$project")/actions/runs/$run_id" \
         "$MAX_ATTEMPTS" \
         "$repo_dir/.archon-logs/"
       return
@@ -1123,7 +1124,7 @@ https://github.com/alexsiri7/$project/issues/$tracked_num" \
   esac
 
   local failed_jobs failed_workflows
-  failed_jobs=$(gh run view "$run_id" --repo "alexsiri7/$project" --json jobs \
+  failed_jobs=$(gh run view "$run_id" --repo "$(project_repo "$project")" --json jobs \
     --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")' 2>/dev/null || echo "unknown")
   # group_by sorts by workflow name, so $wf_name/$run_id are the alphabetically
   # first failing workflow. Title-based dedup means the others never get an
@@ -1145,9 +1146,9 @@ https://github.com/alexsiri7/$project/issues/$tracked_num" \
   issue_body=$(cat <<EOF
 ## Main CI red
 
-**Repo**: alexsiri7/$project
+**Repo**: $(project_repo "$project")
 **SHA**: \`$sha\`
-**Run**: https://github.com/alexsiri7/$project/actions/runs/$run_id
+**Run**: https://github.com/$(project_repo "$project")/actions/runs/$run_id
 **Workflow**: $wf_name
 **Failing workflows at this SHA**: $failed_workflows
 **Failed jobs**: $failed_jobs
@@ -1156,13 +1157,13 @@ $drift_note
 Auto-filed by \`pipeline-health-cron.sh\`. Main CI is a pipeline bottleneck, so archon has been fired immediately on this issue rather than queued. This issue is tagged \`archon:in-progress\` so the regular pickup cron will not double-fire.
 
 ### Steps
-1. \`gh run view $run_id --repo alexsiri7/$project --log-failed\`
+1. \`gh run view $run_id --repo $(project_repo "$project") --log-failed\`
 2. Identify root cause (dep bump? toolchain? flaky test?)
 3. Fix on a branch, open PR, ensure CI goes green
 EOF
 )
   local issue_url
-  issue_url=$(gh issue create --repo "alexsiri7/$project" \
+  issue_url=$(gh issue create --repo "$(project_repo "$project")" \
     --title "Main CI red: $failed_jobs" \
     --label "bug,archon:in-progress" \
     --body "$issue_body" 2>/dev/null | tail -1)
@@ -1198,7 +1199,7 @@ check_main_push_ci() {
   [ -d "$repo_dir/.git" ] || return
 
   local head_json head_sha head_ts head_msg head_tree
-  head_json=$(gh api "repos/alexsiri7/$project/commits/main" \
+  head_json=$(gh api "repos/$(project_repo "$project")/commits/main" \
     --jq '{sha: .sha, ts: .commit.committer.date, msg: .commit.message, tree: .commit.tree.sha}' 2>/dev/null || echo "")
   [ -n "$head_json" ] || return
   head_sha=$(echo "$head_json" | jq -r '.sha')
@@ -1223,13 +1224,13 @@ check_main_push_ci() {
 
   # A repo whose workflows simply do not run on push to main is not stuck.
   local ever
-  ever=$(gh api "repos/alexsiri7/$project/actions/runs?branch=main&event=push&per_page=1" \
+  ever=$(gh api "repos/$(project_repo "$project")/actions/runs?branch=main&event=push&per_page=1" \
     --jq '.total_count' 2>/dev/null || echo "")
   case "$ever" in ''|*[!0-9]*) return ;; esac
   [ "$ever" -gt 0 ] || return
 
   local runs
-  runs=$(gh api "repos/alexsiri7/$project/actions/runs?head_sha=$head_sha&event=push&per_page=1" \
+  runs=$(gh api "repos/$(project_repo "$project")/actions/runs?head_sha=$head_sha&event=push&per_page=1" \
     --jq '.total_count' 2>/dev/null || echo "")
   # An API failure is not evidence that no run exists.
   case "$runs" in ''|*[!0-9]*) return ;; esac
@@ -1275,7 +1276,7 @@ check_main_push_ci() {
   fi
 
   local open_retrigger
-  open_retrigger=$(gh pr list --repo "alexsiri7/$project" --state open \
+  open_retrigger=$(gh pr list --repo "$(project_repo "$project")" --state open \
     --json number,headRefName \
     --jq '[.[] | select(.headRefName | startswith("ci/retrigger-"))] | .[0].number // empty' \
     2>/dev/null || echo "")
@@ -1296,7 +1297,7 @@ check_main_push_ci() {
   # only once it has been notified or remediated, so a failed write is attempted
   # again on the next tick.
   local new_commit
-  new_commit=$(gh api "repos/alexsiri7/$project/git/commits" \
+  new_commit=$(gh api "repos/$(project_repo "$project")/git/commits" \
     -f message="chore: re-trigger CI for $short" \
     -f tree="$head_tree" -f "parents[]=$head_sha" \
     --jq '.sha' 2>/dev/null || echo "")
@@ -1307,7 +1308,7 @@ check_main_push_ci() {
 
   local branch="ci/retrigger-$short"
   local new_ref
-  new_ref=$(gh api "repos/alexsiri7/$project/git/refs" \
+  new_ref=$(gh api "repos/$(project_repo "$project")/git/refs" \
     -f ref="refs/heads/$branch" -f sha="$new_commit" \
     --jq '.ref' 2>/dev/null || echo "")
   if [ -z "$new_ref" ] || [ "$new_ref" = "null" ]; then
@@ -1331,7 +1332,7 @@ alexsiri7/interstellarai.net#76.
 EOF
 )
   local pr_url
-  pr_url=$(gh pr create --repo "alexsiri7/$project" --base main --head "$branch" \
+  pr_url=$(gh pr create --repo "$(project_repo "$project")" --base main --head "$branch" \
     --title "chore: re-trigger CI for $short" --body "$pr_body" 2>/dev/null | tail -1)
   if [ -z "$pr_url" ]; then
     log "$project: could not open the re-trigger PR for $short — skipping"
@@ -1359,7 +1360,7 @@ EOF
 check_scheduled_workflows() {
   local project="$1"
   local runs latest
-  runs=$(gh run list --repo "alexsiri7/$project" --branch main --event schedule --limit 30 \
+  runs=$(gh run list --repo "$(project_repo "$project")" --branch main --event schedule --limit 30 \
     --json conclusion,status,workflowName,url,databaseId,attempt,createdAt,updatedAt 2>/dev/null || echo "")
   [ -n "$runs" ] || return
   latest=$(echo "$runs" | jq -c \
@@ -1376,9 +1377,9 @@ check_scheduled_workflows() {
     marker="$STATE_DIR/scheduled-health/$project-$safe"
     if [ "$conclusion" = "failure" ]; then
       run_id=$(echo "$run" | jq -r '.databaseId')
-      if ci_run_blocked "alexsiri7/$project" "$run_id"; then ci_refused_add "$project" "$run"; fi
+      if ci_run_blocked "$(project_repo "$project")" "$run_id"; then ci_refused_add "$project" "$run"; fi
       rc=0
-      ci_run_refused "alexsiri7/$project" "$run_id" || rc=$?
+      ci_run_refused "$(project_repo "$project")" "$run_id" || rc=$?
       if [ "$rc" = 0 ]; then
         log "$project: scheduled workflow '$name' was refused over billing, not red ($url)"
         continue
@@ -1421,13 +1422,13 @@ No archon run fired: fix the workflow or its config." \
 # callers then try deploy_workflow_paths, and judge main HEAD if that fails too.
 railway_watch_patterns() {
   local project="$1" configs cfg content patterns all=""
-  configs=$(gh api "repos/alexsiri7/$project/git/trees/main?recursive=1" \
+  configs=$(gh api "repos/$(project_repo "$project")/git/trees/main?recursive=1" \
     --jq '.tree[] | select(.type == "blob") | .path | select(test("(^|/)railway\\.(toml|json)$"))' \
     2>/dev/null) || return 1
   [ -n "$configs" ] || return 1
   while IFS= read -r cfg; do
     [ -n "$cfg" ] || continue
-    content=$(gh api "repos/alexsiri7/$project/contents/$cfg?ref=main" --jq '.content' 2>/dev/null \
+    content=$(gh api "repos/$(project_repo "$project")/contents/$cfg?ref=main" --jq '.content' 2>/dev/null \
       | base64 -d 2>/dev/null) || return 1
     [ -n "$content" ] || return 1
     patterns=$(printf '%s' "$content" | python3 -c '
@@ -1507,7 +1508,7 @@ sys.exit(1)
 # and no changed file matches the watch patterns in $4.
 deploy_relevant_change() {
   local project="$1" base="$2" head="$3" patterns="$4" cmp status nfiles
-  cmp=$(gh api "repos/alexsiri7/$project/compare/$base...$head" \
+  cmp=$(gh api "repos/$(project_repo "$project")/compare/$base...$head" \
     --jq '{status: .status, n: (.files | length), files: [.files[] | .filename, (.previous_filename // empty)]}' \
     2>/dev/null) || return 0
   status=$(echo "$cmp" | jq -r '.status // empty' 2>/dev/null)
@@ -1530,17 +1531,17 @@ deploy_workflow_paths() {
   local project="$1" ref="$2" ids="$3" id url path workflow="" content
   while IFS= read -r id; do
     [ -n "$id" ] || return 1
-    url=$(gh api "repos/alexsiri7/$project/deployments/$id/statuses" \
+    url=$(gh api "repos/$(project_repo "$project")/deployments/$id/statuses" \
       --jq 'map(.log_url // empty | select(. != "")) | .[0] // empty' 2>/dev/null) || return 1
-    [[ "$url" =~ ^https://github\.com/alexsiri7/$project/actions/runs/([0-9]+) ]] || return 1
+    [[ "$url" =~ ^https://github\.com/$(project_repo "$project")/actions/runs/([0-9]+) ]] || return 1
     # The run's path is the workflow that was triggered, not a reusable one it calls.
-    path=$(gh api "repos/alexsiri7/$project/actions/runs/${BASH_REMATCH[1]}" --jq '.path // empty' 2>/dev/null) || return 1
+    path=$(gh api "repos/$(project_repo "$project")/actions/runs/${BASH_REMATCH[1]}" --jq '.path // empty' 2>/dev/null) || return 1
     path="${path%%@*}"
     [ -n "$path" ] || return 1
     [ "$path" = "${workflow:-$path}" ] || return 1
     workflow="$path"
   done <<< "$ids"
-  content=$(gh api "repos/alexsiri7/$project/contents/$workflow?ref=$ref" --jq '.content' 2>/dev/null \
+  content=$(gh api "repos/$(project_repo "$project")/contents/$workflow?ref=$ref" --jq '.content' 2>/dev/null \
     | base64 -d 2>/dev/null) || return 1
   printf '%s' "$content" | python3 -c '
 import sys
@@ -1575,7 +1576,7 @@ deploy_lag_threshold() {
   local project="$1" wid="$2" floor=$DEPLOY_LAG_FLOOR_SECONDS margin=300 cap=3600 p95
   if ! [[ "$wid" =~ ^[0-9]+$ ]]; then echo "$floor"; return; fi
   # Earliest successful run per SHA: re-dispatches of the same commit are not latency.
-  p95=$(gh api "repos/alexsiri7/$project/actions/workflows/$wid/runs?branch=main&status=success&per_page=50" 2>/dev/null \
+  p95=$(gh api "repos/$(project_repo "$project")/actions/workflows/$wid/runs?branch=main&status=success&per_page=50" 2>/dev/null \
     | jq '[.workflow_runs[]? | select(.head_sha and .created_at and .head_commit.timestamp)
            | {sha: .head_sha, lat: ((.created_at | fromdateiso8601) - (.head_commit.timestamp | fromdateiso8601))}]
           | group_by(.sha) | map(map(.lat) | min) | map(select(. >= 0)) | sort
@@ -1596,7 +1597,7 @@ deploy_lag_threshold() {
 deploy_failure_step() {
   local project="$1" url="$2" view step
   [[ "$url" =~ /actions/runs/([0-9]+) ]] || return 1
-  view=$(gh run view "${BASH_REMATCH[1]}" --repo "alexsiri7/$project" --json name,jobs 2>/dev/null) || return 1
+  view=$(gh run view "${BASH_REMATCH[1]}" --repo "$(project_repo "$project")" --json name,jobs 2>/dev/null) || return 1
   step=$(printf '%s' "$view" | jq -r '
     .name as $wf
     | first(.jobs[]? | select(.conclusion | IN("failure", "timed_out"))) as $job
@@ -1613,7 +1614,7 @@ deploy_failure_step() {
 # nothing when none does; exit 1 when the issues cannot be listed.
 open_deploy_failure_issue() {
   local project="$1" step="$2" list rows num url
-  list=$(gh issue list --repo "alexsiri7/$project" --state open --limit 200 \
+  list=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 200 \
     --json number,title,body 2>/dev/null) || return 1
   rows=$(printf '%s' "$list" | jq -r '
     [.[] | select((.title | startswith("Prod deploy failed"))
@@ -1632,7 +1633,7 @@ open_deploy_failure_issue() {
 # prod_deploy_failure_comment <project> <issue> <sha> <step> <deploy-url> —
 # tell the open issue its failure recurred on a new SHA.
 prod_deploy_failure_comment() {
-  gh issue comment "$2" --repo "alexsiri7/$1" --body "Prod deploy failed again at the same step, on a new SHA.
+  gh issue comment "$2" --repo "$(project_repo "$1")" --body "Prod deploy failed again at the same step, on a new SHA.
 
 **Failed step**: \`$4\`
 **SHA**: \`$3\`
@@ -1670,7 +1671,7 @@ check_prod_deploy() {
   [ -d "$repo_dir/.git" ] || return
 
   local head_json head_sha head_ts
-  head_json=$(gh api "repos/alexsiri7/$project/commits/main" \
+  head_json=$(gh api "repos/$(project_repo "$project")/commits/main" \
     --jq '{sha: .sha, ts: .commit.committer.date}' 2>/dev/null || echo "")
   [ -n "$head_json" ] || return
   head_sha=$(echo "$head_json" | jq -r '.sha')
@@ -1692,7 +1693,7 @@ check_prod_deploy() {
   # diagnostic. State is judged below on the deploy at HEAD itself.
   local latest_sha="" latest_ts="" latest_url="" latest_dep_id="" latest_wf_id=""
   local wf_run
-  wf_run=$(gh run list --repo "alexsiri7/$project" --branch main --limit 10 \
+  wf_run=$(gh run list --repo "$(project_repo "$project")" --branch main --limit 10 \
     --json name,headSha,updatedAt,url,workflowDatabaseId 2>/dev/null \
     | jq -c '[.[] | select(.name | test("Production"; "i"))] | .[0] // empty' 2>/dev/null || echo "")
   if [ -n "$wf_run" ]; then
@@ -1704,14 +1705,14 @@ check_prod_deploy() {
   local prod_dep_ids=""
   if [ -z "$latest_sha" ]; then
     local deps dep
-    deps=$(gh api "repos/alexsiri7/$project/deployments?per_page=10" 2>/dev/null \
+    deps=$(gh api "repos/$(project_repo "$project")/deployments?per_page=10" 2>/dev/null \
       | jq -c '[.[] | select(.environment | test("production"; "i"))]' 2>/dev/null || echo "")
     dep=$(echo "$deps" | jq -c '.[0] // empty' 2>/dev/null || echo "")
     if [ -n "$dep" ]; then
       prod_dep_ids=$(echo "$deps" | jq -r '.[].id')
       latest_sha=$(echo "$dep" | jq -r '.sha')
       latest_ts=$(echo "$dep" | jq -r '.created_at')
-      latest_url="https://github.com/alexsiri7/$project/deployments"
+      latest_url="https://github.com/$(project_repo "$project")/deployments"
       latest_dep_id=$(echo "$dep" | jq -r '.id // empty')
     fi
   fi
@@ -1721,7 +1722,7 @@ check_prod_deploy() {
   # production deployment at head_sha. Empty state means nothing deployed HEAD.
   local deploy_sha="$head_sha" deploy_ts="" deploy_state="" deploy_url=""
   local head_run run_created=""
-  head_run=$(gh run list --repo "alexsiri7/$project" --branch main --commit "$head_sha" --limit 10 \
+  head_run=$(gh run list --repo "$(project_repo "$project")" --branch main --commit "$head_sha" --limit 10 \
     --json name,conclusion,createdAt,updatedAt,url 2>/dev/null \
     | jq -c '[.[] | select(.name | test("Production"; "i"))] | sort_by(.createdAt) | last // empty' 2>/dev/null || echo "")
   if [ -n "$head_run" ]; then
@@ -1731,15 +1732,15 @@ check_prod_deploy() {
     deploy_url=$(echo "$head_run" | jq -r '.url')
   else
     local head_dep
-    head_dep=$(gh api "repos/alexsiri7/$project/deployments?sha=$head_sha&per_page=10" 2>/dev/null \
+    head_dep=$(gh api "repos/$(project_repo "$project")/deployments?sha=$head_sha&per_page=10" 2>/dev/null \
       | jq -c '[.[] | select(.environment | test("production"; "i"))] | .[0] // empty' 2>/dev/null || echo "")
     if [ -n "$head_dep" ]; then
       local dep_id
       dep_id=$(echo "$head_dep" | jq -r '.id')
-      deploy_state=$(gh api "repos/alexsiri7/$project/deployments/$dep_id/statuses?per_page=1" \
+      deploy_state=$(gh api "repos/$(project_repo "$project")/deployments/$dep_id/statuses?per_page=1" \
         --jq '.[0].state // "pending"' 2>/dev/null || echo "pending")
       deploy_ts=$(echo "$head_dep" | jq -r '.created_at')
-      deploy_url="https://github.com/alexsiri7/$project/deployments"
+      deploy_url="https://github.com/$(project_repo "$project")/deployments"
     fi
   fi
 
@@ -1758,9 +1759,9 @@ check_prod_deploy() {
          watch=$(deploy_workflow_paths "$project" "$head_sha" "$prod_dep_ids"); } && \
        ! deploy_relevant_change "$project" "$latest_sha" "$head_sha" "$watch"; then
       log "$project: main ${head_sha:0:10} touches no path that deploys since deploy ${latest_sha:0:10} — judging that deploy"
-      skipped_note=" main is at \`$head_sha\`, and nothing changed since that deploy touches a path that triggers one: https://github.com/alexsiri7/$project/compare/$latest_sha...$head_sha"
+      skipped_note=" main is at \`$head_sha\`, and nothing changed since that deploy touches a path that triggers one: https://github.com/$(project_repo "$project")/compare/$latest_sha...$head_sha"
       deploy_sha="$latest_sha"
-      deploy_state=$(gh api "repos/alexsiri7/$project/deployments/$latest_dep_id/statuses?per_page=1" \
+      deploy_state=$(gh api "repos/$(project_repo "$project")/deployments/$latest_dep_id/statuses?per_page=1" \
         --jq '.[0].state // "pending"' 2>/dev/null || echo "pending")
       deploy_ts="$latest_ts"
       deploy_url="$latest_url"
@@ -1772,7 +1773,7 @@ check_prod_deploy() {
   if [ "$deploy_state" = "failure" ] || [ "$deploy_state" = "error" ]; then
     if [[ "$deploy_url" =~ /actions/runs/([0-9]+) ]]; then
       refused_rc=0
-      ci_run_refused "alexsiri7/$project" "${BASH_REMATCH[1]}" || refused_rc=$?
+      ci_run_refused "$(project_repo "$project")" "${BASH_REMATCH[1]}" || refused_rc=$?
       if [ "$refused_rc" != 1 ]; then
         log "$project: prod deploy at ${deploy_sha:0:10} was refused over billing, or its jobs could not be read — not a failed deploy"
         return
@@ -1820,7 +1821,7 @@ check_prod_deploy() {
     fi
 
     local existing
-    existing=$(gh issue list --repo "alexsiri7/$project" --state open \
+    existing=$(gh issue list --repo "$(project_repo "$project")" --state open \
       --search "Prod deploy in:title" --json number,labels \
       --jq '[.[] | select((.labels | map(.name)) as $l | ($l | index("archon:queued")) or ($l | index("archon:in-progress")))] | .[0].number // empty' \
       2>/dev/null || echo "")
@@ -1842,7 +1843,7 @@ check_prod_deploy() {
     body=$(cat <<EOF
 ## Prod deploy failed
 
-**Repo**: alexsiri7/$project
+**Repo**: $(project_repo "$project")
 **SHA**: \`$deploy_sha\`
 **Deploy run/status**: $deploy_url
 **State**: $deploy_state
@@ -1857,7 +1858,7 @@ Auto-filed by \`pipeline-health-cron.sh\`. Prod deploy is a pipeline bottleneck 
 EOF
 )
     local issue_url
-    issue_url=$(gh issue create --repo "alexsiri7/$project" \
+    issue_url=$(gh issue create --repo "$(project_repo "$project")" \
       --title "Prod deploy failed on main" \
       --label "bug,archon:in-progress" \
       --body "$body" 2>/dev/null | tail -1)
@@ -1913,7 +1914,7 @@ EOF
       body=$(cat <<EOF
 ## Prod deploy lagging main
 
-**Repo**: alexsiri7/$project
+**Repo**: $(project_repo "$project")
 **main HEAD**: \`$head_sha\` (committed $head_ts, age ${age}s)
 **Latest prod deploy**: \`$latest_sha\` at $latest_ts
 **Deploy source**: $latest_url
@@ -1926,7 +1927,7 @@ Auto-filed by \`pipeline-health-cron.sh\`. main has been ahead of prod for >$((t
 3. If GH Actions: re-dispatch the deploy workflow on main
 EOF
 )
-      gh issue create --repo "alexsiri7/$project" \
+      gh issue create --repo "$(project_repo "$project")" \
         --title "Prod deploy lagging main" \
         --label "bug,archon:queued" \
         --body "$body" >/dev/null 2>&1 || true
@@ -1952,9 +1953,9 @@ EOF
   local issue_num kind
   while IFS=$'\t' read -r issue_num kind _; do
     [ "$kind" = prod-deploy ] || continue
-    factory_close_escalation "alexsiri7/$project" "$issue_num" \
+    factory_close_escalation "$(project_repo "$project")" "$issue_num" \
       "prod deployed \`$deploy_sha\` successfully at $deploy_ts ($deploy_url).$skipped_note"
-  done < <(open_escalations "alexsiri7/$project")
+  done < <(open_escalations "$(project_repo "$project")")
 }
 
 # ----------------------------------------------------------------------------
@@ -2190,9 +2191,10 @@ autoclean_apks() {
 # archon_workspace_dirs <project> — asiri's archon workspace dirs of
 # <project>, one per line.
 archon_workspace_dirs() {
-  printf '%s\n' \
-    "$HOME/.archon/workspaces/ext-fast/$1" \
-    "$HOME/.archon/workspaces/alexsiri7/$1"
+  local repo
+  for repo in "ext-fast/$1" $(project_repo_names "$1"); do
+    printf '%s\n' "$HOME/.archon/workspaces/$repo"
+  done
 }
 
 # archon_project_worktrees <project> — asiri's archon task worktrees of
@@ -2213,7 +2215,7 @@ archon_project_worktrees() {
 # branch has no open PR and that nothing has touched for 4h. Covers the
 # retry-loop accumulation pattern (hundreds of failed task dirs from a broken
 # archon period). Two layouts hold them: the 0.10 one under
-# ~/.archon/workspaces/{ext-fast,alexsiri7}/<project>/worktrees/archon and the
+# ~/.archon/workspaces/<owner>/<project>/worktrees/archon and the
 # pre-0.10 one under $BASE_DIR/.archon/worktrees/ext-fast/<project>/archon
 # (~/.archon/worktrees is a symlink to it), which held 509 dirs / 148 GB by
 # 2026-09-21 because only the first was scanned. Both register against the
@@ -2667,7 +2669,7 @@ check_progress() {
   local commits=0 completions=0
   for project in "${REPOS[@]}"; do
     local n
-    n=$(gh api "repos/alexsiri7/$project/commits?sha=main&since=$since_iso" \
+    n=$(gh api "repos/$(project_repo "$project")/commits?sha=main&since=$since_iso" \
         --jq 'length' 2>/dev/null || echo 0)
     commits=$((commits + n))
 
@@ -2712,9 +2714,9 @@ check_progress() {
     fi
     # A failed listing is not an empty one: judging the tick without it would
     # call a real stall idle.
-    if ! issues=$(gh issue list --repo "alexsiri7/$project" --state open --limit 100 \
+    if ! issues=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
                     --json number,labels,createdAt,author,title,body 2>/dev/null) || \
-       ! prs=$(gh pr list --repo "alexsiri7/$project" --state open \
+       ! prs=$(gh pr list --repo "$(project_repo "$project")" --state open \
                  --json number,labels,isDraft,mergeStateStatus,createdAt,author,isCrossRepository 2>/dev/null); then
       unlisted+=" $project"
       continue
@@ -2825,7 +2827,7 @@ check_progress() {
 check_deadlines() {
   local project json num title
   for project in "${REPOS[@]}"; do
-    if json=$(gh issue list --repo "alexsiri7/$project" --state open --label needs-author --limit 100 \
+    if json=$(gh issue list --repo "$(project_repo "$project")" --state open --label needs-author --limit 100 \
           --json number,labels,createdAt,author,title,body 2>/dev/null); then
       # An owner-digest issue lists what waits for the owner (lib/owner-digest.sh
       # filed one a week before ops-approve.sh); it needs no daily ntfy.
@@ -2858,7 +2860,7 @@ check_pr_ci_retry() {
   # Collect current set of archon PRs with a check whose newest run is a FAILURE.
   # Includes headRefOid so we can scope attempts to the PR's current head SHA.
   local failed_list failed_prs
-  failed_list=$(gh pr list --repo "alexsiri7/$project" --state open \
+  failed_list=$(gh pr list --repo "$(project_repo "$project")" --state open \
     --json number,title,headRefName,headRefOid,statusCheckRollup,author,isCrossRepository,labels 2>/dev/null \
     | trust_filter_prs "$project" full \
     | jq -c --arg held "$TRUST_HELD_LABEL" "$_NEWEST_CHECK_RUNS_JQ"'.[] | select(.headRefName | startswith("archon/"))
@@ -2874,7 +2876,7 @@ check_pr_ci_retry() {
     [ -n "$pr_json" ] || continue
     pr_number=$(jq -r '.number' <<< "$pr_json")
     rc=0
-    ci_view_refused "alexsiri7/$project" "$pr_json" || rc=$?
+    ci_view_refused "$(project_repo "$project")" "$pr_json" || rc=$?
     if [ "$rc" = 0 ]; then
       log "$project: PR #$pr_number CI was refused over billing, not red — no attempt spent"
       continue
@@ -2996,9 +2998,9 @@ check_pr_ci_retry() {
           high warning
         # Not escalated after all: drop the once-per-SHA marker so the next
         # tick tries again.
-        file_stuck_issue "alexsiri7/$project" "pr-ci" "$pr_sha" \
+        file_stuck_issue "$(project_repo "$project")" "pr-ci" "$pr_sha" \
           "$project PR #$pr_num CI red" \
-          "https://github.com/alexsiri7/$project/pull/$pr_num" \
+          "https://github.com/$(project_repo "$project")/pull/$pr_num" \
           "$MAX_ATTEMPTS" \
           "$repo_dir/.archon-logs/" \
           || rm -f "$STATE_DIR/escalated/$project-pr$pr_num-$pr_sha"
@@ -3049,7 +3051,7 @@ check_stuck_prs() {
   # listing is logged, never read as "no stuck PRs": that would switch the
   # check off silently, tick after tick.
   local open_prs stuck_prs
-  if ! open_prs=$(gh pr list --repo "alexsiri7/$project" --state open \
+  if ! open_prs=$(gh pr list --repo "$(project_repo "$project")" --state open \
       --json number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus 2>/dev/null) \
     || ! stuck_prs=$(jq -r --arg cutoff "$cutoff_iso" \
     '[.[] | select(.headRefName | startswith("archon/"))
@@ -3097,7 +3099,7 @@ check_stuck_prs() {
 
     # Before sha_attempt_decide, so a PR held back here spends no attempt.
     local pr_who
-    pr_who=$(gh pr view "$pr_num" --repo "alexsiri7/$project" --json number,author,isCrossRepository 2>/dev/null \
+    pr_who=$(gh pr view "$pr_num" --repo "$(project_repo "$project")" --json number,author,isCrossRepository 2>/dev/null \
       | jq -c '[.]' 2>/dev/null | trust_filter_prs "$project" full | jq 'length' 2>/dev/null || echo 0)
     if [ "${pr_who:-0}" != "1" ]; then
       log "$project: PR #$pr_num stuck but its author is not trusted for archon — skipping"
@@ -3130,9 +3132,9 @@ check_stuck_prs() {
           high warning
         # Not escalated after all: drop the once-per-SHA marker so the next
         # tick tries again.
-        file_stuck_issue "alexsiri7/$project" "stuck-pr" "$pr_sha" \
+        file_stuck_issue "$(project_repo "$project")" "stuck-pr" "$pr_sha" \
           "$project PR #$pr_num stuck ($merge_state)" \
-          "https://github.com/alexsiri7/$project/pull/$pr_num" \
+          "https://github.com/$(project_repo "$project")/pull/$pr_num" \
           "$MAX_ATTEMPTS" \
           "$repo_dir/.archon-logs/" \
           || rm -f "$STATE_DIR/escalated/stuck-$project-pr$pr_num-$pr_sha"
@@ -3215,7 +3217,7 @@ The production deployment is not responding correctly. Check the hosting
 dashboard (Railway / Cloudflare Pages / etc.) and recent deployments for errors.
 EOF
 )
-    gh issue create --repo "alexsiri7/$project" \
+    gh issue create --repo "$(project_repo "$project")" \
       --title "Deploy down: $deploy_url returning HTTP $http_code" \
       --label "bug" \
       --body "$body" >/dev/null 2>&1 \
@@ -3228,10 +3230,10 @@ EOF
   # The marker stops a refile while the alert is open, so it outlives any
   # close that fails (or a listing that does): the next healthy tick retries.
   local escalations issue_num kind closed_all=1
-  escalations=$(open_escalations "alexsiri7/$project") || return 0
+  escalations=$(open_escalations "$(project_repo "$project")") || return 0
   while IFS=$'\t' read -r issue_num kind _; do
     [ "$kind" = deploy-down ] || continue
-    factory_close_escalation "alexsiri7/$project" "$issue_num" \
+    factory_close_escalation "$(project_repo "$project")" "$issue_num" \
       "$deploy_url answers HTTP $http_code again ($(date -u '+%Y-%m-%d %H:%M:%S UTC'))." \
       || closed_all=0
   done <<<"$escalations"
@@ -3294,7 +3296,7 @@ check_shipped_prs() {
   [ "$http_code" -ge 200 ] && [ "$http_code" -lt 400 ] || return
 
   local merged
-  merged=$(gh pr list --repo "alexsiri7/$project" --state merged \
+  merged=$(gh pr list --repo "$(project_repo "$project")" --state merged \
     --json number,title,mergedAt,body \
     --jq "[.[] | select((.mergedAt | fromdateiso8601) > (now - 86400))]" \
     2>/dev/null || echo "[]")
@@ -3319,7 +3321,7 @@ check_shipped_prs() {
     if [ -n "$issue_nums" ]; then
       for issue_num in $issue_nums; do
         local issue_title
-        issue_title=$(gh issue view "$issue_num" --repo "alexsiri7/$project" \
+        issue_title=$(gh issue view "$issue_num" --repo "$(project_repo "$project")" \
           --json title -q '.title' 2>/dev/null || echo "")
         lines+=("$project #$issue_num: ${issue_title//$'\n'/ } (PR #$pr_num)")
       done
@@ -3380,13 +3382,14 @@ check_published_prs() {
   local logdir="$BASE_DIR/$project/.archon-logs" dir="$STATE_DIR/published-prs-gone"
   [ -d "$logdir" ] || return 0
 
-  local f issue url pairs=""
+  local f issue url pr pairs=""
   while IFS= read -r f; do
     [[ "$f" =~ -issue-([0-9]+)-[^/]*$ ]] || continue
     issue="${BASH_REMATCH[1]}"
     while IFS= read -r url; do
-      [[ "$url" =~ ^https://github\.com/alexsiri7/"$project"/pull/([0-9]+)$ ]] \
-        && pairs+="${BASH_REMATCH[1]} $issue"$'\n'
+      [[ "$url" =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+)$ ]] || continue
+      pr="${BASH_REMATCH[2]}"
+      is_project_repo "$project" "${BASH_REMATCH[1]}" && pairs+="$pr $issue"$'\n'
     done < <(grep -hE '^\{.*"delivered" *: *true' "$f" \
       | jq -rR 'fromjson? | select(type == "object" and .delivered == true) | .pr_url // empty' 2>/dev/null)
   done < <(find "$logdir" -maxdepth 1 -type f \
@@ -3404,7 +3407,7 @@ check_published_prs() {
   local -a gone=() gone_nums=()
   for pair in "${prs[@]}"; do
     read -r n issue <<<"$pair"
-    if err=$(gh api "repos/alexsiri7/$project/pulls/$n" --jq .number 2>&1 >/dev/null); then
+    if err=$(gh api "repos/$(project_repo "$project")/pulls/$n" --jq .number 2>&1 >/dev/null); then
       if [ -f "$dir/$project-$n" ]; then
         rm -f "$dir/$project-$n"
         log "published-prs: $project #$n resolves again"
@@ -3421,7 +3424,7 @@ check_published_prs() {
   list=$(printf '%s, ' "${gone[@]}"); list="${list%, }"
   log "published-prs: $project: $list now answer 404"
   if notify_checked "Published PR gone: $project" \
-      "$list opened by factory ship runs now answer 404 to this account: hidden (a flagged account, see the gh-factory alert) or deleted. A run that settles behind one from now on is released by settle-ship-outcome (#211), but an issue already parked behind one stays parked until released by hand; their branches may still be on origin. https://github.com/alexsiri7/$project/pulls" \
+      "$list opened by factory ship runs now answer 404 to this account: hidden (a flagged account, see the gh-factory alert) or deleted. A run that settles behind one from now on is released by settle-ship-outcome (#211), but an issue already parked behind one stays parked until released by hand; their branches may still be on origin. https://github.com/$(project_repo "$project")/pulls" \
       high warning; then
     mkdir -p "$dir"
     for n in "${gone_nums[@]}"; do touch "$dir/$project-$n"; done
@@ -3694,7 +3697,7 @@ EOF
 sweep_stale_labels() {
   local project="$1"
   local stale_nums
-  stale_nums=$(gh issue list --repo "alexsiri7/$project" --state closed \
+  stale_nums=$(gh issue list --repo "$(project_repo "$project")" --state closed \
     --label "archon:in-progress" --limit 100 \
     --json number --jq '.[].number' 2>/dev/null || echo "")
   [ -n "$stale_nums" ] || return
@@ -3702,7 +3705,7 @@ sweep_stale_labels() {
   local count=0
   while IFS= read -r n; do
     [ -n "$n" ] || continue
-    if gh issue edit "$n" --repo "alexsiri7/$project" \
+    if gh issue edit "$n" --repo "$(project_repo "$project")" \
          --remove-label "archon:in-progress" \
          --add-label "archon:done" >/dev/null 2>&1; then
       count=$((count + 1))
@@ -4060,6 +4063,7 @@ check_cron_heartbeats() {
   heartbeat_watch issue-pickup 15
   heartbeat_watch pr-maintenance 15
   heartbeat_watch_mtime lachesis-report 15 "$LOG_DIR/lachesis-report.log"
+  heartbeat_watch_mtime onboard-projects 15 "$LOG_DIR/onboard-projects.log"
   heartbeat_watch_mtime google-setup 60 "$LOG_DIR/google-setup.log"
   heartbeat_watch_mtime pr-review 5 "$LOG_DIR/pr-review.log"
   heartbeat_watch_mtime ops-pr-review 30 "$LOG_DIR/ops-pr-review.log"
@@ -4355,7 +4359,7 @@ archon workflow abandon $run_id — end it by hand" \
   if [ -n "$origin" ] && [[ "$msg" =~ \#([0-9]+) ]]; then
     target="${BASH_REMATCH[1]}"
     # $call is model-written text: it stays in the ntfy, out of a public comment.
-    if gh api -X POST "repos/alexsiri7/${origin##*/}/issues/$target/comments" \
+    if gh api -X POST "repos/$(project_repo "${origin##*/}")/issues/$target/comments" \
         -f body="Ended archon run \`$run_id\` ($wf): its tool call made no progress for ${silence#no progress for }; pipeline-health ends a run after $limit without progress. The usual crons pick this up again.
 
 <!-- lachesis:automated -->" >/dev/null 2>&1; then

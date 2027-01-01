@@ -44,6 +44,9 @@
 # limit) was no trial: its record is dropped and the ordinary paths settle it.
 # TRIAL_DIR/failed lists every "<project>#<issue>" a trial failed on.
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 [ -n "${_TRIALS_SH:-}" ] && return 0
 _TRIALS_SH=1
 
@@ -149,13 +152,13 @@ trial_fix_run() {
     _trial_log "$project: PR #$pr — no fix run: could not put its worktree back on $branch: ${out##*$'\n'}"
     return 2
   fi
-  work="Finish PR #$pr of alexsiri7/$project, which an earlier run on this branch opened. What it needs: $need. \
+  work="Finish PR #$pr of $(project_repo "$project"), which an earlier run on this branch opened. What it needs: $need. \
 The contract is the issue the PR refers to and the PR's description. Before editing, bring this checkout to the PR's head: fetch the PR's branch from origin and fast-forward to it (git merge --ff-only). \
 Read the newest PR comment with <!-- archon-review-report --> at the start of one of its first three lines and fix every blocking finding it leaves open, or decline it with the evidence that it is not a finding. Where it asks for a decision, settle it only if the issue, its specs or the repository decide it; otherwise leave it open and say so. Fix every failing check this PR causes at its cause. Never weaken, skip or delete a test or an assertion to do either. \
 Never merge the PR or enable auto-merge. Never write to, migrate or delete production data."
   # shellcheck disable=SC2034  # read by the callers
   TRIAL_FIX_RUN=("$_TRIAL_FIX_WORKFLOW" --adopt "$id" --input "pull_request=$pr" --input "work=$work"
-    "PR #$pr on alexsiri7/$project: fix what its review or its checks left open")
+    "PR #$pr on $(project_repo "$project"): fix what its review or its checks left open")
 }
 
 trial_fix_started() {
@@ -197,11 +200,11 @@ _trial_review_passed() {
     ci_pr_caused)
       ci=$(ship_run_node_output "$3" build__deliver__rounds.ci deliver__rounds.ci rounds.ci) || return 2
       ! jq -e '.validation.passed == false' <<<"$ci" >/dev/null 2>&1 || return 1
-      view=$(gh pr view "$4" --repo "alexsiri7/$1" --json mergeStateStatus,statusCheckRollup 2>/dev/null) || return 2
+      view=$(gh pr view "$4" --repo "$(project_repo "$1")" --json mergeStateStatus,statusCheckRollup 2>/dev/null) || return 2
       case "$(jq -r '.mergeStateStatus // empty' <<<"$view" 2>/dev/null)" in
         DIRTY)
           if [ "$(checks_but_scope "$view")" = failed ]; then
-            rc=0; ci_view_refused "alexsiri7/$1" "$view" || rc=$?
+            rc=0; ci_view_refused "$(project_repo "$1")" "$view" || rc=$?
             [ "$rc" = 0 ] || return "$rc"
           fi ;;
         UNKNOWN|"") return 2 ;;
@@ -248,7 +251,7 @@ trial_settle() {
     _trial_log "$project: #$issue — run $id ended before any code was written: not a trial"
     rm -f "$f"; return 1
   fi
-  if ! pr=$(gh pr list --repo "alexsiri7/$project" --head "$branch" --state all --limit 1 \
+  if ! pr=$(gh pr list --repo "$(project_repo "$project")" --head "$branch" --state all --limit 1 \
       --json number,state --jq '.[] | "\(.number) \(.state)"' 2>/dev/null); then
     _trial_log "$project: #$issue — could not read its PR, trying again next tick"
     return 0
@@ -287,7 +290,7 @@ trial_settle() {
 # issue is never released before its failure is on record and its PR is closed.
 _trial_discard() {
   local project="$1" issue="$2" f="$3" why="$4" pr="$5" pr_state="$6" finished="$7"
-  local repo="alexsiri7/$1" model outcome=retry args state
+  local repo="$(project_repo "$1")" model outcome=retry args state
   model=$(_trial_get "$f" model)
   [ -z "$pr" ] || outcome=rework
   # First, so that no failure below can hand the redo to a model on trial.

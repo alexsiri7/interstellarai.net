@@ -50,3 +50,54 @@ setup() {
     [ "$status" -eq 0 ]
     grep -q '^ARCHON_MAIN_ACCOUNT=off ' "$T/seen"
 }
+
+# The real lachesis_report.py, over one failed triage that archon records as
+# alexsiri7/filmduel. The caller writes $ARCHON_PROJECTS_FILE.
+failed_triage_of_filmduel() {
+    rm "$HOME/.local/bin/python3"
+    export ARCHON_PROJECTS_FILE="$T/projects" ARCHON_DB="$T/archon.db"
+    export LACHESIS_REPORT_STATE="$T/state.json" LACHESIS_FUEL_SOURCES="factory=$T/none"
+    export LACHESIS_RUN_LEDGER="$T/no-runs" LACHESIS_MODEL_LEDGER="$T/no-models"
+    echo '{"since": "2026-10-01 00:00:00"}' > "$LACHESIS_REPORT_STATE"
+    sqlite3 "$ARCHON_DB" "
+        CREATE TABLE remote_agent_codebases (id TEXT, name TEXT);
+        CREATE TABLE remote_agent_workflow_runs (id TEXT, codebase_id TEXT, workflow_name TEXT,
+            user_message TEXT, status TEXT, completed_at TEXT, started_at TEXT);
+        CREATE TABLE remote_agent_workflow_events (workflow_run_id TEXT, event_type TEXT,
+            data TEXT, step_name TEXT);
+        INSERT INTO remote_agent_codebases VALUES ('c1', 'alexsiri7/filmduel');
+        INSERT INTO remote_agent_workflow_runs VALUES ('r1', 'c1', 'archon-triage-issue',
+            'triage #6', 'failed', '2026-10-06 10:00:00', '2026-10-06 09:00:00');
+        INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_completed',
+            json_object('tokens', json_object('input', 1), 'model_usage', json_object('resolved', 'm')), 'plan');"
+}
+
+@test "a moved project's run is reported under the owner the list names" {
+    failed_triage_of_filmduel
+    echo "Alex-Siri-ltd/filmduel" > "$ARCHON_PROJECTS_FILE"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    grep -q '^would call report_usage {"repo": "Alex-Siri-ltd/filmduel"' <<<"$output"
+    grep -q '^would call report_run_outcome {"repo": "Alex-Siri-ltd/filmduel"' <<<"$output"
+}
+
+@test "a line that cannot be read does not stop the report" {
+    failed_triage_of_filmduel
+    printf '%s\n' 'punland/ paused' 'Alex-Siri-ltd/kith/' $'word-coach\r' \
+        'Alex-Siri-ltd/filmduel' > "$ARCHON_PROJECTS_FILE"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ]
+    grep -q '^would call report_usage {"repo": "Alex-Siri-ltd/filmduel"' <<<"$output"
+    grep -q '^would call report_run_outcome {"repo": "Alex-Siri-ltd/filmduel"' <<<"$output"
+}
+
+@test "a line naming no repository of an owner leaves archon's name" {
+    failed_triage_of_filmduel
+    for line in someone/filmduel https://github.com/alexsiri7/filmduel; do
+        printf '%s\n' "$line" alexsiri7/filmduel > "$ARCHON_PROJECTS_FILE"
+        run "$SCRIPT" --dry-run
+        [ "$status" -eq 0 ]
+        grep -q '^would call report_usage {"repo": "alexsiri7/filmduel"' <<<"$output"
+        grep -q '^would call report_run_outcome {"repo": "alexsiri7/filmduel"' <<<"$output"
+    done
+}

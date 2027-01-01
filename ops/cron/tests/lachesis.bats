@@ -66,6 +66,13 @@ STUB
     [[ "$output" == *"LACHESIS_FACTORY_TOKEN is not set"* ]]
 }
 
+@test "lachesis_call.py never prints the token, also when it ends in a carriage return" {
+    LACHESIS_URL=http://127.0.0.1:1/mcp LACHESIS_FACTORY_TOKEN=$'tok-secret\r' \
+        run python3 -B "$LIB/lachesis_call.py" list_repos
+    [ "$status" -eq 2 ]
+    [[ "$output" != *tok-secret* ]]
+}
+
 @test "lachesis_call.py refuses arguments that are not JSON" {
     LACHESIS_FACTORY_TOKEN=x run python3 -B "$LIB/lachesis_call.py" next_issue '{nope'
     [ "$status" -eq 2 ]

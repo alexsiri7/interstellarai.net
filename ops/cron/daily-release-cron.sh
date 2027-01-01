@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # daily-release-cron.sh — run daily at 08:00 from cron.
-# For each project in archon-projects.txt, releases it the way its own
-# release*.yml (lib/releases.sh, release_classify) wants (#248):
+# For each active project, releases it the way its own release*.yml
+# (lib/releases.sh, release_classify) wants (#248):
 #   - one with a push:tags pattern: tag origin/main to match it (e.g. "v*" ->
 #     "v2026.11.1"), if there are new commits since the newest tag already
 #     matching that pattern.
@@ -172,7 +172,7 @@ release_one_dispatch() {
   fi
 
   log "$project: dispatching $path ($commit_count commits since ${since:-repo start})"
-  if ! gh workflow run "${path##*/}" --repo "$RELEASE_OWNER/$project" --ref main 2>&1 | sed "s/^/    /"; then
+  if ! gh workflow run "${path##*/}" --repo "$(release_repo "$project")" --ref main 2>&1 | sed "s/^/    /"; then
     log "$project: workflow dispatch failed"
     return
   fi
@@ -217,7 +217,7 @@ release_one_fallback() {
   log "$project: releasing $tag ($commit_count commits since ${prev_tag:-repo start})"
 
   if ! gh release create "$tag" \
-        --repo "$RELEASE_OWNER/$project" \
+        --repo "$(release_repo "$project")" \
         --target "$head_sha" \
         --title "$tag" \
         --generate-notes 2>&1 | sed "s/^/    /"; then
@@ -228,7 +228,7 @@ release_one_fallback() {
   log "$project: released $tag — generating summary"
 
   local body summary new_body
-  body=$(gh release view "$tag" --repo "$RELEASE_OWNER/$project" --json body --jq '.body' 2>/dev/null) || body=""
+  body=$(gh release view "$tag" --repo "$(release_repo "$project")" --json body --jq '.body' 2>/dev/null) || body=""
   if [ -n "$body" ] && summary=$(summarize_release "$project" "$body"); then
     new_body="## Highlights
 
@@ -237,7 +237,7 @@ $summary
 ---
 
 $body"
-    if gh release edit "$tag" --repo "$RELEASE_OWNER/$project" --notes "$new_body" >/dev/null 2>&1; then
+    if gh release edit "$tag" --repo "$(release_repo "$project")" --notes "$new_body" >/dev/null 2>&1; then
       log "$project: summary attached to $tag"
     else
       log "$project: summary generated but gh release edit failed"

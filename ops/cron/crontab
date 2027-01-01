@@ -10,6 +10,7 @@
 
 @reboot mkdir -p /home/asiri/.local/state/archon-cron/logs
 */15 * * * * /mnt/ext-fast/interstellarai.net/ops/cron/issue-pickup-cron.sh >> /home/asiri/.local/state/archon-cron/logs/issue-pickup.log 2>&1
+10,25,40,55 * * * * /mnt/ext-fast/interstellarai.net/ops/cron/onboard-projects.sh >> /home/asiri/.local/state/archon-cron/logs/onboard-projects.log 2>&1
 */15 * * * * /mnt/ext-fast/interstellarai.net/ops/cron/pr-maintenance-cron.sh >> /home/asiri/.local/state/archon-cron/logs/pr-maintenance.log 2>&1
 17 */3 * * * /mnt/ext-fast/interstellarai.net/ops/cron/backup-dbs.sh >> /home/asiri/.local/state/archon-cron/logs/db-backup.log 2>&1
 30 4 * * 0 /mnt/ext-fast/interstellarai.net/ops/cron/restore-test.sh >> /home/asiri/.local/state/archon-cron/logs/restore-test.log 2>&1

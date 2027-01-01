@@ -13,6 +13,9 @@
 #   1  not refused: at least one failure is a real one, or nothing failed
 #   2  could not be read: wait for the next tick, it is neither red nor refused
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # Guard against being sourced more than once.
 [ -n "${_ARCHON_CI_REFUSED_SH:-}" ] && return 0
 _ARCHON_CI_REFUSED_SH=1
@@ -124,6 +127,6 @@ ci_view_refused() {
 # ci_pr_refused <project> <PR number>
 ci_pr_refused() {
   local view
-  view=$(gh pr view "$2" --repo "alexsiri7/$1" --json statusCheckRollup 2>/dev/null) || return 2
-  ci_view_refused "alexsiri7/$1" "$view"
+  view=$(gh pr view "$2" --repo "$(project_repo "$1")" --json statusCheckRollup 2>/dev/null) || return 2
+  ci_view_refused "$(project_repo "$1")" "$view"
 }

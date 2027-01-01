@@ -40,7 +40,7 @@ ntfys() { [ -f "$NTFY_OUT" ] && wc -l < "$NTFY_OUT" || echo 0; }
     run check_checkout gone
     [[ "$output" == *"no clone at $BASE_DIR/gone"* ]]
     [ "$(ntfys)" -eq 1 ]
-    grep -q "^No checkout: gone | gone is in ops/cron/archon-projects.txt but $BASE_DIR/gone is not a git clone" "$NTFY_OUT"
+    grep -q "^No checkout: gone | gone is active in .* but $BASE_DIR/gone is not a git clone" "$NTFY_OUT"
     [ -e "$STATE_DIR/checkout-missing-gone" ]
 }
 

@@ -26,6 +26,9 @@
 [ -n "${_LACHESIS_SH:-}" ] && return 0
 _LACHESIS_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # shellcheck source=secrets.sh
 source "$(dirname "${BASH_SOURCE[0]}")/secrets.sh"
 
@@ -102,7 +105,7 @@ lachesis_call() {
 
 # lachesis_ask <project> <issue> <question> [context] [default] [wait_days]
 #   [option...] — record a question for the author blocking
-# alexsiri7/<project>#<issue> (ask_question, kind clarification): Lachesis
+# <owner>/<project>#<issue> (ask_question, kind clarification): Lachesis
 # posts it, with the context, as a comment on the issue and labels it
 # needs-author, so next_issue passes over the issue until the author answers.
 # A default (#237) is taken after wait_days (Lachesis's own default when
@@ -111,7 +114,7 @@ lachesis_call() {
 lachesis_ask() {
   local project="$1" issue="$2" question="$3" context="${4:-}" default="${5:-}" wait_days="${6:-}" args
   shift $(( $# < 6 ? $# : 6 ))
-  args=$(jq -nc --arg repo "alexsiri7/$project" --argjson n "$issue" \
+  args=$(jq -nc --arg repo "$(project_repo "$project")" --argjson n "$issue" \
     --arg q "$question" --arg c "$context" --arg d "$default" --arg w "$wait_days" \
     '{repo: $repo, question: $q, kind: "clarification", asker: "factory",
       blocks: [$n], issue: $n, context: $c}
@@ -123,11 +126,11 @@ lachesis_ask() {
 }
 
 # lachesis_note <project> <issue> <text> [type] — record a note on
-# alexsiri7/<project>#<issue> (add_note): by default a decision the factory
+# <owner>/<project>#<issue> (add_note): by default a decision the factory
 # took without asking. True when recorded.
 lachesis_note() {
   local args
-  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --arg t "$3" --arg ty "${4:-decision}" \
+  args=$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" --arg t "$3" --arg ty "${4:-decision}" \
     '{repo: $repo, role: "factory", type: $ty, text: $t, issue: $n}') || return 1
   lachesis_call add_note "$args" >/dev/null
 }
@@ -154,16 +157,16 @@ lachesis_handoff() {
 
 # lachesis_handoff_lines <project> <issue> — the first line of each of the
 # newest LACHESIS_HANDOFF_MAX (default 3) handoff notes the factory left on
-# alexsiri7/<project>#<issue> (list_notes, oldest first), one per line, with
+# <owner>/<project>#<issue> (list_notes, oldest first), one per line, with
 # every "#" deleted: issue-pickup puts them on archon's command line, where the
 # pgrep guards read the target as naming only its own "#N", one line per run.
 # The first line is the note's pointer (lachesis_handoff's callers keep it
 # free of "#"); the rest is for readers of Lachesis. False when the call fails.
-# Both FastMCP list shapes are read, as in lachesis_registered.
+# Both FastMCP list shapes are read, as in lachesis_repos.
 LACHESIS_HANDOFF_MAX="${LACHESIS_HANDOFF_MAX:-3}"
 lachesis_handoff_lines() {
   local out
-  out=$(lachesis_call list_notes "$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" \
+  out=$(lachesis_call list_notes "$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" \
     '{repo: $repo, issue: $n}')" 2>/dev/null) || return 1
   jq -sr --argjson max "$LACHESIS_HANDOFF_MAX" \
     '[.[] | (if type == "array" then .[] else . end)
@@ -172,16 +175,22 @@ lachesis_handoff_lines() {
     <<<"$out" 2>/dev/null
 }
 
-# lachesis_registered <owner/repo> — true only when Lachesis list_repos lists
-# the repository (case-insensitive). Any failure is false, so the caller asks
-# the owner instead. FastMCP returns the list either as one JSON array or as
-# one JSON object per row, joined; both are read.
-lachesis_registered() {
+# lachesis_repos — the <owner/repo> of every repository Lachesis list_repos
+# lists, one per line, control characters replaced. False, with nothing on
+# stdout, when the call fails. FastMCP returns the list either as one JSON array
+# or as one JSON object per row, joined; both are read.
+lachesis_repos() {
   local out
-  out=$(lachesis_call list_repos '{}' 2>/dev/null) || return 1
-  jq -se --arg r "${1,,}" \
-    'any(.[] | (if type == "array" then .[] else . end) | .repo_name? // empty;
-         ascii_downcase == $r)' <<<"$out" >/dev/null 2>&1
+  out=$(lachesis_call list_repos '{}') || return 1
+  jq -sr '.[] | (if type == "array" then .[] else . end) | .repo_name? // empty
+    | select(type == "string") | gsub("[[:cntrl:]]"; "?")' <<<"$out"
+}
+
+# lachesis_registered <owner/repo> — true only when Lachesis lists the
+# repository (case-insensitive). Any failure is false, so the caller asks the
+# owner instead.
+lachesis_registered() {
+  lachesis_repos 2>/dev/null | grep -ixF -- "$1" >/dev/null
 }
 
 # lachesis_depend <project> <issue> <blocker> — record #<blocker> as blocking
@@ -189,13 +198,13 @@ lachesis_registered() {
 # passes over #<issue> until #<blocker> closes. True when recorded.
 lachesis_depend() {
   local args
-  args=$(jq -nc --arg repo "alexsiri7/$1" --argjson n "$2" --argjson b "$3" \
+  args=$(jq -nc --arg repo "$(project_repo "$1")" --argjson n "$2" --argjson b "$3" \
     '{repo: $repo, issue_number: $n, blocked_by_issue_number: $b}') || return 1
   lachesis_call add_dependency "$args" >/dev/null
 }
 
 # lachesis_wait_on <project> <issue> <question> <context> <owner/repo#N>... —
-# record a question blocking alexsiri7/<project>#<issue> that waits on issues in
+# record a question blocking <owner>/<project>#<issue> that waits on issues in
 # other repositories (ask_question waits_on): Lachesis labels the issue
 # needs-author and answers the question itself, releasing the issue, once every
 # one of them is closed. No default: it waits on the issues, not on a person.
@@ -203,7 +212,7 @@ lachesis_depend() {
 lachesis_wait_on() {
   local project="$1" issue="$2" question="$3" context="$4" args
   shift 4
-  args=$(jq -nc --arg repo "alexsiri7/$project" --argjson n "$issue" \
+  args=$(jq -nc --arg repo "$(project_repo "$project")" --argjson n "$issue" \
     --arg q "$question" --arg c "$context" \
     '{repo: $repo, question: $q, kind: "clarification", asker: "factory",
       blocks: [$n], issue: $n, context: $c,

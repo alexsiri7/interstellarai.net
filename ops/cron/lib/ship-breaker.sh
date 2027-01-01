@@ -58,6 +58,9 @@
 [ -n "${_SHIP_BREAKER_SH:-}" ] && return 0
 _SHIP_BREAKER_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 SHIP_BREAKER_THRESHOLD="${SHIP_BREAKER_THRESHOLD:-3}"
 SHIP_BREAKER_MARKER="<!-- archon:ship-breaker -->"
 SHIP_BREAKER_RETRY_MARKER="<!-- archon:ship-breaker-retry -->"
@@ -157,11 +160,13 @@ ship_breaker_host_wide_sql() {
 ship_breaker_runs_sql() {
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ && "$2" =~ ^[0-9]+$ \
      && "$3" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || return 2
+  local names
+  names=$(project_repo_names "$1" | sed "s/.*/'&'/" | paste -sd,)
   printf '%s' "FROM remote_agent_workflow_runs r
     JOIN remote_agent_codebases c ON c.id = r.codebase_id
     WHERE r.workflow_name IN ('archon-ship', 'archon-ship-block')
       AND r.user_message = 'fix #$2'
-      AND c.name = 'alexsiri7/$1'
+      AND c.name IN ($names)
       AND r.started_at > '$3'"
 }
 
@@ -347,7 +352,7 @@ ship_breaker_since_retry() {
 ship_breaker_retry() {
   local project="$1" issue="$2" verdict="$3" since="${4:-}"
   echo "$(date -Is) [ship-breaker] $project: #$issue — circuit would open ($verdict); one diagnose-and-retry run first"
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit, GitHub-credential and host-wide failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
+  gh issue comment "$issue" --repo "$(project_repo "$project")" --body "The archon-ship circuit breaker would park #$issue: its last ${verdict#failed:} runs all failed (rate-limit, GitHub-credential and host-wide failures not counted). Before parking, one more run. The next run should read why they failed and not repeat it:
 $(ship_breaker_diagnosis "$project" "$issue" "$since")
 
 If this run fails too, the breaker parks the issue.
@@ -366,7 +371,7 @@ ship_breaker_check() {
   [ "$verdict" = ok ] && return 0
 
   # The breaker's own comments, oldest first: "park|retry<TAB>created_at".
-  marks=$(gh api --paginate "repos/alexsiri7/$project/issues/$issue/comments" \
+  marks=$(gh api --paginate "repos/$(project_repo "$project")/issues/$issue/comments" \
     --jq ".[] | if (.body | contains(\"$SHIP_BREAKER_RETRY_MARKER\")) then \"retry\t\(.created_at)\"
                 elif (.body | contains(\"$SHIP_BREAKER_MARKER\")) then \"park\t\(.created_at)\"
                 else empty end" 2>/dev/null) || return 2
@@ -424,13 +429,13 @@ ${SHIP_BREAKER_MARKER}"; then
   # The marker comment resets the count, so it is only posted once the park
   # holds: posted after a failed relabel, the next tick would count no runs
   # and launch again. Not launching either way.
-  if ! gh issue edit "$issue" --repo "alexsiri7/$project" \
+  if ! gh issue edit "$issue" --repo "$(project_repo "$project")" \
       --remove-label "archon:queued" --remove-label "archon:in-progress" \
       --add-label "manual-review" --add-label "archon:skipped" >/dev/null 2>&1; then
     echo "$(date -Is) [ship-breaker] $project: #$issue — could not relabel; not launching, will retry next tick"
     return 1
   fi
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "Parked by the archon-ship circuit breaker: ${why}
+  gh issue comment "$issue" --repo "$(project_repo "$project")" --body "Parked by the archon-ship circuit breaker: ${why}
 
 Remove \`manual-review\` and \`archon:skipped\` and add \`archon:queued\` to run it again; only runs after this comment will count.
 

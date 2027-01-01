@@ -25,6 +25,9 @@
 [ -n "${_OWNER_DIGEST_SH:-}" ] && return 0
 _OWNER_DIGEST_SH=1
 
+# shellcheck source=lib/project-repo.sh
+source "$(dirname "${BASH_SOURCE[0]}")/project-repo.sh"
+
 # shellcheck source=trust.sh
 source "$(dirname "${BASH_SOURCE[0]}")/trust.sh"
 # shellcheck source=ntfy.sh
@@ -89,7 +92,7 @@ owner_queue() {
     project=$(printf '%s' "$entry" | jq -r .project)
     pr=$(printf '%s' "$entry" | jq -r .pr)
     sha=$(printf '%s' "$entry" | jq -r .sha)
-    view=$(gh pr view "$pr" --repo "$TRUST_OWNER/$project" \
+    view=$(gh pr view "$pr" --repo "$(project_repo "$project")" \
       --json state,isDraft,headRefOid,mergeStateStatus,statusCheckRollup 2>/dev/null </dev/null) || continue
     case "$(printf '%s' "$view" | jq -r .state)" in
       OPEN) ;;
@@ -120,7 +123,7 @@ owner_queue_notify() {
   _owner_digest_log "next for the owner: $project#$pr"
   if [ -n "${NTFY_TOPIC:-}" ]; then
     ntfy_send "Needs your approval" \
-      "$title ($project#$pr). Why you: $why. Approve with ops/cron/ops-approve.sh — https://github.com/$TRUST_OWNER/$project/pull/$pr" default lock \
+      "$title ($project#$pr). Why you: $why. Approve with ops/cron/ops-approve.sh — https://github.com/$(project_repo "$project")/pull/$pr" default lock \
       || { _owner_digest_log "ntfy failed, retrying next run"; return 0; }
   fi
   _owner_digest_write "$OWNER_DIGEST_STATE/notified" "$key" || true

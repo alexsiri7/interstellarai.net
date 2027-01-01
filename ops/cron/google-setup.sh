@@ -37,7 +37,7 @@ token_works() { ARCHON_CRON_DOPPLER_TOKEN="$1" secrets_doppler_json >/dev/null 2
 connect_doppler() {
   local repo="$1" project known=0 listing
   for project in "${PROJECTS[@]}"; do [ "$project" = "$repo" ] && known=1; done
-  [ "$known" -eq 1 ] || { echo "Not a project in archon-projects.txt." >&2; return 1; }
+  [ "$known" -eq 1 ] || { echo "Not an active project in the project list." >&2; return 1; }
 
   umask 077
   mkdir -p "$TOKEN_DIR" && chmod 700 "$TOKEN_DIR" || return 1
@@ -78,7 +78,7 @@ if ! flock -n 9; then
 fi
 
 for p in "${PROJECTS[@]}"; do
-  gh_repo=$(github_repo_of "$BASE_DIR/$p") || gh_repo="alexsiri7/$p"
+  gh_repo=$(github_repo_of "$BASE_DIR/$p") || gh_repo=$(project_repo "$p")
   ARGS+=("$p=$gh_repo")
 done
 

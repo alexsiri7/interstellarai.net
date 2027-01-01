@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Tests for ops/cron/daily-release-cron.sh: it releases every project in
-# archon-projects.txt, except one opted out, one whose workflows cannot be
+# the project list, except one opted out, one whose workflows cannot be
 # read, and one with nothing new since its last release-* tag. A project
 # whose own release workflow runs on push to main is still released through
 # the dated fallback, since the push trigger alone produces neither a
@@ -65,7 +65,7 @@ teardown() {
 }
 
 # project <slug> — a bare origin with one commit on main, a clone of it in
-# BASE_DIR, no release workflows, and the slug listed in archon-projects.txt.
+# BASE_DIR, no release workflows, and the slug in the project list.
 project() {
     local origin="$TEST_TMP/origins/$1.git" work="$TEST_TMP/work/$1"
     git init -q --bare -b main "$origin"
@@ -103,7 +103,7 @@ reject_pushes() {
   chmod +x "$hook"
 }
 
-@test "every project in archon-projects.txt is released, including ones the old list lacked" {
+@test "every project in the project list is released, including ones the old list lacked" {
     project reli; project zoomies; project catscape-watchface
     workflow catscape-watchface .github/workflows/release.yml <<'YML'
 on:

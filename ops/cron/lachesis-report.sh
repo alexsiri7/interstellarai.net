@@ -28,4 +28,9 @@ export NTFY_TOPIC="${NTFY_TOPIC:-}"
 ARCHON_MAIN_ACCOUNT=off
 main_account_enabled && ARCHON_MAIN_ACCOUNT=on
 export ARCHON_MAIN_ACCOUNT
+# Usage and outcomes name each repository as the project list does.
+# shellcheck source=lib/project-repo.sh
+. "$CRON_DIR/lib/project-repo.sh"
+LACHESIS_PROJECTS=$(project_entries "$(projects_file)")
+export LACHESIS_PROJECTS
 exec python3 "$CRON_DIR/lib/lachesis_report.py" "$@"

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # pipeline-status — quick project health dashboard.
-# Reads ops/cron/archon-projects.txt for the canonical project list, via
-# lib/archon-projects.sh's load_archon_projects — the same loader
+# Reads the project list via lib/archon-projects.sh's load_archon_projects — the same loader
 # daily-release-cron.sh and pipeline-health-cron.sh use (#248 R2).
 # Usage: pipeline-status [repo-slug ...]
 set -uo pipefail
@@ -29,10 +28,9 @@ source "$SCRIPT_DIR/../cron/lib/deadlines.sh"
 source "$SCRIPT_DIR/../cron/lib/releases.sh"
 # The canonical project list — same loader daily-release-cron.sh and
 # pipeline-health-cron.sh use, so a duplicated slug or a missing/unreadable
-# archon-projects.txt is handled (and reported) identically everywhere (#248 R2).
+# list is handled (and reported) identically everywhere (#248 R2).
 # shellcheck source=../cron/lib/archon-projects.sh
 source "$SCRIPT_DIR/../cron/lib/archon-projects.sh"
-OWNER="alexsiri7"
 BASE_DIR="${BASE_DIR:-/mnt/ext-fast}"
 
 # Colours
@@ -72,7 +70,7 @@ ci_status() {
     # dependency-graph updates: they are not the project's CI (#586).
     # A rerun leaves the earlier run of the same check (often cancelled) on
     # HEAD, so only the newest run of each check name counts (#294).
-    result=$(gh api "repos/$OWNER/$repo/commits/HEAD/check-runs?per_page=100" \
+    result=$(gh api "repos/$(project_repo "$repo")/commits/HEAD/check-runs?per_page=100" \
         --jq '[.check_runs[] | select(.status=="completed")
               | select(.name | test("health|uptime|monitor|disk|backup|resource"; "i") | not)
               | select(.name | test("^(Dependabot|update-.+-graph)$") | not)]
@@ -154,11 +152,11 @@ any_unreleased=0
 
 for REPO in "${PROJECTS[@]}"; do
     # Open PRs
-    pr_count=$(gh pr list --repo "$OWNER/$REPO" --state open --limit 50 --json number \
+    pr_count=$(gh pr list --repo "$(project_repo "$REPO")" --state open --limit 50 --json number \
         --jq 'length' 2>/dev/null || echo "?")
 
     # Open issues — group by label bucket
-    issue_json=$(gh issue list --repo "$OWNER/$REPO" --state open --limit 100 \
+    issue_json=$(gh issue list --repo "$(project_repo "$REPO")" --state open --limit 100 \
         --json number,labels 2>/dev/null || echo "[]")
     issue_count=$(echo "$issue_json" | jq 'length' 2>/dev/null || echo "?")
 

@@ -31,6 +31,8 @@ setup() {
     )
 
     SCRIPT_FILE="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)/pipeline-health-cron.sh"
+    # shellcheck source=../lib/project-repo.sh
+    source "${SCRIPT_FILE%/*}/lib/project-repo.sh"
 }
 
 teardown() {
@@ -1989,8 +1991,9 @@ load_trust() {
     LOG_DIR="$STATE_DIR/logs"
     check_cron_heartbeats
     [ "$(cat "$STATE_DIR/watched")" = "$(printf 'issue-pickup 15\npr-maintenance 15')" ]
-    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 13 ]
+    [ "$(grep -c . "$STATE_DIR/watched-mtime")" -eq 14 ]
     grep -qx "google-setup 60 $STATE_DIR/logs/google-setup.log" "$STATE_DIR/watched-mtime"
+    grep -qx "onboard-projects 15 $STATE_DIR/logs/onboard-projects.log" "$STATE_DIR/watched-mtime"
     grep -qx "pr-review 5 $STATE_DIR/logs/pr-review.log" "$STATE_DIR/watched-mtime"
     grep -qx "sweep-audits-spare 30 $STATE_DIR/logs/sweep-audits-spare.log" "$STATE_DIR/watched-mtime"
     grep -qx "ops-self-update 10 $HOME/.local/state/archon-cron/ops-self-update/last-tick" "$STATE_DIR/watched-mtime"

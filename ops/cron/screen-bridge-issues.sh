@@ -32,14 +32,14 @@ human=$(printf '%s\n' "${HUMAN_LABELS[@]}" | jq -R . | jq -sc .)
 
 declare -A total=()
 for project in "${PROJECTS[@]}"; do
-  list=$(gh issue list --repo "$TRUST_OWNER/$project" --state all --limit 300 \
+  list=$(gh issue list --repo "$(project_repo "$project")" --state all --limit 300 \
     --search "created:>=${since%%T*}" --json number,author,labels,title,body,createdAt,state 2>/dev/null || echo '[]')
   while IFS=$'\t' read -r num source human_only; do
     [ -n "$num" ] || continue
     if [ "$human_only" = "true" ]; then
       decision="human-only (never built)"
     else
-      issue=$(gh issue view "$num" --repo "$TRUST_OWNER/$project" --json number,title,body 2>/dev/null) || continue
+      issue=$(gh issue view "$num" --repo "$(project_repo "$project")" --json number,title,body 2>/dev/null) || continue
       decision=$(screen_issue_text "$project" "$source" "$(_screen_text "$issue")" | head -1)
     fi
     title=$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title[0:70]' <<<"$list")
