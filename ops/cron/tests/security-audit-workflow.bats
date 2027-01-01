@@ -131,3 +131,43 @@ EOF
     security_finding "" "[Security] SEC-01: missing authorization check"
     security_finding "$SECURITY_FINDING_LABEL" "x"
 }
+
+@test "file-issues appends Refs #N to the fix PR body once and writes nothing if the read fails" {
+    local script bin="$BATS_TEST_TMPDIR/bin" body="$BATS_TEST_TMPDIR/pr-body" patches="$BATS_TEST_TMPDIR/patches"
+    script=$(node_block file-issues | awk '/^ *```bash$/ { b = 1; s = ""; next } b && /^ *```$/ { b = 0; if (s ~ /PATCH/) print s; next } b { s = s $0 "\n" }')
+    [ -n "$script" ]
+    mkdir -p "$bin"
+    printf 'Existing summary.\n' > "$body"
+    : > "$patches"
+    cat > "$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+if [ "$2" = --method ] && [ "$3" = PATCH ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            body=@*) cp "${arg#body=@}" "$PR_BODY_FILE" ;;
+        esac
+    done
+    echo "$*" >> "$PATCH_LOG"
+    exit 0
+fi
+[ -z "${READ_FAILS:-}" ] || exit 1
+cat "$PR_BODY_FILE"
+EOF
+    chmod +x "$bin/gh"
+
+    export ORIGIN_REPO="example/site" PR_NUM=65 ISSUE_NUM=66 PR_BODY_FILE="$body" PATCH_LOG="$patches"
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    grep -qF 'Existing summary.' "$body"
+    grep -qx 'Refs #66' "$body"
+
+    # A second run adds nothing and does not PATCH again.
+    (cd "$REPO" && PATH="$bin:$PATH" bash -c "$script")
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    [ "$(grep -cx 'Refs #66' "$body")" -eq 1 ]
+
+    # A failed read writes nothing.
+    (cd "$REPO" && ISSUE_NUM=67 READ_FAILS=1 PATH="$bin:$PATH" bash -c "$script")
+    [ "$(wc -l < "$patches")" -eq 1 ]
+    ! grep -q '#67' "$body"
+}

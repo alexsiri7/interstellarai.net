@@ -7,7 +7,7 @@ description: |
         auto-fix critical/high issues -> create PR for fixes -> file issues for the rest, even
         when the run fails, redacted on non-private repos.
   NOT for: Single-file fixes, feature development, architecture review.
-  Run by ops/cron/sweep-audits.sh for Lachesis's security audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-security-audit by filename (home scope), so pack updates to it do not apply here. It files the findings no fix PR covers in file-issues, which runs even when validate or another step failed (#591). On a repo that is not private, it files findings without their location or exploit detail, which stay in the run's security-report.md on the factory host (#487).
+  Run by ops/cron/sweep-audits.sh for Lachesis's security audits; installed by ops/host/archon-user/install.sh (interstellarai.net). Replaces the bundled archon-security-audit by filename (home scope), so pack updates to it do not apply here. It files the findings no fix PR covers in file-issues, which runs even when validate or another step failed (#591), and links the fix PR to each filed or existing issue its diff touches (#627). On a repo that is not private, it files findings without their location or exploit detail, which stay in the run's security-report.md on the factory host (#487).
 
 provider: claude
 model: sonnet
@@ -438,7 +438,26 @@ nodes:
          Finding IDs differ between runs, so compare the weakness and its location. Where an
          issue withholds its detail, read the report or bug file its Detail line names. If the
          list cannot be read, file the findings anyway.
-      4. File the rest, each as follows.
+      4. Link the fix PR to every finding its diff touches, so issue pickup holds those issues
+         until the PR merges or closes. Find the fix PR: read `$ARTIFACTS_DIR/.pr-number`, or
+         if that file is missing or empty, look for an open PR on this branch:
+         `gh pr list --repo "$ORIGIN_REPO" --head "$(git branch --show-current)" --state open --json number --jq '.[0].number // empty'`.
+         If there is no open fix PR, skip linking.
+         Link every open issue skipped in step 3 whose finding the PR's diff fixes wholly or
+         partly, and in step 5 link each newly filed issue as soon as it is created, before
+         filing the next, whenever the PR's diff fixes that finding wholly or partly. Use
+         `Refs #<ISSUE_NUM>`, never a closing keyword, and add nothing else about the finding:
+         ```bash
+         body_file=$(mktemp)
+         if gh api "repos/$ORIGIN_REPO/pulls/$PR_NUM" --jq '.body // ""' > "$body_file"; then
+           if ! grep -qiE "^[[:space:]>*-]*refs?:?[[:space:]]+(.*[^0-9])?#${ISSUE_NUM}([^0-9]|$)" "$body_file"; then
+             printf '\nRefs #%s\n' "$ISSUE_NUM" >> "$body_file"
+             gh api --method PATCH "repos/$ORIGIN_REPO/pulls/$PR_NUM" -F "body=@$body_file" >/dev/null
+           fi
+         fi
+         rm -f "$body_file"
+         ```
+      5. File the rest, each as follows.
 
       **If the repository visibility is exactly `private`:**
       - Create a GitHub issue with label "security"
