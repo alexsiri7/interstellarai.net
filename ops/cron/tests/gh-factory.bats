@@ -23,6 +23,7 @@ setup() {
     cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf 'gh %s HOME=%s\n' "$*" "$HOME" >> "$ARGV"
+printf '%s %s\n' "${GH_TOKEN:-none}" "$*" >> "$T/gh-tokens"
 owner=0
 { [ -n "${GH_TOKEN:-}" ] && [ "$GH_TOKEN" = "${STUB_OWNER_TOKEN-tok-owner}" ]; } && owner=1
 [ "$(cat "$T/active" 2>/dev/null)" = alexsiri7 ] && owner=1
@@ -197,6 +198,33 @@ STUB
     app_mode
     [ "$(gh_factory_creator_login)" = "alex-siri-ltd-factory[bot]" ]
     ! grep -q 'api user' "$ARGV"
+}
+
+@test "gh_factory_gh_for: in App mode mints an installation token for the target owner, else uses gh directly" {
+    unset GH_TOKEN
+    gh_factory_gh_for "Alex-Siri-ltd/filmduel" api repos/Alex-Siri-ltd/filmduel/pulls
+    grep -qx 'gh api repos/Alex-Siri-ltd/filmduel/pulls HOME='"$HOME" "$ARGV"
+    grep -qx 'none api repos/Alex-Siri-ltd/filmduel/pulls' "$T/gh-tokens"
+    ! grep -q '^mint' "$ARGV" || false
+
+    : > "$ARGV"; : > "$T/gh-tokens"
+    app_mode 0
+    gh_factory_gh_for "Alex-Siri-ltd/filmduel" api repos/Alex-Siri-ltd/filmduel/pulls
+    grep -qx 'none api repos/Alex-Siri-ltd/filmduel/pulls' "$T/gh-tokens"
+    ! grep -q '^mint' "$ARGV" || false
+
+    : > "$ARGV"; : > "$T/gh-tokens"
+    app_mode
+    gh_factory_gh_for "Alex-Siri-ltd/filmduel" api repos/Alex-Siri-ltd/filmduel/pulls
+    grep -qx 'mint --owner Alex-Siri-ltd' "$ARGV"
+    ! grep -q -- '--owner alexsiri7' "$ARGV" || false
+    grep -qx 'ghs_apptoken api repos/Alex-Siri-ltd/filmduel/pulls' "$T/gh-tokens"
+    ! grep -q 'ghs_apptoken' "$ARGV" || false
+
+    : > "$ARGV"; : > "$T/gh-tokens"
+    STUB_MINT_FAIL="owner not allowed" run gh_factory_gh_for "Alex-Siri-ltd/filmduel" api repos/Alex-Siri-ltd/filmduel/pulls
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/gh-tokens" ]
 }
 
 @test "asiri mode probes the owner's gh directly; archon and drain go through sudo -u archon with archon's HOME" {
