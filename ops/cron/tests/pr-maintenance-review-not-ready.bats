@@ -308,6 +308,143 @@ Not run: the full suite.
     [ "$(reason review-not-ready 51)" = "draft left not ready by its review (action: ask)" ]
 }
 
+# Each case below is rejected by one condition of report_browser_only alone, so
+# loosening that condition fails here (PR #621 review, R9).
+
+# browser_only <count> — drafts 51 onwards, <count> of them, are marked browser-only
+browser_only() {
+    local n
+    for ((n = 51; n < 51 + $1; n++)); do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask), only the browser check is open" ]
+    done
+}
+
+# not_browser_only <count> — drafts 51 onwards, <count> of them, are plain asks
+not_browser_only() {
+    local n
+    for ((n = 51; n < 51 + $1; n++)); do
+        [ "$(reason review-not-ready $n)" = "draft left not ready by its review (action: ask)" ]
+    done
+}
+
+@test "without a Selected column only a whole accepted state passes for a lens" {
+    local state
+    local -a texts=()
+    for state in "failed" "not completed" "completed, but incomplete" "not selected, then failed" \
+        "skipped" "skipped (budget)" "skipped by timeout" "running" ""; do
+        # a bare "skipped" is accepted; with anything before or after it, not
+        [ "$state" != skipped ] || state="run skipped"
+        texts+=("None.$(coverage "| Lens | State |
+|---|---|
+| errors | $state |")")
+    done
+    browser_only_drafts "${texts[@]}"
+    not_browser_only "${#texts[@]}"
+}
+
+@test "without a Selected column each skipped-by-choice wording passes" {
+    local state
+    local -a texts=()
+    for state in "completed" "not selected" "skipped" "skipped (not selected)" "skipped, not selected" \
+        "skipped by route" "skipped by selection"; do
+        texts+=("None.$(coverage "| Lens | State |
+|---|---|
+| errors | $state |")")
+    done
+    browser_only_drafts "${texts[@]}"
+    browser_only "${#texts[@]}"
+}
+
+@test "a coverage table whose first column is not Lens is not browser-only, even all completed" {
+    browser_only_drafts \
+        "None.$(coverage "| Check | State |
+|---|---|
+| errors | completed |")" \
+        "None.$(coverage "| Check | Lens | State |
+|---|---|---|
+| 1 | errors | completed |")"
+    not_browser_only 2
+}
+
+@test "each also wording in the verdict is a second open point on its own" {
+    local point
+    local -a texts=()
+    # the first two open a line or a sentence and name no need; the rest do neither
+    for point in "Also the price is missing." "The page loads. Also the price is missing." \
+        "The price is also needed." "A price is also required." "A price is also owed."; do
+        texts+=("None."$'\n\n## 1. Verdict\n\n'"$point")
+    done
+    browser_only_drafts "${texts[@]}"
+    not_browser_only "${#texts[@]}"
+}
+
+@test "each verdict wording is a second open point in every form it names" {
+    local point
+    local -a texts=()
+    for point in "There are three things to do." "There are four things to do." "The report could not read." \
+        "The report could not be fetched." "The report could not be obtained." \
+        "The claim could not be verified." "It needs signoff."; do
+        texts+=("None."$'\n\n## 1. Verdict\n\n'"$point")
+    done
+    browser_only_drafts "${texts[@]}"
+    not_browser_only "${#texts[@]}"
+}
+
+@test "only a section whose heading ends in Verdict is read for a second open point" {
+    browser_only_drafts "None."$'\n\n## Verdict history\n\nAn earlier round needed a decision.'
+    browser_only 1
+}
+
+@test "only a State column and a whole yes or no in Selected are read as such" {
+    local selected
+    local -a texts=("None.$(coverage "| Lens | Required state | Result |
+|---|---|---|
+| errors | completed | none |")")
+    for selected in "not yet" "none" "yes (no change since)" "yesterday" "unsure, yes"; do
+        # the first three must not pass as "no", nor the last two as "yes"
+        local state=failed
+        case "$selected" in yesterday | "unsure, yes") state=completed ;; esac
+        texts+=("None.$(coverage "| Lens | Selected | State |
+|---|---|---|
+| errors | $selected | $state |")")
+    done
+    browser_only_drafts "${texts[@]}"
+    not_browser_only "${#texts[@]}"
+}
+
+@test "the report has to say the host has no browser tool, in a known wording" {
+    local none=$'## Findings\n\nNone.' tool n=51
+    local -a tools=("There is no headless browser tool here." "There is neither playwright-cli nor agent-browser here." \
+        "Nobody has looked at the screen.")
+    export GH_PR_LIST="[$(draft 51 archon/task-51), $(draft 52 archon/task-52), $(draft 53 archon/task-53)]"
+    for tool in "${tools[@]}"; do
+        comments $n "$(report alexsiri7 2026-10-26T00:00:00Z "Verdict: not ready" "Action: ask. $tool"$'\n\n'"$none")"
+        n=$((n + 1))
+    done
+    tick 0
+    browser_only 2
+    [ "$(reason review-not-ready 53)" = "draft left not ready by its review (action: ask)" ]
+}
+
+@test "each opening that says there are no findings passes" {
+    browser_only_drafts "Blocking: none." "No open findings." "No finding." "No open blocking findings." \
+        "Two lenses ran."$'\n\n### Blocking\n\nNone.'
+    browser_only 5
+}
+
+@test "findings that do not open by saying there are none are not browser-only" {
+    browser_only_drafts \
+        "- **R1** the retry returns none." \
+        "Nonetheless, R1 stays open." \
+        "R1 is open; the other lenses had no findings." \
+        "No findingsfile was written." \
+        "### Notes"$'\n\nNone.' \
+        "No findings from the code lens."$'\n\n### Blocking\n\n- **R1** open' \
+        "### Blocking"$'\n\n- **R1** open\n\n## 6. Prior findings\n\n### Blocking\n\nNone.' \
+        $'\n## Findings resolved earlier\n\nNone.'
+    not_browser_only 8
+}
+
 # ── negatives ────────────────────────────────────────────────────────────────
 
 @test "a running run on the branch: not marked" {
