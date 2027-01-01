@@ -285,11 +285,10 @@ blocked_verdict_recent() {
 # covering_pr <project> <issue> — an open, trusted same-repo PR covering <issue>:
 # prints `<pr> open` (exit 0) for an ordinary PR, or `<pr> live` (exit 0) for a
 # `spec-change/` PR only while another live run works on that branch or a sibling
-# issue it references. Exit 1 when none covers <issue>, 2 when the PRs cannot be
-# read, 3 (printing `<pr>`) when a `spec-change/` PR matches, neither live check
-# found a run, and the run list is unknown (archon_runs_known).
+# issue it references. Exit 1 when none covers <issue>, 2 when the PRs or (for a
+# matching `spec-change/` PR) the run list cannot be read.
 covering_pr() {
-  local project="$1" issue="$2" prs pr head others runs unknown_pr=""
+  local project="$1" issue="$2" prs pr head others runs unknown=""
   prs=$(gh pr list --repo "alexsiri7/$project" --state open --limit 200 \
     --json number,title,headRefName,body,author,isCrossRepository,createdAt 2>/dev/null) \
     && jq -e 'type == "array"' <<<"$prs" >/dev/null 2>&1 || return 2
@@ -315,9 +314,9 @@ covering_pr() {
         || { [ -n "$others" ] && grep -qxF "$(printf 'fix %s\n' $others)" <<<"$runs"; }; then
       printf '%s live\n' "$pr"; return 0
     fi
-    if ! archon_runs_known; then unknown_pr="${unknown_pr:-$pr}"; fi
+    archon_runs_known || unknown=1
   done <<<"$prs"
-  if [ -n "$unknown_pr" ]; then printf '%s\n' "$unknown_pr"; return 3; fi
+  [ -z "$unknown" ] || return 2
   return 1
 }
 
@@ -1079,7 +1078,7 @@ hold_covered() {
     return 0
   fi
   log "$project: #$issue — held as archon:in-progress: open PR #$pr already covers it"
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "Open PR #$pr already covers this issue; holding it as \`archon:in-progress\` so no parallel run starts on the same branch. If this issue is still open once no open PR mentions \`#$issue\` and the hold is at least 2 hours old, the factory releases it automatically.
+  gh issue comment "$issue" --repo "alexsiri7/$project" --body "Open PR #$pr already covers this issue; holding it as \`archon:in-progress\` so no parallel run starts on the same branch. If this issue is still open once no open PR mentions \`#$issue\` and the hold is at least $((STUCK_AGE_SECONDS / 3600)) hours old, the factory releases it automatically.
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$project: #$issue — held for PR #$pr, but could not post the hold comment"
@@ -1376,10 +1375,7 @@ pick_and_fire() {
       hold_covered "$project" "$cand" "$cover_pr" "$cover_mode"
       continue
     elif [ "$rc" = 2 ]; then
-      log "$project: #$cand — could not read its open PRs; not launching blind"
-      continue
-    elif [ "$rc" = 3 ]; then
-      log "$project: #$cand — could not read the run list to check PR #$cover; not launching blind"
+      log "$project: #$cand — could not check for a covering PR; not launching blind"
       continue
     fi
     rc=0; ship_breaker_check "$project" "$cand" || rc=$?
@@ -1648,10 +1644,7 @@ lachesis_try() {
     hold_covered "$project" "$issue" "$cover_pr" "$cover_mode"
     return 2
   elif [ "$rc" = 2 ]; then
-    log "$project: #$issue — could not read its open PRs; not launching blind"
-    return
-  elif [ "$rc" = 3 ]; then
-    log "$project: #$issue — could not read the run list to check PR #$cover; not launching blind"
+    log "$project: #$issue — could not check for a covering PR; not launching blind"
     return
   fi
 

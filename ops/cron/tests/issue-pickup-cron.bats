@@ -3149,7 +3149,7 @@ pr_json() {
     pick_and_fire testproj
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
-    grep -q "#66 — could not read its open PRs; not launching blind" "$LOGGED"
+    grep -q "#66 — could not check for a covering PR; not launching blind" "$LOGGED"
 
     lachesis_on
     next_offers alexsiri7/testproj 66
@@ -3158,7 +3158,7 @@ pr_json() {
     lachesis_pick testproj
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit')" -eq 0 ]
-    grep -q "#66 — could not read its open PRs; not launching blind" "$LOGGED"
+    grep -q "#66 — could not check for a covering PR; not launching blind" "$LOGGED"
 }
 
 @test "cover: a covered issue the owner labelled archon:skipped is not relabelled" {
@@ -3215,7 +3215,7 @@ pr_json() {
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
     [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
-    grep -q "#112 — could not read the run list" "$LOGGED"
+    grep -q "#112 — could not check for a covering PR; not launching blind" "$LOGGED"
 
     # Same on the Lachesis pickup path.
     lachesis_on
@@ -3225,7 +3225,7 @@ pr_json() {
     lachesis_pick testproj
     [ "$SUMMARY_ACTION" = "none" ]
     [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
-    grep -q "#112 — could not read the run list" "$LOGGED"
+    grep -q "#112 — could not check for a covering PR; not launching blind" "$LOGGED"
 
     # An ordinary covering PR and an uncovered candidate are unaffected.
     LACHESIS_PICKUP_ON=0
