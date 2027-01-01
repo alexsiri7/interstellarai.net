@@ -261,7 +261,7 @@ _trial_branch_moved() {
     LIMIT 1;" 2>/dev/null) || return 2
   [ -n "$out" ] || return 0
   pushed=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
-  refs=$(gh api "repos/alexsiri7/$1/git/matching-refs/heads/$ref" 2>/dev/null) \
+  refs=$(gh api "repos/$(project_repo "$1")/git/matching-refs/heads/$ref" 2>/dev/null) \
     && jq -e 'type == "array"' <<<"$refs" >/dev/null 2>&1 || return 2
   head=$(jq -r --arg r "refs/heads/$ref" '.[] | select(.ref == $r) | .object.sha' <<<"$refs" 2>/dev/null) || return 2
   [ "$head" != "$pushed" ]

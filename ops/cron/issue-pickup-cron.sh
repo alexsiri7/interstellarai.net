@@ -289,7 +289,7 @@ blocked_verdict_recent() {
 # matching `spec-change/` PR) the run list cannot be read.
 covering_pr() {
   local project="$1" issue="$2" prs pr head others runs unknown=""
-  prs=$(gh pr list --repo "alexsiri7/$project" --state open --limit 200 \
+  prs=$(gh pr list --repo "$(project_repo "$project")" --state open --limit 200 \
     --json number,title,headRefName,body,author,isCrossRepository,createdAt 2>/dev/null) \
     && jq -e 'type == "array"' <<<"$prs" >/dev/null 2>&1 || return 2
   # Issue numbers on a `Refs #N` line (comma / and / & lists allowed) or after
@@ -1078,7 +1078,7 @@ hold_covered() {
     return 0
   fi
   log "$project: #$issue — held as archon:in-progress: open PR #$pr already covers it"
-  gh issue comment "$issue" --repo "alexsiri7/$project" --body "Open PR #$pr already covers this issue; holding it as \`archon:in-progress\` so no parallel run starts on the same branch. If this issue is still open once no open PR mentions \`#$issue\` and the hold is at least $((STUCK_AGE_SECONDS / 3600)) hours old, the factory releases it automatically.
+  gh issue comment "$issue" --repo "$(project_repo "$project")" --body "Open PR #$pr already covers this issue; holding it as \`archon:in-progress\` so no parallel run starts on the same branch. If this issue is still open once no open PR mentions \`#$issue\` and the hold is at least $((STUCK_AGE_SECONDS / 3600)) hours old, the factory releases it automatically.
 
 <!-- lachesis:automated -->" >/dev/null 2>&1 \
     || log "$project: #$issue — held for PR #$pr, but could not post the hold comment"
