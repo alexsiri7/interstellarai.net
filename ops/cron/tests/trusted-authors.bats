@@ -128,7 +128,11 @@ STUB
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARCHON_ARGV"
 case "$*" in
-  "workflow runs"*--open*) printf '{"runs": %s}' "${FAILED_RUNS:-[]}" ;;
+  "workflow runs"*--open*)
+    if [ -n "${ARCHON_OPEN_FAIL_SECOND:-}" ] && [ "$(grep -c '^workflow runs .*--open' "$STUB_ARCHON_ARGV")" -gt 1 ]; then
+      exit 1
+    fi
+    printf '{"runs": %s}' "${FAILED_RUNS:-[]}" ;;
   "workflow runs"*) printf '{"runs": []}' ;;
 esac
 exit 0
@@ -1380,15 +1384,21 @@ vetted_unsafe_pr() { # vetted_unsafe_pr [mergeState] [check-state]
     review_report 700 "$old_sha" ready
 
     # Rebased onto moved main: different blob id and hunk line numbers, same code change.
+    # Reuses the tick's failed-run snapshot without re-listing, so a later CLEAN PR still merges.
     printf 'diff --git a/x.py b/x.py\nindex aaa..bbb 100644\n--- a/x.py\n+++ b/x.py\n@@ -1,1 +1,2 @@ def f():\n def f():\n+    return 1\n' > "$GH_DIFFS_DIR/$old_sha"
     printf 'diff --git a/x.py b/x.py\nindex ccc..ddd 100644\n--- a/x.py\n+++ b/x.py\n@@ -40,1 +40,2 @@ def f():\n def f():\n+    return 1\n' > "$GH_DIFFS_DIR/$SHA700"
-    GH_TRACK_LABELS=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    launched_for 44 archon/task-y
+    GH_PR_LIST=$(jq -c --argjson p2 "$(pr 701 false CLEAN alexsiri7 false archon/task-y 'Clean PR')" '. + [$p2]' <<<"$GH_PR_LIST")
+    ARCHON_OPEN_FAIL_SECOND=1 GH_TRACK_LABELS=1 run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]
+    [ "$(grep -c '^workflow runs .*--open' "$STUB_ARCHON_ARGV")" -eq 1 ]
     gh_called '^pr edit 700 --add-label needs-owner-review$'
+    gh_called '^pr merge 701 '
     run ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
 
     # Changed diff after the ready review: needs a new review, not held.
     : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"; rm -f "$T/added-labels" "$HOME/.archon/state/pr-maintenance/"*
+    vetted_unsafe_pr UNSTABLE
     printf 'diff --git a/x.py b/x.py\nindex ccc..eee 100644\n--- a/x.py\n+++ b/x.py\n@@ -40,1 +40,2 @@ def f():\n def f():\n+    return 2\n' > "$GH_DIFFS_DIR/$SHA700"
     run "$CRON_DIR/pr-maintenance-cron.sh"
     [ "$status" -eq 0 ]

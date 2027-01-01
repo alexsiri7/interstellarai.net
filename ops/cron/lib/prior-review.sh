@@ -6,6 +6,7 @@
 #
 #   source "$SCRIPT_DIR/lib/run-as.sh"; source "$SCRIPT_DIR/lib/trust.sh"
 #   source "$SCRIPT_DIR/lib/archon-active-runs.sh"
+#   archon_failed_runs_snapshot
 #   source "$SCRIPT_DIR/lib/prior-review.sh"
 #   prior_review_plan <project> <pr> <head sha> <base branch> <head branch>
 #
@@ -91,11 +92,12 @@ _prior_review_same_diff() {
   [ "$old" = "$new" ]
 }
 
-# _prior_review_failed_run <head branch> — true unless this tick can tell that no
-# failed run left the branch. pr-maintenance merges such a PR only on a ready
-# report at its current head, so that head needs a report of its own.
+# _prior_review_failed_run <head branch> — true unless this tick's snapshot can
+# tell that no failed run left the branch (caller runs
+# archon_failed_runs_snapshot once per tick). pr-maintenance merges such a PR
+# only on a ready report at its current head, so that head needs a report of its
+# own.
 _prior_review_failed_run() {
-  archon_failed_runs_snapshot </dev/null
   archon_failed_runs_known || return 0
   archon_branch_failed_run "$1" >/dev/null
 }

@@ -45,11 +45,10 @@
 #        - If token-limit markers in recent logs → wait, retry next tick
 #        - Else → fire archon-assist diagnostic (dedup: 2h cooldown; the same
 #          pending set again only after 12h)
-#  5b. Open archon PRs (non-draft, not CLEAN or BLOCKED, not held, and not
-#      UNSTABLE solely on unsafe-change) idle >2h → fire
-#      archon-pr-maintenance, trusted authors/comments only; after 3 attempts
-#      on one head SHA, ntfy + file a "factory stuck" issue, one per PR: a
-#      later stuck SHA is a comment on the open one (#260)
+#  5b. Open archon PRs (non-draft, not CLEAN or BLOCKED, not held) idle >2h →
+#      fire archon-pr-maintenance, trusted authors/comments only; after 3
+#      attempts on one head SHA, ntfy + file a "factory stuck" issue, one per
+#      PR: a later stuck SHA is a comment on the open one (#260)
 #   6. Open archon PRs with failed CI → fire archon-assist to diagnose + fix
 #      (dedup by PR number, reset when PR merges/closes)
 #  6b. Staging deploy HTTP health → ntfy operator if staging URL returns non-2xx/3xx
