@@ -528,3 +528,45 @@ uncounted_release() {
     discarded retry
     run ! grep -q 'not held against the model' "$CALLS"
 }
+
+@test "a refused push compares against the newest recorded head across rounds and earlier runs" {
+    # Latest review round within the same run beats an older round.
+    run_row failed
+    node_output r1 build__deliver__rounds.review__mode '{"head":"old1111"}'
+    node_output r1 build__deliver__rounds.review__mode '{"head":"new2222"}'
+    failed_nodes pr__publish "$PUSH_REJECTED"
+    printf '[{"ref":"refs/heads/archon/task-archon-security-audit-1","object":{"sha":"new2222"}}]\n' > "$T/refs"
+    trial_settle proj 7
+    discarded retry
+
+    # Current run's recorded head beats an earlier run's recorded head.
+    rm "$TRIAL_DIR/failed"; : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    run_row completed "$ready"; echo "9 OPEN" > "$T/pr"
+    node_output r1 build__deliver__rounds.review__mode '{"head":"old1111"}'
+    fix_row failed
+    node_output f1 rounds.review__mode '{"head":"new2222"}'
+    failed_nodes pr__publish "$PUSH_REJECTED_OWN" f1
+    printf '[{"ref":"refs/heads/%s","object":{"sha":"new2222"}}]\n' "$BRANCH" > "$T/refs"
+    trial_settle proj 7
+    discarded rework
+
+    # When the current run recorded no head, the newest earlier run beats an older one (even on tied started_at).
+    rm "$TRIAL_DIR/failed"; : > "$CALLS"
+    sqlite3 "$ARCHON_DB" "DELETE FROM remote_agent_workflow_runs; DELETE FROM remote_agent_workflow_events"
+    trial_record proj 7 "$BRANCH" antigravity/gemini-4-neon-high
+    sqlite3 "$ARCHON_DB" "
+      INSERT INTO remote_agent_workflow_runs VALUES ('r1', 'archon-ship', 'completed', '/wt/$BRANCH', '2027-01-01 09:00:00', '2027-01-01 09:10:00');
+      INSERT INTO remote_agent_workflow_events VALUES ('r1', 'node_started', '$STEP', '{}');
+      INSERT INTO remote_agent_workflow_runs VALUES ('f1', 'archon-deliver', 'completed', '/wt/$BRANCH', '2027-01-01 09:00:00', '2027-01-01 09:20:00');
+      INSERT INTO remote_agent_workflow_events VALUES ('f1', 'node_started', 'rounds.implement__implement', '{}');
+      INSERT INTO remote_agent_workflow_runs VALUES ('f2', 'archon-deliver', 'failed', '/wt/$BRANCH', '2027-01-01 10:00:00', '2027-01-01 10:05:00');
+      INSERT INTO remote_agent_workflow_events VALUES ('f2', 'node_started', 'rounds.implement__implement', '{}');"
+    node_output r1 build__deliver__rounds.review__mode '{"head":"old1111"}'
+    node_output f1 rounds.review__mode '{"head":"mid2222"}'
+    failed_nodes pr__publish "$PUSH_REJECTED_OWN" f2
+    printf '[{"ref":"refs/heads/%s","object":{"sha":"mid2222"}}]\n' "$BRANCH" > "$T/refs"
+    trial_settle proj 7
+    discarded rework
+}

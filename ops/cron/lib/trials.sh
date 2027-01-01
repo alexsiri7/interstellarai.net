@@ -99,6 +99,13 @@ _trial_of_branch() {
 
 trial_branch() { _trial_of_branch "$1" "$2" >/dev/null; }
 
+# _trial_branch_runs_sql <branch> — SQL predicate matching this trial's ship or
+# fix runs on <branch> (table alias r).
+_trial_branch_runs_sql() {
+  printf "substr(r.working_path, -length('/%s')) = '/%s' AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '%s')" \
+    "$1" "$1" "$_TRIAL_FIX_WORKFLOW"
+}
+
 # _trial_run <project> <branch> — "<id> <status> <coded 0|1> <finished epoch> <started epoch> <fixes>"
 # of the newest ship or fix run on the branch, nothing when there is none; 2 when the DB
 # cannot be read. <coded>: its implement step started. <fixes>: archon-deliver rows on the branch.
@@ -116,8 +123,7 @@ _trial_run() {
        WHERE substr(f.working_path, -length('/$2')) = '/$2'
          AND f.workflow_name = '$_TRIAL_FIX_WORKFLOW')
     FROM remote_agent_workflow_runs r
-    WHERE substr(r.working_path, -length('/$2')) = '/$2'
-      AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')
+    WHERE $(_trial_branch_runs_sql "$2")
     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1;" 2>/dev/null || return 2
 }
 
@@ -248,12 +254,10 @@ _trial_branch_moved() {
     SELECT '1:' || CASE WHEN json_valid(e.data) THEN coalesce(json_extract(e.data, '\$.node_output'), '') ELSE '' END
     FROM remote_agent_workflow_events e
     JOIN remote_agent_workflow_runs r ON r.id = e.workflow_run_id
-    WHERE (r.id = '$2'
-           OR (substr(r.working_path, -length('/$3')) = '/$3'
-               AND r.workflow_name IN ('archon-ship', 'archon-ship-block', '$_TRIAL_FIX_WORKFLOW')))
+    WHERE $(_trial_branch_runs_sql "$3")
       AND e.event_type = 'node_completed'
       AND e.step_name IN ('build__deliver__rounds.review__mode', 'deliver__rounds.review__mode', 'rounds.review__mode')
-    ORDER BY (r.id = '$2') DESC, r.started_at DESC, r.rowid DESC, e.rowid DESC
+    ORDER BY r.started_at DESC, r.rowid DESC, e.rowid DESC
     LIMIT 1;" 2>/dev/null) || return 2
   [ -n "$out" ] || return 0
   pushed=$(jq -er '.head | strings | select(length > 0)' <<<"${out#1:}" 2>/dev/null) || return 2
