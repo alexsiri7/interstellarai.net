@@ -1089,19 +1089,23 @@ ARGV
     [ ! -e "$STATE_DIR/stuck-pr" ]
 }
 
-@test "check_stuck_prs skips held PRs regardless of merge state (#624)" {
+@test "check_stuck_prs skips hold PRs and non-DIRTY needs-owner-review PRs, but repairs DIRTY needs-owner-review PRs (#624)" {
     setup_stuck_prs_env
     local old="2026-01-01T00:00:00Z"
     PR_LIST_FIXTURE='[
       {"number":11,"title":"needs-owner-unstable","headRefName":"archon/a","headRefOid":"s11","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[{"name":"needs-owner-review"}]},
-      {"number":12,"title":"needs-owner-dirty","headRefName":"archon/b","headRefOid":"s12","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"needs-owner-review"}]},
-      {"number":13,"title":"hold-dirty","headRefName":"archon/c","headRefOid":"s13","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"}]}]'
+      {"number":12,"title":"needs-owner-behind","headRefName":"archon/b","headRefOid":"s12","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BEHIND","labels":[{"name":"needs-owner-review"}]},
+      {"number":13,"title":"hold-dirty","headRefName":"archon/c","headRefOid":"s13","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"}]},
+      {"number":14,"title":"hold-and-needs-owner-dirty","headRefName":"archon/d","headRefOid":"s14","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"},{"name":"needs-owner-review"}]},
+      {"number":15,"title":"needs-owner-dirty","headRefName":"archon/e","headRefOid":"s15","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"needs-owner-review"}]}]'
     stub_gh_for_stuck_prs
 
     check_stuck_prs "test-project"
 
-    [ ! -e "$STATE_DIR/stuck-pr" ]
-    [ ! -e "$STATE_DIR/nohup-argv" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr15")" = "s15:1" ]
+    [ "$(ls "$STATE_DIR/stuck-pr")" = "test-project-pr15" ]
+    grep -qxF "PR #15" "$STATE_DIR/nohup-argv"
+    ! grep -qE '^PR #(11|12|13|14)$' "$STATE_DIR/nohup-argv"
 }
 
 @test "check_stuck_prs still repairs unlabelled PRs when BEHIND, DIRTY, or UNSTABLE (#624)" {

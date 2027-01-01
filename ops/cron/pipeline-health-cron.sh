@@ -45,10 +45,11 @@
 #        - If token-limit markers in recent logs → wait, retry next tick
 #        - Else → fire archon-assist diagnostic (dedup: 2h cooldown; the same
 #          pending set again only after 12h)
-#  5b. Open archon PRs (non-draft, not CLEAN or BLOCKED, not held) idle >2h →
-#      fire archon-pr-maintenance, trusted authors/comments only; after 3
-#      attempts on one head SHA, ntfy + file a "factory stuck" issue, one per
-#      PR: a later stuck SHA is a comment on the open one (#260)
+#  5b. Open archon PRs (non-draft, not CLEAN or BLOCKED, not `hold`, and not
+#      `needs-owner-review` unless DIRTY) idle >2h → fire
+#      archon-pr-maintenance, trusted authors/comments only; after 3 attempts
+#      on one head SHA, ntfy + file a "factory stuck" issue, one per PR: a
+#      later stuck SHA is a comment on the open one (#260)
 #   6. Open archon PRs with failed CI → fire archon-assist to diagnose + fix
 #      (dedup by PR number, reset when PR merges/closes)
 #  6b. Staging deploy HTTP health → ntfy operator if staging URL returns non-2xx/3xx
@@ -3046,7 +3047,8 @@ check_stuck_prs() {
   #   - are not drafts (drafts handled by pr-maintenance-cron Phase 0)
   #   - are not CLEAN (would be merged by Phase 1)
   #   - are not BLOCKED (CI failing, caught by check_pr_ci_retry)
-  #   - are not held (`hold` or $TRUST_HELD_LABEL)
+  #   - are not `hold`, and not $TRUST_HELD_LABEL unless DIRTY (a PR queued for
+  #     the owner that later conflicts with main still needs maintenance)
   #   - haven't been updated in >2h
   # gh's --jq takes no --arg, so the cutoff goes to a standalone jq. A failed
   # listing is logged, never read as "no stuck PRs": that would switch the
@@ -3060,7 +3062,9 @@ check_stuck_prs() {
          | select(.mergeStateStatus != "CLEAN")
          | select(.mergeStateStatus != "BLOCKED")
          | select(.updatedAt < $cutoff)
-         | select((.labels // []) | map(.name) | (index("hold") or index($held)) | not)
+         | ((.labels // []) | map(.name)) as $labels
+         | select(($labels | index("hold")) | not)
+         | select(.mergeStateStatus == "DIRTY" or (($labels | index($held)) | not))
          | [(.number|tostring), .headRefOid, .mergeStateStatus, .title]
          | @tsv] | .[]' <<< "$open_prs" 2>/dev/null); then
     log "$project: stuck-PR listing failed — skipping"
