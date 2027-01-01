@@ -28,7 +28,11 @@ _NEWEST_CHECK_RUNS_JQ='def newest_check_runs:
 def outcome: (.conclusion // .state // "") | ascii_upcase;
 def failed_outcome: outcome
   | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE");
-def scope_check: (.name // .context // "") | IN("unsafe-change", "safe-change");'
+def scope_check: (.name // .context // "") | IN("unsafe-change", "safe-change");
+def only_scope_check_failed:
+  ([newest_check_runs[] | select(scope_check | not)]
+    | length > 0 and all(outcome | IN("SUCCESS", "NEUTRAL", "SKIPPED")))
+  and ([newest_check_runs[] | select(scope_check)] | any(failed_outcome));'
 
 # checks_green <view-json> — exit 0 when there is at least one check and the
 # newest run of every one concluded success, neutral or skipped; 1 when not;
@@ -61,6 +65,15 @@ checks_but_scope() {
       elif all(outcome | IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "green"
       elif any(failed_outcome) then "failed"
       else "pending" end' 2>/dev/null
+}
+
+# scope_check_failed <view-json> — exit 0 when the newest run of unsafe-change
+# (or legacy safe-change) concluded failed; 1 when not; another status when the
+# view cannot be parsed.
+scope_check_failed() {
+  printf '%s' "$1" | jq -e "$_NEWEST_CHECK_RUNS_JQ"'
+    [newest_check_runs[] | select(scope_check)]
+    | any(failed_outcome)' >/dev/null 2>&1
 }
 
 # main_checks_green <owner/repo> — print main's head SHA and exit 0 when every

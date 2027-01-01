@@ -889,6 +889,24 @@ report_missing_verdict() {
   deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; edit its description to start it"
 }
 
+# pr_ready_scope_failure <number> <headRefOid> <view-json> <author> — true when
+# a fully trusted PR has a real (not billing-refused) failure on unsafe-change
+# (or legacy safe-change) and a ready review report at its current head. Phase 1
+# holds such a PR for held-pr-review.sh even when pr_scope_decision returned ok
+# (owner-vetted source issue, #624): no maintenance retry can turn that check
+# green. Caller already confirmed every other check is green. Fails closed when
+# the refusal check or comments cannot be read.
+pr_ready_scope_failure() {
+  local pr="$1" sha="$2" view="$3" author="$4" rc=0 report report_sha report_verdict
+  [ "$(trust_pr_level "$author" false)" = full ] || return 1
+  scope_check_failed "$view" || return 1
+  ci_view_refused "alexsiri7/$PROJECT" "$view" || rc=$?
+  [ "$rc" = 1 ] || return 1
+  report=$(latest_review_report "$pr") || return 1
+  IFS=$'\t' read -r report_sha report_verdict _ <<<"$report"
+  [ "$report_sha" = "$sha" ] && [ "$report_verdict" = ready ]
+}
+
 # sync_source_vetted_label <number> <author> <headRefName> — make a factory PR
 # carry $TRUST_SOURCE_VETTED_LABEL exactly when pr_screened_issues finds nothing
 # that needs the unsafe-change check, so a project's check.py and the merge gate
@@ -1205,6 +1223,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   # Before Phase 1, so a check it re-runs already reads the right label. And
   # free the branches Phase 2 may hand to another run.
   TRIAL_FIX_HELD=$'\n'
+  HELD_THIS_TICK=$'\n'
   FACTORY_PRS=$(list_prs full 'true')
   while IFS=$'\t' read -r PR HEAD _ _ _ AUTHOR _; do
     [ -n "$PR" ] || continue
@@ -1419,9 +1438,11 @@ for PROJECT in "${PROJECTS[@]}"; do
       # Not CLEAN with no held-review record: this got here only because a
       # required check (usually unsafe-change) failed or never started, so it
       # will never reach the merge attempt below — but a PR built from a
-      # screened issue still needs the label that routes it to
-      # held-pr-review.sh, or it never gets reviewed at all (#267 R1), and a
-      # missing unsafe-change verdict still needs to be reported (#625). Only
+      # screened issue, or any fully trusted PR whose only failing check is
+      # unsafe-change with a ready review at this head (#624), still needs the
+      # label that routes it to held-pr-review.sh, or it never gets reviewed at
+      # all (#267 R1), and a missing unsafe-change verdict still needs to be
+      # reported (#625). Only
       # once its other checks are green: until then held-pr-review.sh cannot
       # review it and would take the label off again, while the label keeps
       # Phase 2 and pipeline-health from fixing it.
@@ -1431,12 +1452,16 @@ for PROJECT in "${PROJECTS[@]}"; do
         case "$OTHER_CHECKS" in
           green)
             SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
+            if [ "$SCOPE" = ok ] && pr_ready_scope_failure "$PR" "$SHA" "$SCOPE_JSON" "$AUTHOR"; then
+              SCOPE="hold $UNSAFE_CHANGE_CHECK check failed"
+            fi
             case "$SCOPE" in
               ok|wait) ;;
               missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
               *)
                 log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
-                gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+                gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true
+                HELD_THIS_TICK+="$PR"$'\n' ;;
             esac ;;
           none)
             if [ "$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then
@@ -1504,6 +1529,7 @@ for PROJECT in "${PROJECTS[@]}"; do
       *)
         log "$PROJECT: PR #$PR — not merging: ${SCOPE#hold }"
         gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true
+        HELD_THIS_TICK+="$PR"$'\n'
         continue ;;
     esac
     MERGE_TITLE=$(ci_skip_clean_line "$(jq -r '.title // ""' <<<"$MERGE_JSON" || echo "")")
@@ -1640,6 +1666,7 @@ for PROJECT in "${PROJECTS[@]}"; do
   while IFS=$'\t' read -r PR HEAD HOLD SHA STATE _ BODY; do
     [ -n "$PR" ] || continue
     pr_on_hold "$PR" "$HOLD" && continue
+    [[ "$HELD_THIS_TICK" != *$'\n'"$PR"$'\n'* ]] || continue
     CORRECT=0
     if [ "$STATE" = CLEAN ] || [[ "$(held_review_get "$PROJECT" "$PR")" == "$SHA block "* ]]; then
       CORRECT=1

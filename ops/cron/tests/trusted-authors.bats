@@ -48,9 +48,15 @@ if [ "$1 $2" = "pr view" ]; then
   case "$*" in *"--json state "*) echo "${GH_PR_STATE:-OPEN}" ;; *) printf '%s' "$GH_PR_VIEW" ;; esac
 fi
 [ "$1 $2" = "pr merge" ] && [ -n "${GH_MERGE_FAILS:-}" ] && exit 1
-# issue view <n> --json labels: the linked issue's labels (fixture: names).
+# issue view <n> --json labels|title,body: the linked issue's labels (fixture: names).
 if [ "$1 $2" = "issue view" ]; then
-  { cat "$GH_COMMENTS_DIR/issue-labels-$3" 2>/dev/null || echo '[]'; } | jq -c '{labels: map({name: .})}'
+  { cat "$GH_COMMENTS_DIR/issue-labels-$3" 2>/dev/null || echo '[]'; } | jq -c '{title: "Fix it", body: "Please fix it.", labels: map({name: .})}'
+fi
+if [ "$1 $2" = "pr diff" ]; then
+  case " $* " in
+    *" --name-only "*) printf '%s\n' "${GH_PR_FILES:-}" ;;
+    *) printf '%s\n' "${GH_PR_DIFF:-}" ;;
+  esac
 fi
 if [ -n "${GH_JOBS:-}" ]; then
   case "$1 $2" in
@@ -82,9 +88,17 @@ case "$1 $2 $3" in "api --paginate repos/"*"/issues/"*"/events")
 esac
 [ "$1 $2" = "run rerun" ] && exit "${GH_RERUN_RC:-0}"
 if [ "$1 $2" = "api --paginate" ]; then
-  # repos/alexsiri7/proj/{issues|pulls}/<n>/{comments|reviews}: one login per line
   key=$(sed -E 's#^repos/[^/]+/[^/]+/(issues|pulls)/([0-9]+)/(comments|reviews)$#\1-\2-\3#' <<<"$3")
-  cat "$GH_COMMENTS_DIR/$key" 2>/dev/null || true
+  case "$*" in
+    *archon-review-report*)
+      [ -n "${GH_COMMENTS_FAIL:-}" ] && exit 1
+      jqf="" prev=""
+      for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
+      { cat "$GH_COMMENTS_DIR/$key.json" 2>/dev/null || echo '[]'; } | jq -r "$jqf" ;;
+    *)
+      # repos/alexsiri7/proj/{issues|pulls}/<n>/{comments|reviews}: one login per line
+      cat "$GH_COMMENTS_DIR/$key" 2>/dev/null || true ;;
+  esac
 fi
 exit 0
 STUB
@@ -1299,6 +1313,153 @@ ran() { run "$CRON_DIR/pr-maintenance-cron.sh"; [ "$status" -eq 0 ]; }
     GH_PR_LIST="[$(pr 700 false CLEAN alexsiri7 false feature/x)]"
     ran
     gh_called '^pr merge 700 '
+}
+
+# ── source-vetted PRs failing unsafe-change (#624) ───────────────────────────
+
+review_report() { # review_report <pr> <sha> <verdict>
+    jq -nc --arg sha "$2" --arg v "$3" \
+      '[{user: {login: "alexsiri7", type: "User"}, updated_at: "2026-12-01T10:00:00Z",
+         html_url: "https://github.com/alexsiri7/proj/pull/700#issuecomment-1",
+         body: ("<!-- archon-review-report -->\nReviewed commit: `" + $sha + "`\nVerdict: " + $v + "\n")}]' \
+      > "$GH_COMMENTS_DIR/issues-$1-comments.json"
+}
+
+vetted_unsafe_pr() { # vetted_unsafe_pr [mergeState] [check-state]
+    scoped_pr "${2:-FAILURE}" "${1:-UNSTABLE}"
+    echo '["bug"]' > "$GH_COMMENTS_DIR/issue-labels-44"
+    GH_PR_LIST=$(jq -c --arg s "$SHA700" '.[0].headRefOid = $s | .[0].labels = [{"name":"archon:source-vetted"}]' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c --arg s "$SHA700" --arg st "${1:-UNSTABLE}" \
+      '. + {number: 700, state: "OPEN", isDraft: false, headRefOid: $s, headRefName: "archon/task-x",
+            mergeStateStatus: $st, labels: [{"name":"archon:source-vetted"}]}' <<<"$GH_PR_VIEW")
+}
+
+@test "scope: a source-vetted non-draft PR failing only unsafe-change with a ready review is held for held-pr-review (#624)" {
+    for st in UNSTABLE BLOCKED; do
+        : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+        vetted_unsafe_pr "$st"
+        review_report 700 "$SHA700" ready
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"PR #700 is $st — not auto-merged: unsafe-change check failed"* ]]
+        not_merged
+        gh_called '^pr edit 700 --add-label needs-owner-review$'
+        run ! grep -q 'archon-pr-maintenance' "$STUB_ARCHON_ARGV"
+    done
+}
+
+@test "scope: a source-vetted PR failing only unsafe-change goes through held-pr-review into ops-approve --list (#624)" {
+    vetted_unsafe_pr UNSTABLE
+    review_report 700 "$SHA700" ready
+
+    # 1. pr-maintenance labels it needs-owner-review.
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    gh_called '^pr edit 700 --add-label needs-owner-review$'
+
+    # 2. held-pr-review reviews it and leaves it to the owner (workflow permissions widened).
+    GH_PR_LIST=$(jq -c '.[0].labels += [{"name":"needs-owner-review"}]' <<<"$GH_PR_LIST")
+    GH_PR_VIEW=$(jq -c '.labels += [{"name":"needs-owner-review"}]' <<<"$GH_PR_VIEW")
+    export GH_PR_FILES='.github/workflows/deploy.yml'
+    export GH_PR_DIFF=$'diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml\n--- a/.github/workflows/deploy.yml\n+++ b/.github/workflows/deploy.yml\n@@ -1 +1,3 @@\n name: deploy\n+permissions:\n+  contents: write'
+    printf '#!/usr/bin/env bash\necho "{}"\n' > "$T/lachesis"
+    cat > "$STUB_BIN/claude" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *'"findings"'*) printf '{"is_error":false,"structured_output":{"verdict":"approve","matches_issue":true,"access":true,"summary":"widens perms","findings":[]}}' ;;
+  *) printf '{"is_error":false,"structured_output":{"verdict":"owner","reason":"grants contents:write to deploy workflow"}}' ;;
+esac
+STUB
+    chmod +x "$T/lachesis" "$STUB_BIN/claude"
+
+    export OWNER_DIGEST_STATE="$T/digest"
+    export HELD_REVIEW_STATE="$T/held"
+    LACHESIS_CALL_CMD="$T/lachesis" LACHESIS_FACTORY_TOKEN=t \
+        run "$CRON_DIR/held-pr-review.sh" proj
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 held, 0 approved, 0 blocked, 1 for the owner"* ]]
+
+    # 3. ops-approve.sh --list shows it.
+    run "$CRON_DIR/ops-approve.sh" --list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"https://github.com/alexsiri7/proj/pull/700 — Add scraper"* ]]
+    [[ "$output" == *"grants contents:write to deploy workflow"* ]]
+}
+
+@test "scope: a source-vetted PR failing unsafe-change stays repairable without a ready review at its current head (#624)" {
+    local old_sha
+    old_sha=$(printf '6%.0s' {1..40})
+
+    # No review report yet.
+    vetted_unsafe_pr UNSTABLE
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    grep -q '^workflow run archon-pr-maintenance .*PR #700$' "$STUB_ARCHON_ARGV"
+
+    # Not-ready review report at current head.
+    : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+    rm -f "$HOME/.archon/state/pr-maintenance/"*
+    review_report 700 "$SHA700" "not ready"
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    # Ready review report on an older head.
+    : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+    rm -f "$HOME/.archon/state/pr-maintenance/"*
+    review_report 700 "$old_sha" ready
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    # Unreadable comments fail closed (not labelled).
+    : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+    rm -f "$HOME/.archon/state/pr-maintenance/"*
+    review_report 700 "$SHA700" ready
+    GH_COMMENTS_FAIL=1 run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+}
+
+@test "scope: a source-vetted PR with another failing check, a refused/pending/missing unsafe-change, or still a draft is not held (#624)" {
+    # Another failing check alongside unsafe-change: stays repairable.
+    vetted_unsafe_pr UNSTABLE
+    review_report 700 "$SHA700" ready
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[1].conclusion = "FAILURE"' <<<"$GH_PR_VIEW")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    grep -q '^workflow run archon-pr-maintenance .*PR #700$' "$STUB_ARCHON_ARGV"
+
+    # unsafe-change refused over billing: waits, not labelled.
+    : > "$STUB_GH_ARGV"; : > "$STUB_ARCHON_ARGV"
+    rm -f "$HOME/.archon/state/pr-maintenance/"*
+    vetted_unsafe_pr UNSTABLE
+    GH_PR_VIEW=$(jq -c '.statusCheckRollup[0].detailsUrl = "https://github.com/alexsiri7/proj/actions/runs/10/job/101"' <<<"$GH_PR_VIEW")
+    GH_JOBS='{"jobs":[{"id":101,"status":"completed","conclusion":"failure","runner_id":0,"steps":[]}]}' \
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+
+    # unsafe-change pending or absent: not labelled.
+    for st in none PENDING SUCCESS; do
+        : > "$STUB_GH_ARGV"
+        rm -f "$HOME/.archon/state/pr-maintenance/"*
+        vetted_unsafe_pr BLOCKED "$st"
+        run "$CRON_DIR/pr-maintenance-cron.sh"
+        [ "$status" -eq 0 ]
+        run ! gh_called '^pr edit 700 --add-label needs-owner-review'
+    done
+
+    # Draft PR: not labelled by Phase 1.
+    : > "$STUB_GH_ARGV"
+    rm -f "$HOME/.archon/state/pr-maintenance/"*
+    vetted_unsafe_pr UNSTABLE
+    GH_PR_LIST=$(jq -c '.[0].isDraft = true' <<<"$GH_PR_LIST")
+    run "$CRON_DIR/pr-maintenance-cron.sh"
+    [ "$status" -eq 0 ]
+    run ! gh_called '^pr edit 700 --add-label needs-owner-review'
 }
 
 # ── fail-closed edges (a full disk, a broken tool) ───────────────────────────

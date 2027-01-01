@@ -1000,17 +1000,19 @@ setup_stuck_prs_env() {
     disown() { wait; }  # the backgrounded launch lands before the check returns, not during teardown
     load_fn sha_attempt_decide
     health_launch_gate() { :; }  # launches allowed; the gate has its own tests
+    # shellcheck source=../lib/check-runs.sh
+    source "${SCRIPT_FILE%/*}/lib/check-runs.sh"
     load_fn check_stuck_prs
     load_trust
     local old="2026-01-01T00:00:00Z" new
     new=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     PR_LIST_FIXTURE='[
-      {"number":1,"title":"stuck","headRefName":"archon/a","headRefOid":"s1","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"},
-      {"number":2,"title":"fresh","headRefName":"archon/b","headRefOid":"s2","isDraft":false,"updatedAt":"'"$new"'","mergeStateStatus":"DIRTY"},
-      {"number":3,"title":"draft","headRefName":"archon/c","headRefOid":"s3","isDraft":true,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"},
-      {"number":4,"title":"clean","headRefName":"archon/d","headRefOid":"s4","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"CLEAN"},
-      {"number":5,"title":"blocked","headRefName":"archon/e","headRefOid":"s5","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BLOCKED"},
-      {"number":6,"title":"human","headRefName":"feature/f","headRefOid":"s6","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"}]'
+      {"number":1,"title":"stuck","headRefName":"archon/a","headRefOid":"s1","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[],"statusCheckRollup":[]},
+      {"number":2,"title":"fresh","headRefName":"archon/b","headRefOid":"s2","isDraft":false,"updatedAt":"'"$new"'","mergeStateStatus":"DIRTY","labels":[],"statusCheckRollup":[]},
+      {"number":3,"title":"draft","headRefName":"archon/c","headRefOid":"s3","isDraft":true,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[],"statusCheckRollup":[]},
+      {"number":4,"title":"clean","headRefName":"archon/d","headRefOid":"s4","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"CLEAN","labels":[],"statusCheckRollup":[]},
+      {"number":5,"title":"blocked","headRefName":"archon/e","headRefOid":"s5","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BLOCKED","labels":[],"statusCheckRollup":[]},
+      {"number":6,"title":"human","headRefName":"feature/f","headRefOid":"s6","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[],"statusCheckRollup":[]}]'
 }
 
 @test "check_stuck_prs lists PRs with arguments gh accepts" {
@@ -1027,7 +1029,7 @@ alexsiri7/test-project
 --state
 open
 --json
-number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus
+number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus,labels,statusCheckRollup
 ARGV
 }
 
@@ -1087,6 +1089,41 @@ ARGV
 
     grep -qxF "test-project: stuck-PR listing failed — skipping" "$STATE_DIR/log"
     [ ! -e "$STATE_DIR/stuck-pr" ]
+}
+
+@test "check_stuck_prs skips held PRs and UNSTABLE PRs failing only unsafe-change (#624)" {
+    setup_stuck_prs_env
+    local old="2026-01-01T00:00:00Z"
+    PR_LIST_FIXTURE='[
+      {"number":11,"title":"needs-owner","headRefName":"archon/a","headRefOid":"s11","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[{"name":"needs-owner-review"}],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]},
+      {"number":12,"title":"held-dirty","headRefName":"archon/b","headRefOid":"s12","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"}],"statusCheckRollup":[]},
+      {"number":13,"title":"unlabelled-unsafe","headRefName":"archon/c","headRefOid":"s13","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[{"name":"archon:source-vetted"}],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]},
+      {"number":14,"title":"unlabelled-safe-legacy","headRefName":"archon/d","headRefOid":"s14","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"safe-change","conclusion":"FAILURE"}]}]'
+    stub_gh_for_stuck_prs
+
+    check_stuck_prs "test-project"
+
+    [ ! -e "$STATE_DIR/stuck-pr" ]
+    [ ! -e "$STATE_DIR/nohup-argv" ]
+}
+
+@test "check_stuck_prs still repairs a returned PR (label dropped) when BEHIND, DIRTY, or another check fails (#624)" {
+    setup_stuck_prs_env
+    local old="2026-01-01T00:00:00Z"
+    PR_LIST_FIXTURE='[
+      {"number":21,"title":"returned-behind","headRefName":"archon/a","headRefOid":"s21","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BEHIND","labels":[],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]},
+      {"number":22,"title":"returned-dirty","headRefName":"archon/b","headRefOid":"s22","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[],"statusCheckRollup":[{"name":"CI","conclusion":"SUCCESS"},{"name":"unsafe-change","conclusion":"FAILURE"}]},
+      {"number":23,"title":"other-check-red","headRefName":"archon/c","headRefOid":"s23","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[],"statusCheckRollup":[{"name":"CI","conclusion":"FAILURE"},{"name":"unsafe-change","conclusion":"FAILURE"}]}]'
+    stub_gh_for_stuck_prs
+
+    check_stuck_prs "test-project"
+
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr21")" = "s21:1" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr22")" = "s22:1" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr23")" = "s23:1" ]
+    grep -qxF "PR #21" "$STATE_DIR/nohup-argv"
+    grep -qxF "PR #22" "$STATE_DIR/nohup-argv"
+    grep -qxF "PR #23" "$STATE_DIR/nohup-argv"
 }
 
 # ── check_scheduled_workflows: operator ntfy only, never archon ──────────────
