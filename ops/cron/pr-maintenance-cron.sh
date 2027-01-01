@@ -889,6 +889,36 @@ report_missing_verdict() {
   deadline_mark no-verdict "$PROJECT" "$pr" "$2" "$3" "no $UNSAFE_CHANGE_CHECK check on its head; edit its description to start it"
 }
 
+# pr_ready_scope_failure <number> <headRefOid> <view-json> <author> <headRefName>
+# — true when a fully trusted PR has a real (not billing-refused) failure on
+# unsafe-change (or legacy safe-change) and a ready review report covering its
+# current head (lib/prior-review.sh). Phase 1 holds such a PR for
+# held-pr-review.sh even when pr_scope_decision returned ok (no screened-only
+# source issue, #624): no maintenance retry can turn that check green. Caller
+# already confirmed every other check is green. Fails closed when the refusal
+# check or comments cannot be read.
+pr_ready_scope_failure() {
+  local pr="$1" sha="$2" view="$3" author="$4" head="$5" base rc=0
+  [ "$(trust_pr_level "$author" false)" = full ] || return 1
+  [ -n "$(failed_check_names "$view")" ] || return 1
+  ci_view_refused "$(project_repo "$PROJECT")" "$view" || rc=$?
+  case "$rc" in
+    1) ;;
+    0) return 1 ;;
+    *) log "$PROJECT: PR #$pr — could not read why $UNSAFE_CHANGE_CHECK failed, retrying next tick"
+       return 1 ;;
+  esac
+  base=$(printf '%s' "$view" | jq -r '.baseRefName // "main"' 2>/dev/null) || return 1
+  rc=0
+  prior_review_ready_covers "$PROJECT" "$pr" "$sha" "$base" "$head" </dev/null || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) log "$PROJECT: PR #$pr — could not read review comments to decide $TRUST_HELD_LABEL, retrying next tick"
+       return 1 ;;
+  esac
+}
+
 # sync_source_vetted_label <number> <author> <headRefName> — make a factory PR
 # carry $TRUST_SOURCE_VETTED_LABEL exactly when pr_screened_issues finds nothing
 # that needs the unsafe-change check, so a project's check.py and the merge gate
@@ -1419,24 +1449,31 @@ for PROJECT in "${PROJECTS[@]}"; do
       # Not CLEAN with no held-review record: this got here only because a
       # required check (usually unsafe-change) failed or never started, so it
       # will never reach the merge attempt below — but a PR built from a
-      # screened issue still needs the label that routes it to
-      # held-pr-review.sh, or it never gets reviewed at all (#267 R1), and a
-      # missing unsafe-change verdict still needs to be reported (#625). Only
+      # screened issue, or any fully trusted PR whose only failing check is
+      # unsafe-change with a ready review covering its head (#624), still needs the
+      # label that routes it to held-pr-review.sh, or it never gets reviewed at
+      # all (#267 R1), and a missing unsafe-change verdict still needs to be
+      # reported (#625). Only
       # once its other checks are green: until then held-pr-review.sh cannot
       # review it and would take the label off again, while the label keeps
       # Phase 2 and pipeline-health from fixing it.
       pr_on_hold "$PR" "$HOLD" && continue
-      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup 2>/dev/null) \
+      if SCOPE_JSON=$(gh pr view "$PR" --json title,body,createdAt,labels,closingIssuesReferences,statusCheckRollup,baseRefName 2>/dev/null) \
          && OTHER_CHECKS=$(checks_but_scope "$SCOPE_JSON"); then
         case "$OTHER_CHECKS" in
           green)
             SCOPE=$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 0)
+            if [ "$SCOPE" = ok ] && pr_ready_scope_failure "$PR" "$SHA" "$SCOPE_JSON" "$AUTHOR" "$HEAD"; then
+              SCOPE="hold $UNSAFE_CHANGE_CHECK check failed"
+            fi
             case "$SCOPE" in
               ok|wait) ;;
               missing) report_missing_verdict "$PR" "$SHA" "$HEAD" ;;
               *)
                 log "$PROJECT: PR #$PR is $STATE — not auto-merged: ${SCOPE#hold }"
-                gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>&1 || true ;;
+                if ! gh pr edit "$PR" --add-label "$TRUST_HELD_LABEL" >/dev/null 2>>"$LOG_DIR/pr-maintenance-errors.log"; then
+                  log "$PROJECT: PR #$PR — could not add $TRUST_HELD_LABEL (see $LOG_DIR/pr-maintenance-errors.log), retrying next tick"
+                fi ;;
             esac ;;
           none)
             if [ "$(pr_merge_decision "$PR" "$SCOPE_JSON" "$AUTHOR" "$HEAD" 1)" = missing ]; then

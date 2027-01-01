@@ -218,6 +218,7 @@ JSON
     BASE_DIR="$STATE_DIR/repos"
     mkdir -p "$BASE_DIR/test-project/.git" "$STATE_DIR/escalated" "$STATE_DIR/stuck-pr"
     MAX_ATTEMPTS=3
+    TRUST_HELD_LABEL=needs-owner-review
     trust_filter_prs() { cat; }
     trust_comments_ok() { return 0; }
     load_fn sha_attempt_decide

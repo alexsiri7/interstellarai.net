@@ -55,6 +55,7 @@ quota_may_launch "pr-review" || exit 0
 # shellcheck source=lib/archon-active-runs.sh
 source "$SCRIPT_DIR/lib/archon-active-runs.sh"
 archon_runs_snapshot
+archon_failed_runs_snapshot
 # shellcheck source=lib/merged-reviews.sh
 source "$SCRIPT_DIR/lib/merged-reviews.sh"
 # shellcheck source=lib/trust.sh

@@ -1005,12 +1005,12 @@ setup_stuck_prs_env() {
     local old="2026-01-01T00:00:00Z" new
     new=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     PR_LIST_FIXTURE='[
-      {"number":1,"title":"stuck","headRefName":"archon/a","headRefOid":"s1","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"},
-      {"number":2,"title":"fresh","headRefName":"archon/b","headRefOid":"s2","isDraft":false,"updatedAt":"'"$new"'","mergeStateStatus":"DIRTY"},
-      {"number":3,"title":"draft","headRefName":"archon/c","headRefOid":"s3","isDraft":true,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"},
-      {"number":4,"title":"clean","headRefName":"archon/d","headRefOid":"s4","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"CLEAN"},
-      {"number":5,"title":"blocked","headRefName":"archon/e","headRefOid":"s5","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BLOCKED"},
-      {"number":6,"title":"human","headRefName":"feature/f","headRefOid":"s6","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY"}]'
+      {"number":1,"title":"stuck","headRefName":"archon/a","headRefOid":"s1","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[]},
+      {"number":2,"title":"fresh","headRefName":"archon/b","headRefOid":"s2","isDraft":false,"updatedAt":"'"$new"'","mergeStateStatus":"DIRTY","labels":[]},
+      {"number":3,"title":"draft","headRefName":"archon/c","headRefOid":"s3","isDraft":true,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[]},
+      {"number":4,"title":"clean","headRefName":"archon/d","headRefOid":"s4","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"CLEAN","labels":[]},
+      {"number":5,"title":"blocked","headRefName":"archon/e","headRefOid":"s5","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BLOCKED","labels":[]},
+      {"number":6,"title":"human","headRefName":"feature/f","headRefOid":"s6","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[]}]'
 }
 
 @test "check_stuck_prs lists PRs with arguments gh accepts" {
@@ -1027,7 +1027,7 @@ alexsiri7/test-project
 --state
 open
 --json
-number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus
+number,title,headRefName,headRefOid,isDraft,updatedAt,mergeStateStatus,labels
 ARGV
 }
 
@@ -1087,6 +1087,44 @@ ARGV
 
     grep -qxF "test-project: stuck-PR listing failed — skipping" "$STATE_DIR/log"
     [ ! -e "$STATE_DIR/stuck-pr" ]
+}
+
+@test "check_stuck_prs skips hold PRs and non-DIRTY needs-owner-review PRs, but repairs DIRTY needs-owner-review PRs (#624)" {
+    setup_stuck_prs_env
+    local old="2026-01-01T00:00:00Z"
+    PR_LIST_FIXTURE='[
+      {"number":11,"title":"needs-owner-unstable","headRefName":"archon/a","headRefOid":"s11","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[{"name":"needs-owner-review"}]},
+      {"number":12,"title":"needs-owner-behind","headRefName":"archon/b","headRefOid":"s12","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BEHIND","labels":[{"name":"needs-owner-review"}]},
+      {"number":13,"title":"hold-dirty","headRefName":"archon/c","headRefOid":"s13","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"}]},
+      {"number":14,"title":"hold-and-needs-owner-dirty","headRefName":"archon/d","headRefOid":"s14","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"hold"},{"name":"needs-owner-review"}]},
+      {"number":15,"title":"needs-owner-dirty","headRefName":"archon/e","headRefOid":"s15","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[{"name":"needs-owner-review"}]}]'
+    stub_gh_for_stuck_prs
+
+    check_stuck_prs "test-project"
+
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr15")" = "s15:1" ]
+    [ "$(ls "$STATE_DIR/stuck-pr")" = "test-project-pr15" ]
+    grep -qxF "PR #15" "$STATE_DIR/nohup-argv"
+    ! grep -qE '^PR #(11|12|13|14)$' "$STATE_DIR/nohup-argv"
+}
+
+@test "check_stuck_prs still repairs unlabelled PRs when BEHIND, DIRTY, or UNSTABLE (#624)" {
+    setup_stuck_prs_env
+    local old="2026-01-01T00:00:00Z"
+    PR_LIST_FIXTURE='[
+      {"number":21,"title":"returned-behind","headRefName":"archon/a","headRefOid":"s21","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"BEHIND","labels":[]},
+      {"number":22,"title":"returned-dirty","headRefName":"archon/b","headRefOid":"s22","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"DIRTY","labels":[]},
+      {"number":23,"title":"unlabelled-unstable","headRefName":"archon/c","headRefOid":"s23","isDraft":false,"updatedAt":"'"$old"'","mergeStateStatus":"UNSTABLE","labels":[{"name":"archon:source-vetted"}]}]'
+    stub_gh_for_stuck_prs
+
+    check_stuck_prs "test-project"
+
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr21")" = "s21:1" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr22")" = "s22:1" ]
+    [ "$(cat "$STATE_DIR/stuck-pr/test-project-pr23")" = "s23:1" ]
+    grep -qxF "PR #21" "$STATE_DIR/nohup-argv"
+    grep -qxF "PR #22" "$STATE_DIR/nohup-argv"
+    grep -qxF "PR #23" "$STATE_DIR/nohup-argv"
 }
 
 # ── check_scheduled_workflows: operator ntfy only, never archon ──────────────
