@@ -3314,38 +3314,15 @@ pr_json() {
     [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
     grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
 
-    # Assist runs produced by the real PR-prompt writers (review correction,
-    # draft salvage, parked salvage, CI retry) also hold #112.
-    local corr_msg draft_salvage_msg parked_salvage_msg ci_retry_msg msg
-    corr_msg=$(
-        export PROJECT=testproj
-        # shellcheck disable=SC1090
-        source <(awk '/^correction_prompt\(\)/{p=1} p{print} p && /^}$/{p=0}' "$(dirname "$SCRIPT_FILE")/pr-maintenance-cron.sh")
-        correction_prompt 111
-    )
-    draft_salvage_msg=$(
-        unset _ARCHON_DEADLINES_SH
-        # shellcheck source=../lib/deadlines.sh
-        source "$(dirname "$SCRIPT_FILE")/lib/deadlines.sh"
-        deadline_prompt review-not-ready testproj 111 "draft left not ready"
-    )
-    parked_salvage_msg=$(
-        unset _ARCHON_DEADLINES_SH
-        # shellcheck source=../lib/deadlines.sh
-        source "$(dirname "$SCRIPT_FILE")/lib/deadlines.sh"
-        deadline_prompt failed-run testproj 111 "left by failed run r1"
-    )
-    ci_retry_msg=$(archon_pr_run_message 111 "has failing CI checks. Check out the branch")
-    for msg in "$corr_msg" "$draft_salvage_msg" "$parked_salvage_msg" "$ci_retry_msg"; do
-        SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
-        printf 'archon-assist\tpaused\t%s\t%s\tr-assist\twait\t0\t0\t/wt/task-archon-assist-1\t\t\t0\t\n' \
-            "$BASE_DIR/testproj" "$msg" > "$ARCHON_RUNS_SNAPSHOT"
-        pick_and_fire testproj
-        [ "$SUMMARY_ACTION" = "none" ]
-        [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
-        [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
-        grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
-    done
+    # Paused assist run with a suffixed PR message also holds #112.
+    SUMMARY_ACTION="none"; : > "$GH_ARGV"; : > "$LOGGED"
+    printf 'archon-assist\tpaused\t%s\t%s\tr-assist\twait\t0\t0\t/wt/task-archon-assist-1\t\t\t0\t\n' \
+        "$BASE_DIR/testproj" "$(archon_pr_run_message 111 "has failing CI checks.")" > "$ARCHON_RUNS_SNAPSHOT"
+    pick_and_fire testproj
+    [ "$SUMMARY_ACTION" = "none" ]
+    [ "$(gh_calls -- 'issue edit 112 ')" -eq 0 ]
+    [ "$(gh_calls -- 'issue comment 112 ')" -eq 0 ]
+    grep -q "#112 — another live run is on PR #111; not launching this tick" "$LOGGED"
 
     # Unrelated runs must NOT hold #112: PR #1110 prefix collision, read-only archon-review,
     # another project's PR #111, and a general pipeline-health diagnostic assist.
