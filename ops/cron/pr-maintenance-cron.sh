@@ -505,7 +505,7 @@ review_not_ready_action() {
 # does not know is a no, and the draft gets its retry.
 report_browser_only() {
   [ "$1" = ask ] || return 1
-  grep -qiE 'no ([a-z]+ )?browser tool|neither playwright-cli nor agent-browser' <<<"$2" || return 1
+  grep -qiE 'no ([a-z]+ )?browser tool|neither playwright-cli nor agent-browser|no playwright-cli or agent-browser' <<<"$2" || return 1
   awk '
     /^## / { on = (tolower($0) ~ /findings *$/); next }
     !on || !NF { next }
