@@ -590,8 +590,7 @@ check_build_drift() {
   # consumer in the repo. One unreadable file and the pass waits: deciding
   # without it could rerun a deploy trigger. A 404 means the file is gone from
   # main, so that workflow is skipped instead of holding up the pass.
-  local content_dir id path raw ok=1
-  local -A gone_wf=()
+  local content_dir id path raw ok=1 gone=""
   content_dir=$(mktemp -d)
   while IFS=$'\t' read -r id path; do
     [ -n "$id" ] || continue
@@ -602,7 +601,8 @@ check_build_drift() {
     fi
     if grep -q 'HTTP 404' "$content_dir/.err"; then
       log "$project: drift: skip $path — not on main (HTTP 404)"
-      gone_wf["$id"]=1
+      workflows=$(echo "$workflows" | jq -c --argjson id "$id" 'map(select(.id != $id))')
+      gone=1
       continue
     fi
     log "$project: drift: could not read $path — retrying next tick"
@@ -611,20 +611,12 @@ check_build_drift() {
   done < <(echo "$workflows" | jq -r '.[] | "\(.id)\t\(.path)"')
 
   if [ "$ok" = 1 ]; then
-    local wf req since now_s key live_workflows="$workflows"
-    local -A live_keys=()
-    if [ "${#gone_wf[@]}" -gt 0 ]; then
-      local gone_ids
-      gone_ids=$(printf '%s\n' "${!gone_wf[@]}" | jq -Rsc 'split("\n")[:-1]')
-      live_workflows=$(echo "$workflows" | jq -c --argjson gone "$gone_ids" \
-        '[.[] | select((.id | tostring) as $id | ($gone | index($id)) | not)]')
-    fi
+    local wf req since now_s key
     while IFS= read -r wf; do
       [ -n "$wf" ] || continue
       id=$(echo "$wf" | jq -r '.id')
       # An early recheck a red PR asked for (see the header).
       key="$project--$(build_drift_key "$(echo "$wf" | jq -r '.name')")"
-      live_keys["$key"]=1
       req="$dir/request/$key"
       if [ -f "$req" ]; then
         since=$(cut -f2 "$req" 2>/dev/null) || since=""
@@ -653,23 +645,16 @@ check_build_drift() {
       else
         ok=0
       fi
-    done < <(echo "$live_workflows" | jq -c '.[]')
-    if [ "${#gone_wf[@]}" -gt 0 ]; then
-      while IFS= read -r wf; do
-        [ -n "$wf" ] || continue
-        id=$(echo "$wf" | jq -r '.id')
-        [ -n "${gone_wf[$id]:-}" ] || continue
-        key="$project--$(build_drift_key "$(echo "$wf" | jq -r '.name')")"
-        [ -n "${live_keys[$key]:-}" ] && continue
-        req="$dir/request/$key"
-        if [ -f "$req" ]; then
-          since=$(cut -f2 "$req" 2>/dev/null) || since=""
-          case "$since" in ''|*[!0-9]*) ;; *) echo "$since" > "$dir/request/.done-$key" ;; esac
-          rm -f "$req"
-        fi
-      done < <(echo "$workflows" | jq -c '.[]')
+    done < <(echo "$workflows" | jq -c '.[]')
+    if [ "$ok" = 1 ] && [ -n "$gone" ]; then
+      for req in "$dir/request/$project--"*; do
+        [ -f "$req" ] || continue
+        since=$(cut -f2 "$req" 2>/dev/null) || since=""
+        case "$since" in ''|*[!0-9]*) ;; *) echo "$since" > "$dir/request/.done-${req##*/}" ;; esac
+        rm -f "$req"
+      done
     fi
-    build_drift_close_recovered "$project" "$live_workflows"
+    build_drift_close_recovered "$project" "$workflows"
   fi
   rm -rf "$content_dir"
 
