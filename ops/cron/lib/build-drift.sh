@@ -71,7 +71,8 @@ BUILD_DRIFT_RERUN_MAX_AGE_SECONDS="${BUILD_DRIFT_RERUN_MAX_AGE_SECONDS:-2505600}
 BUILD_DRIFT_PENDING_MAX_SECONDS="${BUILD_DRIFT_PENDING_MAX_SECONDS:-21600}"
 # At most one early recheck per workflow per this long.
 BUILD_DRIFT_RECHECK_COOLDOWN_SECONDS="${BUILD_DRIFT_RECHECK_COOLDOWN_SECONDS:-21600}"
-# A request whose workflow never shows up (a third-party check) is dropped after this.
+# A request whose workflow never shows up (a third-party check) is dropped after
+# this, or sooner on a passing tick that skips a 404 workflow.
 BUILD_DRIFT_REQUEST_MAX_SECONDS="${BUILD_DRIFT_REQUEST_MAX_SECONDS:-86400}"
 
 # build_drift_key <workflow name>: a file-name-safe form of it.
