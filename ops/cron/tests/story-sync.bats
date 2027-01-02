@@ -89,7 +89,12 @@ case "$1 $2" in
     "pr comment") exit "${GH_COMMENT_EXIT:-0}" ;;
     "issue list")
         [ -z "${GH_LIST_FAIL_SEARCH:-}" ] || [[ " $* " != *" --search ${GH_LIST_FAIL_SEARCH} in:body "* ]] || exit 1
-        echo "${GH_ISSUES_JSON:-[]}"; exit "${GH_LIST_EXIT:-0}" ;;
+        if [ -n "${GH_ISSUES_REPO:-}" ] && [[ " $* " != *" --repo ${GH_ISSUES_REPO} "* ]]; then
+            echo '[]'
+        else
+            echo "${GH_ISSUES_JSON:-[]}"
+        fi
+        exit "${GH_LIST_EXIT:-0}" ;;
     "issue create")
         body=$(cat); printf '%s\n--- end of body\n' "$body" >> "$HOME/issue-bodies"
         [ "${GH_CREATE_EXIT:-0}" -eq 0 ] || exit "$GH_CREATE_EXIT"
@@ -604,6 +609,21 @@ room_annotations_json() {
     [ "$status" -eq 0 ]
     [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 0 ]
     grep -q '^issue list --repo alexsiri7/game --state all --search a1 in:body' "$HOME/gh-calls"
+    [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
+}
+
+@test "bundle mode: a moved repo's annotation search uses the owner its clone names" {
+    bundle_mode
+    room_annotations_json
+    rm -rf "$STORY_SYNC_BASE_DIR/game"
+    git init -q "$STORY_SYNC_BASE_DIR/game"
+    git -C "$STORY_SYNC_BASE_DIR/game" remote add origin https://github.com/Alex-Siri-ltd/game.git
+    export GH_ISSUES_REPO="Alex-Siri-ltd/game"
+    export GH_ISSUES_JSON='[{"body":"<!-- annie-annotation:a1 -->\nA note left in Annie"},{"body":"<!-- annie-annotation:a3 -->"}]'
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^issue create' "$HOME/gh-calls")" -eq 0 ]
+    grep -q '^issue list --repo Alex-Siri-ltd/game --state all --search a1 in:body' "$HOME/gh-calls"
     [ "$(cat "$HOME/mark-sent-bodies")" = '{"ids":["a1","a3"]}' ]
 }
 

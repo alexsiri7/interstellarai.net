@@ -385,6 +385,44 @@ open_pr() { # open_pr <number> <createdAt> [label]
     grep -q 'stall: proj — could not count merged PRs, skipping' "$T/log"
 }
 
+@test "stall_check and check_deadlines read a moved repo at the owner its clone names" {
+    rm -rf "$BASE_DIR/proj"
+    git init -q "$BASE_DIR/proj"
+    git -C "$BASE_DIR/proj" remote add origin https://github.com/Alex-Siri-ltd/proj.git
+    at 0
+    echo "[$(open_pr 5 2020-01-01T00:00:00Z)]" > "$T/open.json"
+    gh() {
+        echo "$*" >> "$T/gh-calls"
+        case "$*" in
+            *"--state merged"*) [[ " $* " == *" --repo Alex-Siri-ltd/proj "* ]] && echo 1 || echo 0 ;;
+            *"--label needs-author"*)
+                [[ " $* " == *" --repo Alex-Siri-ltd/proj "* ]] \
+                    && echo '[{"number": 3, "title": "Need answer", "labels": [{"name": "needs-author"}]}]' \
+                    || echo '[]' ;;
+            *"--state open"*) cat "$T/open.json" ;;
+        esac
+    }
+
+    stall_check proj
+    [ ! -e "$STALL_STATE_DIR/proj" ]
+    grep -q -- 'pr list --repo Alex-Siri-ltd/proj --state merged' "$T/gh-calls"
+
+    # DEADLINE_OWNER still overrides the clone origin.
+    [ "$(DEADLINE_OWNER=custom _deadline_repo proj)" = "custom/proj" ]
+
+    # check_deadlines lists needs-author at the current owner too.
+    # shellcheck disable=SC1090
+    source <(awk '/^check_deadlines\(\)/{p=1} p{print} p && /^}$/{p=0}' "$CRON_DIR/pipeline-health-cron.sh")
+    trust_filter_issues() { cat; }
+    stall_check() { :; }
+    deadline_escalate() { :; }
+    declare -A CI_REFUSED_PROJECTS=()
+    REPOS=(proj)
+    check_deadlines
+    [ -f "$(item needs-author--proj--3)" ]
+    grep -q -- 'issue list --repo Alex-Siri-ltd/proj --state open --label needs-author' "$T/gh-calls"
+}
+
 @test "pipeline-status shows a stalled repo in red" {
     grep -q 'source "$SCRIPT_DIR/../cron/lib/deadlines.sh"' "$CRON_DIR/../bin/pipeline-status"
     grep -q 'stall=$(stall_note "$REPO")' "$CRON_DIR/../bin/pipeline-status"

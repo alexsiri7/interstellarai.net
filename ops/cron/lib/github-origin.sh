@@ -4,7 +4,7 @@
 # names a project's real repo — a repo can move (filmduel to Alex-Siri-ltd,
 # #399/#412/#417).
 #
-# Sourced straight from this checkout by pipeline-health-cron.sh; installed
+# Sourced straight from this checkout by lib/project-repo.sh; installed
 # to /usr/local/lib/archon-user/github-origin.sh (ops/host/archon-user/
 # install.sh step 7) for archon-as-archon, which cannot source an uninstalled
 # repo path — the same split app-env.sh uses (interstellarai.net#362 review

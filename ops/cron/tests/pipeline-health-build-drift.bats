@@ -53,7 +53,12 @@ setup() {
                 if [ -n "$DISPATCH_FAILS" ]; then echo "$DISPATCH_FAILS" >&2; return 1; fi
                 return 0 ;;
             "run view") echo "build"; return 0 ;;
-            "issue list") out="$ISSUE_LIST_FIXTURE" ;;
+            "issue list")
+                if [ -n "${ISSUE_LIST_REPO:-}" ] && [[ " $* " != *" --repo ${ISSUE_LIST_REPO} "* ]]; then
+                    out='[]'
+                else
+                    out="$ISSUE_LIST_FIXTURE"
+                fi ;;
             "issue create")
                 [ -n "$ISSUE_CREATE_FAILS" ] && return 1
                 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -620,4 +625,28 @@ early_recheck_setup() { mkdir -p "$STATE_DIR/build-drift/pending" "$STATE_DIR/bu
     REFUSED_RC=0 build_drift_judge proj
     [ ! -f "$STATE_DIR/build-drift/pending/proj-11" ]
     [ ! -f "$STATE_DIR/issue-title" ]
+}
+
+@test "moved repo: drift dedup and close list issues at the owner the clone names" {
+    rm -rf "$BASE_DIR/proj"
+    git init -q "$BASE_DIR/proj"
+    git -C "$BASE_DIR/proj" remote add origin https://github.com/Alex-Siri-ltd/proj.git
+    ISSUE_LIST_REPO="Alex-Siri-ltd/proj"
+    ISSUE_LIST_FIXTURE='[{"number":7,"title":"Main CI drift: OpenSpec","body":"Auto-filed by `pipeline-health-cron.sh` (build drift check).","labels":[{"name":"archon:in-progress"}]}]'
+
+    mkdir -p "$STATE_DIR/build-drift/pending"
+    build_drift_record_pending proj 20 dispatch OpenSpec 650 "" "$HEAD_SHA"
+    single_run 650 "$(run_json 650 "$HEAD_SHA" completed failure 600 300 1 workflow_dispatch)"
+    build_drift_judge proj
+    [ ! -f "$STATE_DIR/issue-title" ]
+    [ ! -f "$STATE_DIR/build-drift/pending/proj-20" ]
+    grep -q -- 'issue list --repo Alex-Siri-ltd/proj --state open --search Main CI drift: OpenSpec in:title' "$GH_LOG"
+
+    # Recovery closes the drift issue via the current owner as well.
+    build_drift_close_recovered proj '[{"id":20,"name":"OpenSpec"}]'
+    [ ! -f "$STATE_DIR/closed" ]
+    all_runs 20 "$(run_json 651 "$HEAD_SHA" completed success 60 30 1 push)"
+    build_drift_close_recovered proj '[{"id":20,"name":"OpenSpec"}]'
+    [ "$(cat "$STATE_DIR/closed")" = 7 ]
+    grep -q -- 'issue list --repo Alex-Siri-ltd/proj --state open --limit 100 --search Main CI drift in:title' "$GH_LOG"
 }

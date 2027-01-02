@@ -22,6 +22,9 @@
 [ -n "${_PROJECT_REPO_SH:-}" ] && return 0
 _PROJECT_REPO_SH=1
 
+# shellcheck source=lib/github-origin.sh
+source "$(dirname "${BASH_SOURCE[0]}")/github-origin.sh"
+
 _PROJECTS_SEED="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/archon-projects.seed"
 
 # host_projects_file — where the host's list is, whether or not it exists yet.
@@ -80,6 +83,15 @@ project_repo() {
   full=$(project_entries "$(projects_file)" 2>/dev/null \
     | awk -v n="${1,,}" 'tolower($1) == n { print $2 }')
   printf '%s\n' "${full:-alexsiri7/$1}"
+}
+
+# project_github_repo <name> — the <owner>/<repo> GitHub has the project under
+# now: the one its clone's origin names, else the one the list names. Use it
+# for every lookup gh turns into a search (--label, --search, pr list
+# --author): a search under a moved repository's old name lists nothing and
+# exits 0 (#632). Lachesis calls keep project_repo, the registered name.
+project_github_repo() {
+  github_repo_of "${BASE_DIR:-/mnt/ext-fast}/$1" || project_repo "$1"
 }
 
 # project_repo_names <name> — every <owner>/<repo> the project can go by. The
