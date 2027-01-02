@@ -1102,6 +1102,23 @@ setup_scheduled_env() {
     gh() {
         case "$1 $2" in
             "issue create") touch "$ISSUE_SENTINEL" ;;
+            "api "*)
+                case "$2" in
+                    */actions/runs/*)
+                        local rid="${2##*/actions/runs/}"
+                        if [ -n "${WF_PATH_LOOKUP_FAILS:-}" ]; then return 1; fi
+                        local var="WF_PATH_$rid"
+                        echo "${!var:-${WF_PATH_FIXTURE:-.github/workflows/monitor.yml}}" ;;
+                    */contents/*)
+                        local f="${2#*/contents/.github/workflows/}"
+                        local var="WF_STATE_${f//[^A-Za-z0-9]/_}"
+                        case "${!var:-${WF_FILE_STATE:-present}}" in
+                            present) echo ".github/workflows/$f" ;;
+                            missing) echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+                            error) echo "gh: Bad Gateway (HTTP 502)" >&2; return 1 ;;
+                        esac ;;
+                    *) return 1 ;;
+                esac ;;
             *) echo "$RUNS_FIXTURE" ;;
         esac
     }
@@ -1166,6 +1183,48 @@ setup_scheduled_env() {
     check_scheduled_workflows "test-project"
     [ -f "$NOTIFY_SENTINEL" ]
     [ -f "$STATE_DIR/scheduled-health/test-project-Uptime-Monitor" ]
+}
+
+@test "check_scheduled_workflows ignores a workflow with no file on the default branch and clears its marker" {
+    setup_scheduled_env
+    RUNS_FIXTURE='[{"databaseId":101,"conclusion":"failure","status":"completed","workflowName":"Story sync from Annie","url":"https://x/101"},
+                   {"databaseId":102,"conclusion":"failure","status":"completed","workflowName":"Uptime Monitor","url":"https://x/102"}]'
+    WF_PATH_101=".github/workflows/story-sync.yml"
+    WF_PATH_102=".github/workflows/uptime.yml"
+    WF_STATE_story_sync_yml="missing"
+    WF_STATE_uptime_yml="present"
+    touch "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie"
+
+    check_scheduled_workflows "test-project"
+
+    [ ! -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ -f "$STATE_DIR/scheduled-health/test-project-Uptime-Monitor" ]
+    [ -f "$NOTIFY_SENTINEL" ]
+
+    # A later tick still ignores the deleted workflow without notifying or creating a marker.
+    rm -f "$NOTIFY_SENTINEL"
+    RUNS_FIXTURE='[{"databaseId":101,"conclusion":"failure","status":"completed","workflowName":"Story sync from Annie","url":"https://x/101"}]'
+    check_scheduled_workflows "test-project"
+    [ ! -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ ! -f "$NOTIFY_SENTINEL" ]
+}
+
+@test "check_scheduled_workflows keeps the marker when checking the workflow file fails for a non-404 reason" {
+    setup_scheduled_env
+    RUNS_FIXTURE='[{"databaseId":101,"conclusion":"failure","status":"completed","workflowName":"Story sync from Annie","url":"https://x/101"}]'
+    WF_PATH_101=".github/workflows/story-sync.yml"
+    touch "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie"
+
+    WF_FILE_STATE="error"
+    check_scheduled_workflows "test-project"
+    [ -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ ! -f "$NOTIFY_SENTINEL" ]
+
+    WF_FILE_STATE="present"
+    WF_PATH_LOOKUP_FAILS=1
+    check_scheduled_workflows "test-project"
+    [ -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ ! -f "$NOTIFY_SENTINEL" ]
 }
 
 # ── check_prod_deploy: judge the deploy at HEAD ─────────────────────────────

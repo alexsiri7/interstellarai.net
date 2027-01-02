@@ -588,14 +588,26 @@ check_build_drift() {
 
   # Every workflow file, so a rerun can be checked against every workflow_run
   # consumer in the repo. One unreadable file and the pass waits: deciding
-  # without it could rerun a deploy trigger.
-  local content_dir id path ok=1
+  # without it could rerun a deploy trigger. A 404 means the file is gone from
+  # main, so that workflow is skipped instead of holding up the pass.
+  local content_dir id path raw err ok=1
+  local -A gone_wf=()
   content_dir=$(mktemp -d)
   while IFS=$'\t' read -r id path; do
     [ -n "$id" ] || continue
     case "$path" in .github/workflows/*) ;; *) continue ;; esac
-    if ! gh api "repos/$(project_repo "$project")/contents/$path?ref=main" --jq '.content' 2>/dev/null \
-         | base64 -d > "$content_dir/$id.yml" 2>/dev/null || [ ! -s "$content_dir/$id.yml" ]; then
+    if ! raw=$(gh api "repos/$(project_repo "$project")/contents/$path?ref=main" --jq '.content' 2>"$content_dir/.err"); then
+      err=$(cat "$content_dir/.err")
+      if [[ "$err" == *"HTTP 404"* || "$raw" == *"HTTP 404"* ]]; then
+        log "$project: drift: skip $path — not on main (HTTP 404)"
+        gone_wf["$id"]=1
+        continue
+      fi
+      log "$project: drift: could not read $path — retrying next tick"
+      ok=0
+      break
+    fi
+    if ! printf '%s' "$raw" | base64 -d > "$content_dir/$id.yml" 2>/dev/null || [ ! -s "$content_dir/$id.yml" ]; then
       log "$project: drift: could not read $path — retrying next tick"
       ok=0
       break
@@ -603,14 +615,22 @@ check_build_drift() {
   done < <(echo "$workflows" | jq -r '.[] | "\(.id)\t\(.path)"')
 
   if [ "$ok" = 1 ]; then
-    local wf
+    local wf req since now_s key
     while IFS= read -r wf; do
       [ -n "$wf" ] || continue
       id=$(echo "$wf" | jq -r '.id')
-      # An early recheck a red PR asked for (see the header).
-      local req since now_s key
       key="$project--$(build_drift_key "$(echo "$wf" | jq -r '.name')")"
       req="$dir/request/$key"
+      if [ -n "${gone_wf[$id]:-}" ]; then
+        if [ -f "$req" ]; then
+          since=$(cut -f2 "$req" 2>/dev/null) || since=""
+          case "$since" in ''|*[!0-9]*) ;; *) echo "$since" > "$dir/request/.done-$key" ;; esac
+          rm -f "$req"
+        fi
+        touch "$dir/$project-$id-$today"
+        continue
+      fi
+      # An early recheck a red PR asked for (see the header).
       if [ -f "$req" ]; then
         since=$(cut -f2 "$req" 2>/dev/null) || since=""
         now_s=$(date +%s)

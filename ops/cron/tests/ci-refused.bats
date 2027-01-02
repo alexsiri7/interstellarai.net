@@ -84,6 +84,8 @@ setup() {
                             *filter=all*) out=$(cat "$G/jobs-$run" "$G/jobs-$run"-* 2>/dev/null || true) ;;
                             *) out=$(cat "$G/jobs-$run") ;;
                         esac ;;
+                    */actions/runs/*) out='{"path":".github/workflows/scheduled.yml"}' ;;
+                    */contents/*) out='{"path":".github/workflows/scheduled.yml"}' ;;
                     */check-runs/*/annotations)
                         run="${2#*/check-runs/}"
                         out=$(cat "$G/notes-${run%/annotations}" 2>/dev/null) || return 1 ;;
