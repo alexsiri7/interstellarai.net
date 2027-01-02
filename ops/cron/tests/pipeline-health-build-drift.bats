@@ -69,6 +69,12 @@ setup() {
                     */actions/workflows\?per_page=100) out=$(cat "$FIX/workflows.json") ;;
                     */contents/*)
                         local f="${a#*/contents/.github/workflows/}"; f="${f%%\?*}"
+                        if [ -f "$FIX/files/$f.404" ]; then
+                            echo "gh: Not Found (HTTP 404)" >&2; return 1
+                        fi
+                        if [ -f "$FIX/files/$f.err" ]; then
+                            cat "$FIX/files/$f.err" >&2; return 1
+                        fi
                         [ -f "$FIX/files/$f" ] || return 1
                         out=$(jq -n --arg c "$(base64 -w0 < "$FIX/files/$f")" '{content: $c}') ;;
                     */actions/workflows/*/runs\?*)
@@ -385,12 +391,115 @@ EOF
     early_recheck_setup
     workflow 11 Deploy deploy.yml $'on:\n  workflow_run:\n    workflows: [CI]'
     rm "$FIX/files/deploy.yml"
+    echo "gh: Bad Gateway (HTTP 502)" > "$FIX/files/deploy.yml.err"
     push_runs 10 "$(run_json 500 "$HEAD_SHA" completed success 90000 90000)"
 
     check_build_drift proj
 
     [ "$(writes)" -eq 0 ]
     [ ! -f "$STATE_DIR/build-drift/proj-$(today)" ]
+    grep -q 'could not read .github/workflows/deploy.yml — retrying next tick' "$STATE_DIR/log"
+}
+
+@test "a 404 workflow file is skipped and the pass completes for the remaining workflows" {
+    workflow 10 CI ci.yml "$PLAIN_CI"
+    workflow 11 Checksums checksums.yml ""
+    workflow 12 "Old CI" old-ci.yml ""
+    rm "$FIX/files/checksums.yml" "$FIX/files/old-ci.yml"
+    touch "$FIX/files/checksums.yml.404" "$FIX/files/old-ci.yml.404"
+    push_runs 10 "$(run_json 500 "$HEAD_SHA" completed success 90000 90000)"
+
+    check_build_drift proj
+
+    grep -qx "run rerun 500 --repo alexsiri7/proj" "$GH_LOG"
+    ! grep -q "actions/workflows/11/runs" "$GH_LOG"
+    ! grep -q "actions/workflows/12/runs" "$GH_LOG"
+    [ -f "$STATE_DIR/build-drift/proj-$(today)" ]
+
+    # Next tick makes no gh calls now that today's pass finished.
+    : > "$GH_LOG"
+    check_build_drift proj
+    [ ! -s "$GH_LOG" ]
+}
+
+@test "an early recheck request for a 404 workflow is cleared and not re-queued for the same failure" {
+    early_recheck_setup
+    workflow 10 CI ci.yml "$PLAIN_CI"
+    workflow 12 "Old CI" old-ci.yml ""
+    rm "$FIX/files/old-ci.yml"
+    touch "$FIX/files/old-ci.yml.404"
+    touch "$STATE_DIR/build-drift/proj-$(today)" "$STATE_DIR/build-drift/proj-10-$(today)"
+    local failed=$(( $(date +%s) - 3600 ))
+    build_drift_request proj "Old CI" "$failed"
+
+    check_build_drift proj
+
+    [ ! -f "$STATE_DIR/build-drift/request/proj--Old_CI" ]
+    [ "$(writes)" -eq 0 ]
+
+    # Repeat request for the same failure is refused, so the next tick makes no gh calls.
+    build_drift_request proj "Old CI" "$failed"
+    [ ! -f "$STATE_DIR/build-drift/request/proj--Old_CI" ]
+    : > "$GH_LOG"
+    check_build_drift proj
+    [ ! -s "$GH_LOG" ]
+}
+
+@test "a 404 workflow sharing a name with a live workflow does not drop or discard the live recheck request" {
+    early_recheck_setup
+    # Gone workflow listed first: live workflow still handles the recheck request.
+    workflow 12 CI old-ci.yml ""
+    workflow 10 CI ci.yml "$PLAIN_CI"
+    rm "$FIX/files/old-ci.yml"
+    touch "$FIX/files/old-ci.yml.404"
+    push_runs 10 "$(run_json 500 "$HEAD_SHA" completed success 7200 7200)"
+    touch "$STATE_DIR/build-drift/proj-$(today)" "$STATE_DIR/build-drift/proj-10-$(today)"
+    local failed=$(( $(date +%s) - 3600 ))
+    build_drift_request proj CI "$failed"
+
+    check_build_drift proj
+
+    grep -qx "run rerun 500 --repo alexsiri7/proj" "$GH_LOG"
+    [ -f "$STATE_DIR/build-drift/recheck-proj-10" ]
+    [ ! -f "$STATE_DIR/build-drift/request/proj--CI" ]
+
+    # Live workflow listed first, rerun fails transiently: gone namesake keeps the request for retry.
+    rm -f "$FIX/workflows.json" "$STATE_DIR/build-drift/recheck-proj-10" \
+        "$STATE_DIR/build-drift/request/.done-proj--CI"
+    workflow 10 CI ci.yml "$PLAIN_CI"
+    workflow 12 CI old-ci.yml ""
+    rm "$FIX/files/old-ci.yml"
+    touch "$FIX/files/old-ci.yml.404"
+    RERUN_FAILS="HTTP 502: Bad Gateway"
+    build_drift_request proj CI "$failed"
+
+    check_build_drift proj
+
+    [ -f "$STATE_DIR/build-drift/request/proj--CI" ]
+    [ ! -f "$STATE_DIR/build-drift/request/.done-proj--CI" ]
+
+    RERUN_FAILS=""
+    : > "$GH_LOG"
+    check_build_drift proj
+    grep -qx "run rerun 500 --repo alexsiri7/proj" "$GH_LOG"
+    [ ! -f "$STATE_DIR/build-drift/request/proj--CI" ]
+}
+
+@test "a 404 workflow sharing a name with a live workflow does not close the live workflow's drift issue" {
+    # Gone workflow listed first with an old green run; live workflow is still red.
+    workflow 12 CI old-ci.yml ""
+    workflow 10 CI ci.yml "$PLAIN_CI"
+    rm "$FIX/files/old-ci.yml"
+    touch "$FIX/files/old-ci.yml.404"
+    all_runs 12 "$(run_json 499 "$HEAD_SHA" completed success 90000 90000)"
+    push_runs 10 "$(run_json 500 oldsha completed failure 400000 3600 2)"
+    all_runs 10 "$(run_json 500 oldsha completed failure 400000 3600 2)"
+    ISSUE_LIST_FIXTURE='[{"number":7,"title":"Main CI drift: CI","body":"Auto-filed by `pipeline-health-cron.sh` (build drift check).","labels":[]}]'
+
+    check_build_drift proj
+
+    [ ! -f "$STATE_DIR/closed" ]
+    ! grep -q "actions/workflows/12/runs" "$GH_LOG"
 }
 
 @test "once the day's pass is done, later ticks make no gh call" {

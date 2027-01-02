@@ -1354,8 +1354,9 @@ EOF
 #   commit on main can fix. Firing archon at one burns runs against an
 #   unfixable target (#75), so this check only tells the operator.
 #   workflow_run deploy runs are NOT handled here: Check 2 owns those.
-#   Dedup per (project, workflow) in scheduled-health/, cleared on recovery.
-#   Reads only the Actions API, so unlike Check 1 it needs no local clone.
+#   Dedup per (project, workflow) in scheduled-health/, cleared on recovery
+#   or when the workflow file is gone from the default branch.
+#   Reads only the GitHub API, so unlike Check 1 it needs no local clone.
 # ----------------------------------------------------------------------------
 check_scheduled_workflows() {
   local project="$1"
@@ -1367,7 +1368,7 @@ check_scheduled_workflows() {
     '[.[] | select(.status == "completed")] | group_by(.workflowName) | map(.[0]) | .[]' 2>/dev/null)
   [ -n "$latest" ] || return
 
-  local run run_id name conclusion url safe marker rc
+  local run run_id name conclusion url safe marker rc wf_path err
   while IFS= read -r run; do
     [ -n "$run" ] || continue
     name=$(echo "$run" | jq -r '.workflowName')
@@ -1377,6 +1378,25 @@ check_scheduled_workflows() {
     marker="$STATE_DIR/scheduled-health/$project-$safe"
     if [ "$conclusion" = "failure" ]; then
       run_id=$(echo "$run" | jq -r '.databaseId')
+      wf_path=""
+      if ! wf_path=$(gh api "repos/$(project_repo "$project")/actions/runs/$run_id" --jq '.path // empty' 2>/dev/null) \
+         || [ -z "$wf_path" ]; then
+        log "$project: could not read workflow path for scheduled workflow '$name' — retrying next tick"
+        continue
+      fi
+      case "$wf_path" in
+        .github/workflows/*)
+          if ! err=$(gh api "repos/$(project_repo "$project")/contents/$wf_path" --jq '.path' 2>&1); then
+            if [[ "$err" == *"HTTP 404"* ]]; then
+              [ -f "$marker" ] && log "$project: scheduled workflow '$name' removed ($wf_path not on default branch) — clearing marker"
+              rm -f "$marker"
+              continue
+            fi
+            log "$project: could not check $wf_path for scheduled workflow '$name' — retrying next tick"
+            continue
+          fi
+          ;;
+      esac
       if ci_run_blocked "$(project_repo "$project")" "$run_id"; then ci_refused_add "$project" "$run"; fi
       rc=0
       ci_run_refused "$(project_repo "$project")" "$run_id" || rc=$?

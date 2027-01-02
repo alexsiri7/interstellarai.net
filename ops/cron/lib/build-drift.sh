@@ -71,7 +71,8 @@ BUILD_DRIFT_RERUN_MAX_AGE_SECONDS="${BUILD_DRIFT_RERUN_MAX_AGE_SECONDS:-2505600}
 BUILD_DRIFT_PENDING_MAX_SECONDS="${BUILD_DRIFT_PENDING_MAX_SECONDS:-21600}"
 # At most one early recheck per workflow per this long.
 BUILD_DRIFT_RECHECK_COOLDOWN_SECONDS="${BUILD_DRIFT_RECHECK_COOLDOWN_SECONDS:-21600}"
-# A request whose workflow never shows up (a third-party check) is dropped after this.
+# A request whose workflow never shows up (a third-party check) is dropped after
+# this, or sooner on a passing tick that skips a 404 workflow.
 BUILD_DRIFT_REQUEST_MAX_SECONDS="${BUILD_DRIFT_REQUEST_MAX_SECONDS:-86400}"
 
 # build_drift_key <workflow name>: a file-name-safe form of it.
@@ -588,27 +589,34 @@ check_build_drift() {
 
   # Every workflow file, so a rerun can be checked against every workflow_run
   # consumer in the repo. One unreadable file and the pass waits: deciding
-  # without it could rerun a deploy trigger.
-  local content_dir id path ok=1
+  # without it could rerun a deploy trigger. A 404 means the file is gone from
+  # main, so that workflow is skipped instead of holding up the pass.
+  local content_dir id path raw ok=1 gone=""
   content_dir=$(mktemp -d)
   while IFS=$'\t' read -r id path; do
     [ -n "$id" ] || continue
     case "$path" in .github/workflows/*) ;; *) continue ;; esac
-    if ! gh api "repos/$(project_repo "$project")/contents/$path?ref=main" --jq '.content' 2>/dev/null \
-         | base64 -d > "$content_dir/$id.yml" 2>/dev/null || [ ! -s "$content_dir/$id.yml" ]; then
-      log "$project: drift: could not read $path — retrying next tick"
-      ok=0
-      break
+    if raw=$(gh api "repos/$(project_repo "$project")/contents/$path?ref=main" --jq '.content' 2>"$content_dir/.err") \
+       && printf '%s' "$raw" | base64 -d > "$content_dir/$id.yml" 2>/dev/null && [ -s "$content_dir/$id.yml" ]; then
+      continue
     fi
+    if grep -q 'HTTP 404' "$content_dir/.err"; then
+      log "$project: drift: skip $path — not on main (HTTP 404)"
+      workflows=$(echo "$workflows" | jq -c --argjson id "$id" 'map(select(.id != $id))')
+      gone=1
+      continue
+    fi
+    log "$project: drift: could not read $path — retrying next tick"
+    ok=0
+    break
   done < <(echo "$workflows" | jq -r '.[] | "\(.id)\t\(.path)"')
 
   if [ "$ok" = 1 ]; then
-    local wf
+    local wf req since now_s key
     while IFS= read -r wf; do
       [ -n "$wf" ] || continue
       id=$(echo "$wf" | jq -r '.id')
       # An early recheck a red PR asked for (see the header).
-      local req since now_s key
       key="$project--$(build_drift_key "$(echo "$wf" | jq -r '.name')")"
       req="$dir/request/$key"
       if [ -f "$req" ]; then
@@ -639,6 +647,14 @@ check_build_drift() {
         ok=0
       fi
     done < <(echo "$workflows" | jq -c '.[]')
+    if [ "$ok" = 1 ] && [ -n "$gone" ]; then
+      for req in "$dir/request/$project--"*; do
+        [ -f "$req" ] || continue
+        since=$(cut -f2 "$req" 2>/dev/null) || since=""
+        case "$since" in ''|*[!0-9]*) ;; *) echo "$since" > "$dir/request/.done-${req##*/}" ;; esac
+        rm -f "$req"
+      done
+    fi
     build_drift_close_recovered "$project" "$workflows"
   fi
   rm -rf "$content_dir"

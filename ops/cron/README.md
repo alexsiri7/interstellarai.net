@@ -968,10 +968,13 @@ re-runs (or dispatches on main) each CI/validation workflow whose newest main pu
 is over 20h old, so a tool release that breaks the build is caught without a push. A red
 re-run at HEAD is a normal "Main CI red" marked as drift. A red drift run off HEAD files
 `Main CI drift: <workflow>` and fires archon, and that issue is closed once the workflow
-passes again. Release, deploy and other side-effect workflows are never touched. Red
-`schedule`-triggered workflows on main get an operator ntfy only — no issue, no archon,
-since a missing secret is not something a commit can fix (dedup per project+workflow in
-`scheduled-health/`, cleared on recovery). On disk pressure (>=85%) runs an autoclean
+passes again. Release, deploy and other side-effect workflows are never touched; a
+workflow whose file returns 404 at `main` is skipped instead of holding up the pass, while
+other read failures still wait and retry. Red `schedule`-triggered workflows on main get
+an operator ntfy only — no issue, no archon, since a missing secret is not something a
+commit can fix (dedup per project+workflow in `scheduled-health/`, cleared on recovery or
+when the workflow file is gone from the default branch). On disk pressure (>=85%) runs an
+autoclean
 before ntfying and only ntfys if still over — on `/mnt/ext-fast`, where the worktrees
 and Cargo build dirs live, only the stale-worktree step (see "Weekly light trim"), the
 build output of inactive worktrees and Cargo build dirs idle for 2 days (both below); on
