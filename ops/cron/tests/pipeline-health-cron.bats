@@ -1209,21 +1209,36 @@ setup_scheduled_env() {
     [ ! -f "$NOTIFY_SENTINEL" ]
 }
 
-@test "check_scheduled_workflows keeps the marker when checking the workflow file fails for a non-404 reason" {
+@test "check_scheduled_workflows retries without alerting or clearing marker on non-404 file check failures" {
     setup_scheduled_env
     RUNS_FIXTURE='[{"databaseId":101,"conclusion":"failure","status":"completed","workflowName":"Story sync from Annie","url":"https://x/101"}]'
     WF_PATH_101=".github/workflows/story-sync.yml"
-    touch "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie"
+    local marker="$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie"
 
+    # Without a marker yet: transient failures neither alert nor create a marker.
     WF_FILE_STATE="error"
     check_scheduled_workflows "test-project"
-    [ -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ ! -f "$marker" ]
     [ ! -f "$NOTIFY_SENTINEL" ]
 
     WF_FILE_STATE="present"
     WF_PATH_LOOKUP_FAILS=1
     check_scheduled_workflows "test-project"
-    [ -f "$STATE_DIR/scheduled-health/test-project-Story-sync-from-Annie" ]
+    [ ! -f "$marker" ]
+    [ ! -f "$NOTIFY_SENTINEL" ]
+
+    # With an existing marker: transient failures keep the marker and do not alert.
+    touch "$marker"
+    WF_PATH_LOOKUP_FAILS=""
+    WF_FILE_STATE="error"
+    check_scheduled_workflows "test-project"
+    [ -f "$marker" ]
+    [ ! -f "$NOTIFY_SENTINEL" ]
+
+    WF_FILE_STATE="present"
+    WF_PATH_LOOKUP_FAILS=1
+    check_scheduled_workflows "test-project"
+    [ -f "$marker" ]
     [ ! -f "$NOTIFY_SENTINEL" ]
 }
 
