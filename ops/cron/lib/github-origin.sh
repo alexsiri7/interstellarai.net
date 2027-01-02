@@ -4,11 +4,14 @@
 # names a project's real repo — a repo can move (filmduel to Alex-Siri-ltd,
 # #399/#412/#417).
 #
-# Sourced straight from this checkout by pipeline-health-cron.sh; installed
-# to /usr/local/lib/archon-user/github-origin.sh (ops/host/archon-user/
-# install.sh step 7) for archon-as-archon, which cannot source an uninstalled
-# repo path — the same split app-env.sh uses (interstellarai.net#362 review
-# R5, interstellarai.net#440 review R1).
+# Sourced straight from this checkout by lib/project-repo.sh and
+# pipeline-health-cron.sh; installed to /usr/local/lib/archon-user/github-origin.sh
+# (ops/host/archon-user/install.sh step 7) for archon-as-archon, which cannot
+# source an uninstalled repo path — the same split app-env.sh uses
+# (interstellarai.net#362 review R5, interstellarai.net#440 review R1).
+
+[ -n "${_GITHUB_ORIGIN_SH:-}" ] && return 0
+_GITHUB_ORIGIN_SH=1
 
 # github_origin_of <dir> — <dir>'s origin URL, printed only when it is a
 # plain https://github.com/<owner>/<repo>[.git] URL.
