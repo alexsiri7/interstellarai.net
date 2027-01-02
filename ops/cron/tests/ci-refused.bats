@@ -85,7 +85,9 @@ setup() {
                             *) out=$(cat "$G/jobs-$run") ;;
                         esac ;;
                     */actions/runs/*) out='{"path":".github/workflows/scheduled.yml"}' ;;
-                    */contents/*) out='{"path":".github/workflows/scheduled.yml"}' ;;
+                    */contents/*)
+                        [ -z "${WF_MISSING:-}" ] || { echo "gh: Not Found (HTTP 404)" >&2; return 1; }
+                        out='{"path":".github/workflows/scheduled.yml"}' ;;
                     */check-runs/*/annotations)
                         run="${2#*/check-runs/}"
                         out=$(cat "$G/notes-${run%/annotations}" 2>/dev/null) || return 1 ;;
@@ -337,6 +339,13 @@ forget() { _CI_REFUSED=(); }   # a new tick is a new process
     check_scheduled_workflows proj
     [ ! -s "$STATE_DIR/ntfy" ]
     [ -n "${CI_REFUSED_RUNS[proj/10]:-}" ]
+
+    CI_REFUSED_RUNS=(); forget
+    touch "$STATE_DIR/scheduled-health/proj-W10"
+    WF_MISSING=1 check_scheduled_workflows proj
+    [ -z "${CI_REFUSED_RUNS[proj/10]:-}" ]
+    [ ! -f "$STATE_DIR/scheduled-health/proj-W10" ]
+    [ ! -s "$STATE_DIR/ntfy" ]
 }
 
 @test "prod is neither failed nor lagging when its deploy or main's CI was refused or cannot be read" {

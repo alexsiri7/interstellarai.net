@@ -1356,7 +1356,7 @@ EOF
 #   workflow_run deploy runs are NOT handled here: Check 2 owns those.
 #   Dedup per (project, workflow) in scheduled-health/, cleared on recovery
 #   or when the workflow file is gone from the default branch.
-#   Reads only the Actions API, so unlike Check 1 it needs no local clone.
+#   Reads only the GitHub API, so unlike Check 1 it needs no local clone.
 # ----------------------------------------------------------------------------
 check_scheduled_workflows() {
   local project="$1"
