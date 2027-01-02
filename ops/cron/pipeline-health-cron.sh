@@ -1048,7 +1048,7 @@ check_main_ci() {
   # on it — still don't refile, but say so once, since this guard returns
   # before sha_attempt_decide and so before any "factory stuck" escalation.
   local tracked tracked_num tracked_state
-  tracked=$(find_tracked_issue "$(project_repo "$project")" "Main CI red")
+  tracked=$(find_tracked_issue "$(project_github_repo "$project")" "Main CI red")
   if [ -n "$tracked" ]; then
     tracked_num="${tracked%% *}"
     tracked_state="${tracked##* }"
@@ -1114,7 +1114,7 @@ https://github.com/$(project_repo "$project")/issues/$tracked_num" \
       notify "factory stuck: $project main CI red" \
         "main CI red at $sha after $MAX_ATTEMPTS attempts" \
         high warning
-      file_stuck_issue "$(project_repo "$project")" "main-ci" "$sha" \
+      file_stuck_issue "$(project_github_repo "$project")" "main-ci" "$sha" \
         "$project main CI red" \
         "https://github.com/$(project_repo "$project")/actions/runs/$run_id" \
         "$MAX_ATTEMPTS" \
@@ -1821,7 +1821,7 @@ check_prod_deploy() {
     fi
 
     local existing
-    existing=$(gh issue list --repo "$(project_repo "$project")" --state open \
+    existing=$(gh issue list --repo "$(project_github_repo "$project")" --state open \
       --search "Prod deploy in:title" --json number,labels \
       --jq '[.[] | select((.labels | map(.name)) as $l | ($l | index("archon:queued")) or ($l | index("archon:in-progress")))] | .[0].number // empty' \
       2>/dev/null || echo "")
@@ -2827,7 +2827,7 @@ check_progress() {
 check_deadlines() {
   local project json num title
   for project in "${REPOS[@]}"; do
-    if json=$(gh issue list --repo "$(project_repo "$project")" --state open --label needs-author --limit 100 \
+    if json=$(gh issue list --repo "$(project_github_repo "$project")" --state open --label needs-author --limit 100 \
           --json number,labels,createdAt,author,title,body 2>/dev/null); then
       # An owner-digest issue lists what waits for the owner (lib/owner-digest.sh
       # filed one a week before ops-approve.sh); it needs no daily ntfy.
@@ -3697,7 +3697,7 @@ EOF
 sweep_stale_labels() {
   local project="$1"
   local stale_nums
-  stale_nums=$(gh issue list --repo "$(project_repo "$project")" --state closed \
+  stale_nums=$(gh issue list --repo "$(project_github_repo "$project")" --state closed \
     --label "archon:in-progress" --limit 100 \
     --json number --jq '.[].number' 2>/dev/null || echo "")
   [ -n "$stale_nums" ] || return

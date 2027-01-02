@@ -26,7 +26,7 @@ The briefing below was fetched by the cron with `get_morning_briefing`. Do the L
 bash -c 'source /mnt/ext-fast/interstellarai.net/ops/cron/lib/lachesis.sh && lachesis_call <tool> '"'"'<json arguments>'"'"''
 ```
 
-In the commands below `<owner>/<repo>` is the project's `repo_name` as Lachesis `list_repos` gives it. Do not assume the owner: it is `alexsiri7` or `Alex-Siri-ltd`.
+In the `gh` commands below `<owner>/<repo>` is the name GitHub has the repository under now, from `gh api repos/<repo_name> --jq .full_name` (where `<repo_name>` is what Lachesis `list_repos` gives): a moved repository answers a `--label` or `--search` lookup under its old name with an empty list. Lachesis calls keep `repo_name`. Do not assume the owner: it is `alexsiri7` or `Alex-Siri-ltd`.
 
 `read_fuel` answers for both Claude accounts (`factory` and `main`) in one call; report each one.
 

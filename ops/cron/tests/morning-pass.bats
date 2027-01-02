@@ -515,6 +515,20 @@ STUB
     [[ "$snap" != *"issue 12 ("* ]]
 }
 
+@test "the vetting snapshot reads a moved project's issues at the owner its clone names" {
+    git init -q "$T/projects/filmduel"
+    git -C "$T/projects/filmduel" remote add origin https://github.com/Alex-Siri-ltd/filmduel.git
+    export GH_ISSUES_DIR="$T/issues"
+    mkdir -p "$GH_ISSUES_DIR/Alex-Siri-ltd"
+    echo '[{"number":2,"title":"Orphaned share button","url":"https://github.com/Alex-Siri-ltd/filmduel/issues/2","createdAt":"2026-10-15T10:00:00Z"}]' \
+        > "$GH_ISSUES_DIR/Alex-Siri-ltd/filmduel"
+    run "$SCRIPT" --dry-run
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    snap=$(sed -n "/^### requirements-gap issues/,/^### /p" <<<"$output")
+    [[ "$snap" == *"1 issues wait for vetting: filmduel 1"* ]] || { echo "$snap"; return 1; }
+    grep -q -- '--repo Alex-Siri-ltd/filmduel --label requirements-gap --state open' "$T/argv"
+}
+
 # assert_pickup_age <snap> <project> <log-timestamp YYYYmmdd-HHMMSS> — fails
 # unless <snap> prints a "<project>: last pickup <N>h ago" whose <N> is within
 # 1h of now minus <log-timestamp>, independently of morning-pass.sh's own

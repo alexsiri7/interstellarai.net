@@ -352,7 +352,7 @@ snap_ntfy() {
 snap_vetting() {
   local p
   while IFS= read -r p; do
-    timeout 30 gh issue list --repo "$(project_repo "$p")" --label "$REQUIREMENTS_GAP_LABEL" --state open --limit 500 \
+    timeout 30 gh issue list --repo "$(BASE_DIR="$PROJECTS_ROOT" project_github_repo "$p")" --label "$REQUIREMENTS_GAP_LABEL" --state open --limit 500 \
       --json number,title,url,createdAt 2>/dev/null \
       | jq -c --arg p "$p" '.[] | . + {project: $p}' 2>/dev/null \
       || jq -cn --arg p "$p" '{failed: $p}'

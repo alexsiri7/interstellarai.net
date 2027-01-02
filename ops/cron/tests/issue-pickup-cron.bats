@@ -779,6 +779,25 @@ moved_to_other_org() {
     [ "$SUMMARY_STALE" -eq 2 ]
 }
 
+@test "settle_parked, promote_unblocked and pick_and_fire list a moved repo at the owner its clone names" {
+    moved_to_other_org
+    echo "[$(skipped_issue 535 "$(parked_comment 'merged PR #541 already delivered it.')")]" > "$T/fixtures/skipped.json"
+    echo '[{"number":10}]' > "$T/fixtures/blocked.json"
+    echo '[{"number":20}]' > "$T/fixtures/queued.json"
+    stub_settle
+    load_fn promote_unblocked
+    load_fn pick_and_fire
+
+    settle_parked testproj
+    promote_unblocked testproj
+    pick_and_fire testproj
+
+    grep -q -- "issue list --repo Other-Org/testproj --state open --label archon:skipped" "$GH_ARGV"
+    grep -q -- "issue list --repo Other-Org/testproj --state open --label archon:blocked" "$GH_ARGV"
+    grep -q -- "issue list --repo Other-Org/testproj --state open --label archon:queued" "$GH_ARGV"
+    [ "$(gh_calls 'issue list --repo alexsiri7/testproj')" -eq 0 ]
+}
+
 # ── auto_queue ───────────────────────────────────────────────────────────────
 
 # #72: triage had already added `bug` before a human parked the issue, and

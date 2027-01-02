@@ -82,6 +82,25 @@ project_repo() {
   printf '%s\n' "${full:-alexsiri7/$1}"
 }
 
+# github_repo_of <dir> — <owner>/<repo> of <dir>'s origin, when it is a plain
+# https://github.com/<owner>/<repo>[.git] URL. The origin, not a fixed owner:
+# a repo can move (filmduel to Alex-Siri-ltd, #417).
+github_repo_of() {
+  local url
+  url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
+  [[ "$url" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]%.git}"
+}
+
+# project_github_repo <name> — the <owner>/<repo> GitHub has the project under
+# now: the one its clone's origin names, else the one the list names. Use it
+# for every lookup gh turns into a search (--label, --search, pr list
+# --author): a search under a moved repository's old name lists nothing and
+# exits 0 (#632). Lachesis calls keep project_repo, the registered name.
+project_github_repo() {
+  github_repo_of "${BASE_DIR:-/mnt/ext-fast}/$1" || project_repo "$1"
+}
+
 # project_repo_names <name> — every <owner>/<repo> the project can go by. The
 # list names the owner Lachesis has it registered under; after a transfer GitHub
 # answers with the new owner, and archon keeps the one it first recorded, in its

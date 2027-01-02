@@ -514,7 +514,7 @@ everything, one section.
 | `generate-android-keystore.sh` | manual, one-off per project | generate release keystore + upload to GH Actions secrets |
 | `logrotate.conf` | hourly via `/usr/sbin/logrotate` | rotation for the cron logs; removes per-run logs after 30 days |
 | `lib/archon-projects.sh` | sourced by others | loads the active projects from the project list, and says what one still lacks before a run can start |
-| `lib/project-repo.sh` | sourced by others | where the project list is, what its lines mean, and each project's `<owner>/<repo>` |
+| `lib/project-repo.sh` | sourced by others | where the project list is, what its lines mean, and each project's registered and current GitHub `<owner>/<repo>` |
 | `lib/github-origin.sh` | sourced by `pipeline-health-cron.sh`, installed for `archon-as-archon` | the "origin is a plain github.com/<owner>/<repo> URL" predicate, shared |
 | `lib/releases.sh` | sourced by `daily-release-cron.sh`, `pipeline-health-cron.sh`, `ops/bin/pipeline-status` | which projects the daily release covers and how |
 | `lib/claude-auth.sh` | sourced by `sweep-audits.sh`, `pipeline-health-cron.sh` | checks a Claude account with a real request |

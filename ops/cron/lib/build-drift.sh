@@ -365,7 +365,8 @@ build_drift_workflow() {
 # handled (filed or already tracked), 1 to retry next tick.
 build_drift_file_issue() {
   local project="$1" wf="$2" run="$3" mode="$4"
-  local repo="$(project_repo "$project")" repo_dir="$BASE_DIR/$project"
+  local repo repo_dir="$BASE_DIR/$project"
+  repo=$(project_github_repo "$project")
   local title="Main CI drift: $wf"
   local tracked
   tracked=$(find_tracked_issue "$repo" "$title")
@@ -435,7 +436,8 @@ EOF
 # build_drift_close <project> <wf> <why>: close every open "Main CI drift: <wf>"
 # issue this script filed.
 build_drift_close() {
-  local project="$1" wf="$2" why="$3" repo="$(project_repo "$1")" num
+  local project="$1" wf="$2" why="$3" repo num
+  repo=$(project_github_repo "$1")
   while IFS= read -r num; do
     [ -n "$num" ] || continue
     if gh issue close "$num" --repo "$repo" \
@@ -536,7 +538,7 @@ build_drift_judge() {
 # green — say the factory's fix PR touched its paths — is resolved.
 build_drift_close_recovered() {
   local project="$1" workflows="$2" issues wf id latest
-  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --limit 100 \
+  issues=$(gh issue list --repo "$(project_github_repo "$project")" --state open --limit 100 \
     --search "Main CI drift in:title" --json title,body 2>/dev/null \
     | jq -r '.[] | select(.title | startswith("Main CI drift: "))
                  | select((.body // "") | contains("Auto-filed by `pipeline-health-cron.sh`"))

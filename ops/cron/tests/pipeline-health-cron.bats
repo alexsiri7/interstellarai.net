@@ -6,6 +6,7 @@
 setup() {
     export STATE_DIR="$BATS_TMPDIR/state-$$"
     mkdir -p "$STATE_DIR"
+    BASE_DIR="$STATE_DIR/repos"
     export TRUST_LAUNCH_DIR="$STATE_DIR/launches"
 
     # Stub external dependencies so the function can be sourced standalone.
@@ -972,6 +973,87 @@ ESCALATIONS_FIXTURE='[
 
     [ ! -f "$ISSUE_SENTINEL" ]
     [ ! -f "$NOTIFY_SENTINEL" ]
+}
+
+moved_test_project() {
+    rm -rf "$BASE_DIR/test-project"
+    git init -q "$BASE_DIR/test-project"
+    git -C "$BASE_DIR/test-project" remote add origin https://github.com/Alex-Siri-ltd/test-project.git
+}
+
+@test "check_main_ci dedups and escalates a moved repo at the owner its clone names" {
+    setup_main_ci_env
+    moved_test_project
+    RUNS_FIXTURE='[{"databaseId":1,"conclusion":"failure","headSha":"aaa","workflowName":"CI"}]'
+    ISSUE_LIST_FIXTURE='[{"number":12,"title":"Main CI red: build","body":"## Main CI red\n\nAuto-filed by `pipeline-health-cron.sh`.","labels":[{"name":"archon:in-progress"}]}]'
+    gh() {
+        printf '%s\n' "$*" >> "$STATE_DIR/gh-argv"
+        case "$1 $2" in
+            "run list") echo "$RUNS_FIXTURE" ;;
+            "api repos/alexsiri7/test-project/commits/main") echo "$HEAD_SHA_FIXTURE" ;;
+            "issue list")
+                [[ " $* " == *" --repo Alex-Siri-ltd/test-project "* ]] && echo "$ISSUE_LIST_FIXTURE" || echo '[]' ;;
+            "issue create") touch "$ISSUE_SENTINEL"; echo "https://github.com/alexsiri7/test-project/issues/42" ;;
+        esac
+    }
+
+    check_main_ci "test-project"
+    [ ! -f "$ISSUE_SENTINEL" ]
+    grep -q -- 'issue list --repo Alex-Siri-ltd/test-project --state open --search Main CI red in:title' "$STATE_DIR/gh-argv"
+
+    # At MAX_ATTEMPTS with no tracked issue, file_stuck_issue gets the current owner.
+    ISSUE_LIST_FIXTURE='[]'
+    printf 'aaa:%s\n' "$MAX_ATTEMPTS" > "$STATE_DIR/main-ci/test-project"
+    file_stuck_issue() { printf '%s\n' "$*" > "$STATE_DIR/stuck-args"; }
+
+    check_main_ci "test-project"
+    grep -q '^Alex-Siri-ltd/test-project main-ci aaa ' "$STATE_DIR/stuck-args"
+}
+
+@test "check_prod_deploy sees an already queued issue on a moved repo at the owner its clone names" {
+    setup_prod_deploy_env
+    moved_test_project
+    HEAD_RUNS_FIXTURE='[{"name":"Staging → Production Pipeline","conclusion":"failure","createdAt":"2026-09-16T01:46:08Z","updatedAt":"2026-09-16T01:49:29Z","url":"https://example.com/runs/3"}]'
+    gh() {
+        printf '%s\n' "$*" >> "$STATE_DIR/gh-argv"
+        case "$1 $2" in
+            "run list") [[ "$*" == *"--commit"* ]] && echo "$HEAD_RUNS_FIXTURE" || echo "$RUNS_FIXTURE" ;;
+            "api repos/alexsiri7/test-project/commits/main") echo "$HEAD_FIXTURE" ;;
+            "api repos/alexsiri7/test-project/deployments"*) echo '[]' ;;
+            "issue list")
+                if [[ " $* " == *" --search Prod deploy in:title "* ]]; then
+                    [[ " $* " == *" --repo Alex-Siri-ltd/test-project "* ]] && echo "77" || echo ""
+                else
+                    echo '[]'
+                fi ;;
+            "issue create") touch "$ISSUE_SENTINEL"; echo "https://github.com/alexsiri7/test-project/issues/42" ;;
+        esac
+    }
+
+    check_prod_deploy "test-project"
+
+    [ ! -f "$ISSUE_SENTINEL" ]
+    [ -f "$STATE_DIR/prod-deploy-failed-test-project-aaa" ]
+    grep -q -- 'issue list --repo Alex-Siri-ltd/test-project --state open --search Prod deploy in:title' "$STATE_DIR/gh-argv"
+}
+
+@test "sweep_stale_labels lists closed in-progress issues on a moved repo at the owner its clone names" {
+    moved_test_project
+    load_fn sweep_stale_labels
+    gh() {
+        printf '%s\n' "$*" >> "$STATE_DIR/gh-argv"
+        case "$1 $2" in
+            "issue list")
+                [[ " $* " == *" --repo Alex-Siri-ltd/test-project "* ]] && printf '11\n12\n' || true ;;
+            "issue edit") return 0 ;;
+        esac
+    }
+
+    sweep_stale_labels "test-project"
+
+    grep -q -- 'issue list --repo Alex-Siri-ltd/test-project --state closed --label archon:in-progress' "$STATE_DIR/gh-argv"
+    grep -q -- 'issue edit 11 --repo alexsiri7/test-project --remove-label archon:in-progress --add-label archon:done' "$STATE_DIR/gh-argv"
+    grep -q -- 'issue edit 12 --repo alexsiri7/test-project --remove-label archon:in-progress --add-label archon:done' "$STATE_DIR/gh-argv"
 }
 
 # ── check_stuck_prs: the listing gh accepts, and the trust gate ──────────────

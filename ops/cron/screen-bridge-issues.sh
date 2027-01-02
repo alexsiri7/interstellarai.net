@@ -32,7 +32,7 @@ human=$(printf '%s\n' "${HUMAN_LABELS[@]}" | jq -R . | jq -sc .)
 
 declare -A total=()
 for project in "${PROJECTS[@]}"; do
-  list=$(gh issue list --repo "$(project_repo "$project")" --state all --limit 300 \
+  list=$(gh issue list --repo "$(project_github_repo "$project")" --state all --limit 300 \
     --search "created:>=${since%%T*}" --json number,author,labels,title,body,createdAt,state 2>/dev/null || echo '[]')
   while IFS=$'\t' read -r num source human_only; do
     [ -n "$num" ] || continue

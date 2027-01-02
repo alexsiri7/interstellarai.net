@@ -90,9 +90,9 @@ DEADLINE_FRESH_SECONDS="${DEADLINE_FRESH_SECONDS:-3600}"
 DEADLINE_GONE_SECONDS="${DEADLINE_GONE_SECONDS:-21600}"
 DEADLINE_SALVAGE_MAX="${DEADLINE_SALVAGE_MAX:-2}"
 # _deadline_repo <project> — <owner>/<repo>; $DEADLINE_OWNER, when set,
-# overrides the owner the project list names.
+# overrides the owner the clone's origin (or the project list) names.
 _deadline_repo() {
-  if [ -n "${DEADLINE_OWNER:-}" ]; then printf '%s\n' "$DEADLINE_OWNER/$1"; else project_repo "$1"; fi
+  if [ -n "${DEADLINE_OWNER:-}" ]; then printf '%s\n' "$DEADLINE_OWNER/$1"; else project_github_repo "$1"; fi
 }
 # Per-repo stall markers, read by ops/bin/pipeline-status.
 STALL_STATE_DIR="${STALL_STATE_DIR:-$HOME/.archon/state/stalled}"
