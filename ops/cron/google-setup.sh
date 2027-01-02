@@ -78,7 +78,7 @@ if ! flock -n 9; then
 fi
 
 for p in "${PROJECTS[@]}"; do
-  gh_repo=$(github_repo_of "$BASE_DIR/$p") || gh_repo=$(project_repo "$p")
+  gh_repo=$(project_github_repo "$p")
   ARGS+=("$p=$gh_repo")
 done
 

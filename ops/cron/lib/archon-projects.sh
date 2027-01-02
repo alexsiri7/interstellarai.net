@@ -71,13 +71,3 @@ project_setup_gap() {
         echo "onboard-projects has not finished setting it up"
     fi
 }
-
-# github_repo_of <dir> — <owner>/<repo> of <dir>'s origin, when it is a plain
-# https://github.com/<owner>/<repo>[.git] URL. The origin, not a fixed owner:
-# a repo can move (filmduel to Alex-Siri-ltd, #417).
-github_repo_of() {
-  local url
-  url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
-  [[ "$url" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$ ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]%.git}"
-}

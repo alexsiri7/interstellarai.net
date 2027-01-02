@@ -61,6 +61,8 @@ should_tick "story-sync" || exit 0
 # archon run, so a drain must not stop a game's content reaching its repo.
 # shellcheck source=lib/ship-breaker.sh
 source "$SCRIPT_DIR/lib/ship-breaker.sh"
+# shellcheck source=lib/project-repo.sh
+source "$SCRIPT_DIR/lib/project-repo.sh"
 # shellcheck source=lib/quota-pause.sh
 source "$SCRIPT_DIR/lib/quota-pause.sh"
 # The quota hold gates only the archon launch of an LLM sync, below: a bundle-mode sync runs no
@@ -226,6 +228,7 @@ annotation_issues() {
 # open a second issue for it.
 file_annotation_issues() {
   local name="$1" repo="$2" records record id marker title body found url failed=0 kept=()
+  repo=$(github_repo_of "$BASE_DIR/$(basename "$repo")") || repo="$2"
   if ! records=$(annotation_issues "$3" "$4" "$5" "$6"); then
     log "$name: could not build the issues for Annie's notes" >&2
     notify "Story sync: $name" "Could not build Annie's note issues for $repo; they stay open in Annie and are retried next run" high warning

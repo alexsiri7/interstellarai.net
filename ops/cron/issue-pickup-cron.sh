@@ -548,7 +548,7 @@ dedupe_sentry() {
 settle_parked() {
   local project="$1"
   local issues nums num verdict_file
-  issues=$(gh issue list --repo "$(project_repo "$project")" --state open --label "archon:skipped" \
+  issues=$(gh issue list --repo "$(project_github_repo "$project")" --state open --label "archon:skipped" \
     --limit 100 --json number,comments,author,labels 2>/dev/null || echo "[]")
   # Author only: a re-check starts no archon run; it closes or leaves the issue.
   issues=$(TRUST_AUTHOR_ONLY=1 trust_filter_issues "$project" <<<"$issues")
@@ -730,7 +730,7 @@ $(oc_markers "$(printf '%s\n' "${conditions[@]}")" -met)
 unstick_stale() {
   local project="$1"
   local repo_dir="$BASE_DIR/$project"
-  local gh_repo; gh_repo=$(github_repo_of "$repo_dir") || gh_repo="$(project_repo "$project")"
+  local gh_repo; gh_repo=$(project_github_repo "$project")
   local issues
   issues=$(gh issue list --repo "$gh_repo" --state open \
     --label "archon:in-progress" --limit 50 --json number,author,labels,title,body 2>/dev/null || echo "[]")
@@ -932,7 +932,7 @@ promote_unblocked() {
   local project="$1"
   PROMOTED_ISSUES=()
   local blocked_json
-  blocked_json=$(gh issue list --repo "$(project_repo "$project")" --state open \
+  blocked_json=$(gh issue list --repo "$(project_github_repo "$project")" --state open \
     --label "archon:blocked" --limit 100 --json number,author,labels,title,body 2>/dev/null || echo "[]")
   blocked_json=$(trust_filter_issues "$project" <<<"$blocked_json")
   SUMMARY_BLOCKED=$(echo "$blocked_json" | jq 'length' 2>/dev/null || echo 0)
@@ -1312,7 +1312,7 @@ pick_and_fire() {
   # issue B, declare A as a `blocked_by` dep of B. Don't rely on filing order,
   # issue number, or gh's list sort.
   local queued_json
-  queued_json=$(gh issue list --repo "$(project_repo "$project")" --state open \
+  queued_json=$(gh issue list --repo "$(project_github_repo "$project")" --state open \
     --label "archon:queued" --limit 50 --json number,author,labels,title,body 2>/dev/null || echo "[]")
   queued_json=$(trust_filter_issues "$project" <<<"$queued_json")
 
